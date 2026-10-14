@@ -8,12 +8,13 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 - `src/eqe/eqe.py` contains the numerical helper `integrated_jsc` and instrument
   operations `set_wavelength`, `wait_for_lia_to_settle`, `measure`, and `scan`.
 - `src/eqe/__init__.py` re-exports the module and obtains the installed version
-  through `pkg_resources`, falling back to `0.0.0`.
-- `setup.cfg` defines package metadata, dependencies, and the `src` layout.
-  `pyproject.toml` selects setuptools; `setup.py` is a minimal entry point.
+  through `importlib.metadata` (a backport on Python <3.8), falling back to `0.0.0`.
+- `pyproject.toml` defines all package metadata, dependencies, the `src` layout,
+  and the setuptools build backend. Source builds require Python >=3.9;
+  the package retains its declared Python >=3.6 runtime support.
 - `examples/example.py` and `examples/config.ini` illustrate an older hardware
   workflow. They are not a test suite or a working reference for the current API.
-- `README.md` currently contains only the project name. The license is GPL-3.0.
+- `README.md` documents installation and builds. The license is GPL-3.0-only.
 
 ## Development conventions
 

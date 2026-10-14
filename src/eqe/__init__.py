@@ -1,9 +1,12 @@
-from pkg_resources import get_distribution, DistributionNotFound
+try:
+    from importlib.metadata import version, PackageNotFoundError
+except ImportError:  # Python 3.6 and 3.7
+    from importlib_metadata import version, PackageNotFoundError
 
 # get version if package has been installed
 try:
-    __version__ = get_distribution(__name__).version
-except DistributionNotFound:
+    __version__ = version(__name__)
+except PackageNotFoundError:
     __version__ = '0.0.0'
 
 from .eqe import *
