@@ -20,9 +20,8 @@ python3 -m venv .venv
 The optional instrument libraries can be installed with
 `python -m pip install '.[testing]'`. This extra does not include a test runner.
 
-Packaging is configured entirely in `pyproject.toml`. Building from source
-requires Python 3.9 or newer for the setuptools backend; built wheels retain
-the declared Python 3.6+ support, subject to compatible dependency versions.
+Packaging is configured entirely in `pyproject.toml`. Installation and use
+require Python 3.10 or newer.
 
 To build a source distribution and wheel:
 

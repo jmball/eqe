@@ -7,22 +7,18 @@ name = "eqe"
 version = "0.0.1"
 description = "EQE measurement functions"
 readme = "README.md"
-requires-python = ">=3.6"
+requires-python = ">=3.10"
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 authors = [{name = "James Ball"}]
 classifiers = [
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.6",
-    "Programming Language :: Python :: 3.7",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
 ]
 dependencies = [
     "scipy",
     "numpy",
-    "importlib-metadata; python_version < '3.8'",
 ]
 
 [project.optional-dependencies]
