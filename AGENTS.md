@@ -1,0 +1,113 @@
+# Repository guidance
+
+## Project layout
+
+`eqe` is a Python library for measuring external quantum efficiency with a
+lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
+
+- `src/eqe/eqe.py` contains the numerical helper `integrated_jsc` and instrument
+  operations `set_wavelength`, `wait_for_lia_to_settle`, `measure`, and `scan`.
+- `src/eqe/__init__.py` re-exports the module and obtains the installed version
+  through `pkg_resources`, falling back to `0.0.0`.
+- `setup.cfg` defines package metadata, dependencies, and the `src` layout.
+  `pyproject.toml` selects setuptools; `setup.py` is a minimal entry point.
+- `examples/example.py` and `examples/config.ini` illustrate an older hardware
+  workflow. They are not a test suite or a working reference for the current API.
+- `README.md` currently contains only the project name. The license is GPL-3.0.
+
+## Development conventions
+
+- Keep changes focused and follow the existing four-space indentation,
+  snake_case names, and NumPy-style parameter/return docstrings.
+- Packaging declares Python >=3.6. Avoid introducing newer language features
+  unless changing that support policy is part of the task.
+- Runtime dependencies are NumPy and SciPy. The `testing` extra contains
+  instrument libraries (`centralcontrol`, `srs_sr830`, `acton_sp2150`, and
+  `rigol_dp800`), not a unit-test framework.
+- Preserve public function signatures, instrument method contracts, wavelength
+  units (nm), fractional EQE inputs, and measurement column order unless the
+  requested change requires otherwise. Document numerical units and conversions.
+- `measure` returns X, Y, Aux1–Aux4, R, Phase, Freq, Ch1, Ch2. `scan` prepends
+  timestamp and wavelength to each row and calls `handler(data, **handler_kwargs)`.
+- Instrument arguments are supplied objects; use fakes for automated checks
+  rather than adding hardware-driver imports to the library's import path.
+
+## Setup and validation
+
+For development, create a local environment and install the package:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .
+```
+
+There is currently no checked-in test suite, CI workflow, formatter, or linter
+configuration. For documentation-only changes, review the diff and run
+`git diff --check`. For Python changes, a hardware-free syntax check is:
+
+```sh
+python3 -m compileall -q src examples
+```
+
+When dependencies are installed, check package import with:
+
+```sh
+.venv/bin/python -c 'import eqe; print(eqe.__version__)'
+```
+
+Add focused hardware-free regression tests for substantive behavior changes.
+Numerical changes should use known input/output cases; instrument changes should
+check fake-device calls, gain limits, wavelength transitions, handler behavior,
+and output cleanup as relevant. Report checks actually run and any limitations.
+Syntax or import checks do not establish instrument or numerical correctness.
+
+## Hardware and existing limitations
+
+- Do not run `examples/example.py` or the `__main__` block in `eqe.py` as routine
+  validation: they connect to instruments, and scans enable electrical outputs.
+  Use live hardware only when the user has authorized that measurement work.
+- The example has outdated `scan` keywords and SMU methods, Windows-specific
+  paths, and configuration issues (duplicate PSU keys and a missing `[smu]`
+  section). Check the library implementation before adapting it.
+- `scan` currently performs output shutdown only on normal completion. Account
+  for exception paths when modifying instrument control.
+- `integrated_jsc` calls `scipy.integrate.simps`, while SciPy is unpinned.
+  Check compatibility with the installed version when touching numerical code;
+  do not silently change integration behavior or unit conversions.
+
+## Development VM boundaries
+
+This guest uses the host-managed network sandbox from `dev-vm`. Private and
+local IPv4 destinations are blocked by default. Before concluding that hardware
+is down, consider that policy. Ask the user to run this from the host's `dev-vm`
+repository when an exception is needed:
+
+```sh
+./manage-network-access.sh add <IPv4-address>
+```
+
+For a persistent exception, the user can add the exact address to
+`SANDBOX_ALLOWED_IPV4_DESTINATIONS` in the host's `vm-config.sh`. The guest cannot
+change or bypass host policy.
+
+Repositories under `/workspaces/projects` are private guest clones, not mounted
+host working trees. The host cannot see uncommitted guest files, and the guest
+does not have the host's upstream Git credentials. When returning work, commit
+the intended changes and ensure the relevant repositories are clean. If
+submodules are involved, commit deepest submodules first, then their parent
+gitlinks. Tell the user to run this from the host's `dev-vm` repository:
+
+```sh
+./pull-project-changes.sh <host-project-path>
+```
+
+When the user says host changes were pushed into the VM or requests integration
+of `host/*` refs, invoke `$integrate-host-changes`. Do not guess pending refs or
+discard guest work. Project lifecycle scripts are host-side controls; ask the
+user to run them on the host rather than executing them in the guest.
+
+Agents run as the unprivileged `agent` account, with USB access through `dialout`
+and their own rootless Docker daemon. Do not use sudo, switch to `dev`, or access
+the rootful Docker socket. If guest administration is required, explain the
+command and ask the user to perform it through the host-managed update workflow
+or an administrative SSH session.
