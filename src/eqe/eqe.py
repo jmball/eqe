@@ -1,15 +1,14 @@
 """Measure external quantum efficiency."""
 
-import math
 import logging
+import math
 import time
-import warnings
 
 import numpy as np
 import scipy as sp
-import scipy.interpolate
 import scipy.integrate
-from scipy.constants import h, c, e
+import scipy.interpolate
+from scipy.constants import c, h
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -28,7 +27,8 @@ def integrated_jsc(wls, eqe, spec):
         Spectral irradiance of reference spectrum at each wavelength.
     """
     Es = h * c / (wls * 1e-9)
-    return sp.integrate.simps(eqe * spec / Es, wls) * 1000 / 10000
+    # Legacy SciPy API; numerical migration is separate from tooling setup.
+    return sp.integrate.simps(eqe * spec / Es, wls) * 1000 / 10000  # ty: ignore[unresolved-attribute]
 
 
 def set_wavelength(mono, wl, grating_change_wls=None, filter_change_wls=None):
@@ -143,7 +143,7 @@ def measure(
         if auto_gain_method == "instr":
             lockin.auto_gain()
             wait_for_lia_to_settle(lockin, 10)
-            logger.debug(f"auto_gain()")
+            logger.debug("auto_gain()")
         elif auto_gain_method == "user":
             while True:
                 sensitivity_int = lockin.sensitivity
@@ -350,11 +350,10 @@ def scan(
 
 
 if __name__ == "__main__":
-    import sr830
-    import sp2150
-    import dp800
-
-    from centralcontrol.virt import k2400
+    import dp800  # ty: ignore[unresolved-import]  # Optional hardware driver.
+    import sp2150  # ty: ignore[unresolved-import]  # Optional hardware driver.
+    import sr830  # ty: ignore[unresolved-import]  # Optional hardware driver.
+    from centralcontrol.virt import k2400  # ty: ignore[unresolved-import]  # Optional hardware driver.
 
     lia_address = "GPIB::8::INSTR"
     mono_address = "ASRL5::INSTR"

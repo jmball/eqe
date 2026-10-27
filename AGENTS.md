@@ -19,6 +19,9 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 
 - Keep changes focused and follow the existing four-space indentation,
   snake_case names, and NumPy-style parameter/return docstrings.
+- Always use ty for type checking and Ruff for linting and formatting. Keep
+  their configuration and pinned development versions in `pyproject.toml`.
+  Do not introduce alternative type checkers, linters, or formatters.
 - Packaging declares Python >=3.10. Avoid introducing newer language features
   unless changing that support policy is part of the task.
 - Runtime dependencies are NumPy and SciPy. The `testing` extra contains
@@ -38,16 +41,23 @@ For development, create a local environment and install the package:
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install -e .
+.venv/bin/python -m pip install -e '.[dev]'
 ```
 
-There is currently no checked-in test suite, CI workflow, formatter, or linter
-configuration. For documentation-only changes, review the diff and run
-`git diff --check`. For Python changes, a hardware-free syntax check is:
+There is currently no checked-in test suite. For documentation-only changes,
+review the diff and run `git diff --check`. For Python or tooling changes,
+run the required checks (also enforced by `.github/workflows/quality.yml`):
 
 ```sh
-python3 -m compileall -q src examples
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+.venv/bin/ty check
 ```
+
+Apply formatting with `.venv/bin/ruff format .`. ty excludes the legacy
+`examples/example.py` because it uses an outdated scan API. Keep suppressions
+narrow: optional hardware imports and the existing obsolete SciPy `simps` call
+have inline suppressions. Do not disable diagnostics globally to pass checks.
 
 When dependencies are installed, check package import with:
 

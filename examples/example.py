@@ -7,10 +7,11 @@ import pathlib
 import sys
 import time
 
+import dp800
+import sp2150
+
 # import instrument libraries
 import sr830
-import sp2150
-import dp800
 
 import eqe
 
