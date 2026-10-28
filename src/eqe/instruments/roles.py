@@ -81,6 +81,8 @@ class LockIn(Instrument):
     configuration. They also implement the inherited initialization contract.
     Supported settings are exposed as instrument properties with metadata;
     callers inspect that metadata before using optional capabilities.
+    Concrete adapters declare supported time constants and other setting limits,
+    using discrete choices or bounds appropriate to their instrument.
 
     Callers configure settings, optionally call auto_range(), wait using
     wait_to_settle(), and call acquire() for one LockInReading. Acquisition uses
@@ -110,7 +112,7 @@ class LockIn(Instrument):
     input_mode: InputMode
     reference_source: ReferenceSource
 
-    @instrument_attribute(float, unit="s", minimum=0.0)
+    @instrument_attribute(float, unit="s")
     @abstractmethod
     def time_constant(self) -> float:
         """Return the lock-in low-pass time constant.
@@ -196,7 +198,8 @@ class Monochromator(Instrument):
 
     Subclasses implement the wavelength property and inherited initialization
     contract. They declare grating and filter properties when those controls are
-    supported, so callers can also select optical components explicitly.
+    supported, so callers can also select optical components explicitly. Supported
+    wavelength ranges and resolutions belong to the concrete adapter.
 
     Attributes
     ----------
@@ -211,7 +214,7 @@ class Monochromator(Instrument):
     grating: int
     filter: int
 
-    @instrument_attribute(float, unit="nm", minimum=0.0)
+    @instrument_attribute(float, unit="nm")
     @abstractmethod
     def wavelength(self) -> float:
         """Return the selected wavelength.

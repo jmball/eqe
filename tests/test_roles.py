@@ -201,6 +201,49 @@ class TestChopper(Chopper):
 class RoleTests(unittest.TestCase):
     """Checks role helpers and output cleanup contracts."""
 
+    def test_concrete_lockin_can_declare_discrete_time_constants(self):
+        """Validate a concrete adapter's finite choices before invoking its setter."""
+
+        class SelectableLockIn(TestLockIn):
+            """Lock-in fake with a finite set of supported time constants."""
+
+            @instrument_attribute(float, unit="s", choices=(0.01, 0.1, 0.3))
+            def time_constant(self) -> float:
+                """Read the configured filter time constant.
+
+                Returns
+                -------
+                float
+                    Time constant in seconds.
+                """
+                return self._time_constant
+
+            @time_constant.setter
+            def time_constant(self, value: float) -> None:
+                """Store a supported time constant after descriptor validation.
+
+                Parameters
+                ----------
+                value : float
+                    Supported time constant in seconds.
+                """
+                self._time_constant = value
+
+        lockin = SelectableLockIn()
+        lockin.time_constant = 0.3
+        self.assertEqual(lockin.time_constant, 0.3)
+        self.assertEqual(
+            lockin.validate_settings({"time_constant": 0.01}),
+            {"time_constant": 0.01},
+        )
+        for value in (0.0, 0.2):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(ValueError, "one of"),
+            ):
+                lockin.time_constant = value
+        self.assertEqual(lockin.time_constant, 0.3)
+
     @patch("eqe.instruments.roles.time.sleep")
     def test_wait_uses_filter_recommendation_or_explicit_multiple(self, sleep):
         """Use the filter settling recommendation or an explicit time-constant multiplier.
