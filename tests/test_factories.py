@@ -1,0 +1,407 @@
+"""Hardware-free tests for role factories, registries, and assembly."""
+
+import unittest
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, cast
+
+from eqe.instruments.assembly import Instruments, build_instruments
+from eqe.instruments.attributes import instrument_attribute
+from eqe.instruments.base import Resource
+from eqe.instruments.config import InstrumentConfig, Mode, parse_config
+from eqe.instruments.factories import (
+    Registries,
+    create_tia,
+)
+from eqe.instruments.roles import TIA, LEDOutput
+
+
+@dataclass(frozen=True)
+class TIAProperties:
+    gain: float
+
+
+@dataclass(frozen=True)
+class ChannelProperties:
+    channel: int
+
+
+class FakeResource(Resource):
+    def __init__(self):
+        self.connected = False
+        self.connect_calls = 0
+
+    def connect(self) -> None:
+        self.connected = True
+        self.connect_calls += 1
+
+    def disconnect(self) -> None:
+        self.connected = False
+
+
+class WrongResource(Resource):
+    def connect(self) -> None:
+        pass
+
+    def disconnect(self) -> None:
+        pass
+
+
+class FakeTIA(TIA):
+    def __init__(self, name, mode, properties, resource=None):
+        super().__init__(name, mode)
+        self.properties = properties
+        self.resource = resource
+        self._gain = properties.gain
+        self.writes = []
+        self.initialized = False
+
+    @instrument_attribute(float, minimum=0.0, requires_connection=True)
+    def gain(self) -> float:
+        return self._gain
+
+    @gain.setter
+    def gain(self, value: float) -> None:
+        self.writes.append(value)
+        self._gain = value
+
+    def initialize(self) -> None:
+        self.initialized = True
+
+
+class FakeLED(LEDOutput):
+    def __init__(self, name, mode, properties, resource):
+        super().__init__(name, mode)
+        self.properties = properties
+        self.resource = resource
+        self.initialized = False
+
+    def initialize(self) -> None:
+        self.initialized = True
+
+
+class FactoriesTests(unittest.TestCase):
+    def setUp(self):
+        self.registries = Registries()
+
+    @staticmethod
+    def validate_tia(properties):
+        if set(properties) != {"gain"}:
+            raise ValueError("expected gain")
+        gain = properties["gain"]
+        if not isinstance(gain, (int, float)) or isinstance(gain, bool):
+            raise TypeError("gain must be numeric")
+        if gain <= 0:
+            raise ValueError("gain must be positive")
+        return TIAProperties(float(gain))
+
+    def register_tia(self, driver, mode, *, create=None):
+        self.registries.tia.register(
+            driver,
+            mode=mode,
+            validate=self.validate_tia,
+            create=create
+            or (
+                lambda name, mode, props, resource: FakeTIA(name, mode, props, resource)
+            ),
+        )
+
+    def config(
+        self,
+        driver="fake",
+        mode=Mode.HARDWARE,
+        properties=None,
+        defaults=None,
+        resource=None,
+    ):
+        return InstrumentConfig(
+            driver, mode, properties or {"gain": 1e6}, defaults or {}, resource
+        )
+
+    @staticmethod
+    def validate_channel(properties: Mapping[str, object]) -> ChannelProperties:
+        channel = properties["channel"]
+        if not isinstance(channel, int) or isinstance(channel, bool):
+            raise TypeError("channel must be an integer")
+        return ChannelProperties(channel)
+
+    def test_factory_dispatches_role_and_separate_wrapper_is_callable(self):
+        self.register_tia("fake", Mode.HARDWARE)
+        config = self.config()
+        adapter = create_tia("tia", config, self.registries.tia)
+        self.assertIsInstance(adapter, TIA)
+        self.assertEqual(adapter.name, "tia")
+        self.assertFalse(cast(FakeTIA, adapter).initialized)
+
+    def test_rejects_wrong_return_type_name_and_mode(self):
+        self.register_tia("wrong_type", Mode.HARDWARE, create=lambda *args: object())
+        with self.assertRaisesRegex(TypeError, "did not return TIA"):
+            self.registries.tia.create("tia", self.config("wrong_type"))
+
+        self.register_tia(
+            "wrong_name",
+            Mode.HARDWARE,
+            create=lambda name, mode, props, resource: FakeTIA("other", mode, props),
+        )
+        with self.assertRaisesRegex(ValueError, "inconsistent identity or mode"):
+            self.registries.tia.create("tia", self.config("wrong_name"))
+
+        self.register_tia(
+            "wrong_mode",
+            Mode.HARDWARE,
+            create=lambda name, mode, props, resource: FakeTIA(
+                name, Mode.VIRTUAL, props
+            ),
+        )
+        with self.assertRaisesRegex(ValueError, "inconsistent identity or mode"):
+            self.registries.tia.create("tia", self.config("wrong_mode"))
+
+    def test_duplicate_registration_rejected(self):
+        self.register_tia("fake", Mode.HARDWARE)
+        with self.assertRaisesRegex(ValueError, "duplicate driver"):
+            self.register_tia("fake", Mode.HARDWARE)
+
+    def test_dependency_error_names_selected_driver_and_package(self):
+        def validate(_properties):
+            error = ImportError("missing")
+            error.name = "optional-driver-package"
+            raise error
+
+        self.registries.tia.register(
+            "optional",
+            mode=Mode.HARDWARE,
+            validate=validate,
+            create=cast(Any, lambda *args: None),
+        )
+        with self.assertRaisesRegex(ImportError, "optional.*optional-driver-package"):
+            self.registries.tia.create("tia", self.config("optional"))
+
+    def test_same_tia_pipeline_accepts_each_implementation_mode(self):
+        for mode in Mode:
+            with self.subTest(mode=mode):
+                registry = type(self.registries.tia)(TIA)
+                registry.register(
+                    "by_mode",
+                    mode=mode,
+                    validate=self.validate_tia,
+                    create=lambda name, mode, props, resource: FakeTIA(
+                        name, mode, props
+                    ),
+                )
+                adapter = registry.create("tia", self.config("by_mode", mode))
+                self.assertIs(adapter.mode, mode)
+
+    def test_property_validation_happens_before_construction(self):
+        created = []
+        self.register_tia(
+            "fake",
+            Mode.HARDWARE,
+            create=lambda *args: created.append(args),
+        )
+        with self.assertRaisesRegex(
+            ValueError, "tia.properties: gain must be positive"
+        ):
+            self.registries.tia.create("tia", self.config(properties={"gain": -1}))
+        self.assertEqual(created, [])
+
+    def test_resource_type_is_checked_and_driver_resource_requirement_enforced(self):
+        self.registries.tia.register(
+            "resource_tia",
+            mode=Mode.HARDWARE,
+            validate=self.validate_tia,
+            create=lambda name, mode, props, resource: FakeTIA(
+                name, mode, props, resource
+            ),
+            resource_type=FakeResource,
+        )
+        config = self.config("resource_tia", resource="r")
+        with self.assertRaisesRegex(TypeError, "expected resource FakeResource"):
+            self.registries.tia.create("tia", config, WrongResource())
+        with self.assertRaisesRegex(ValueError, "resource reference does not match"):
+            self.registries.tia.prepare("tia", self.config("resource_tia"))
+
+    def test_assembly_rejects_resource_type_mismatch(self):
+        self.registries.resources.register(
+            "controller",
+            validate=lambda props: dict(props),
+            create=lambda props: FakeResource(),
+        )
+        self.registries.tia.register(
+            "resource_tia",
+            mode=Mode.HARDWARE,
+            validate=self.validate_tia,
+            create=lambda name, mode, props, resource: FakeTIA(
+                name, mode, props, resource
+            ),
+            resource_type=WrongResource,
+        )
+        config = parse_config(
+            {
+                "resources": {"controller": {"driver": "controller"}},
+                "instruments": {
+                    "tia": {
+                        "driver": "resource_tia",
+                        "mode": "hardware",
+                        "resource": "controller",
+                        "properties": {"gain": 1e6},
+                    }
+                },
+                "roles": {"tia": "tia"},
+            }
+        )
+        with self.assertRaisesRegex(TypeError, "expected resource WrongResource"):
+            build_instruments(config, self.registries)
+
+    def test_construction_does_not_connect_or_initialize(self):
+        self.register_tia("fake", Mode.HARDWARE)
+        adapter = self.registries.tia.create("tia", self.config())
+        fake_adapter = cast(FakeTIA, adapter)
+        self.assertFalse(fake_adapter.initialized)
+        self.assertEqual(fake_adapter.writes, [])
+
+    def test_build_instruments_defaults_override_without_writes_and_fixed_validation(
+        self,
+    ):
+        self.register_tia("fake", Mode.HARDWARE)
+        config = parse_config(
+            {
+                "instruments": {
+                    "tia": {
+                        "driver": "fake",
+                        "mode": "hardware",
+                        "properties": {"gain": 2e6},
+                        "defaults": {"gain": 3e6},
+                    }
+                },
+                "roles": {"tia": "tia"},
+            }
+        )
+        assembled = build_instruments(
+            config, self.registries, overrides={"tia": {"gain": 4e6}}
+        )
+        adapter = assembled.tia
+        self.assertIsNotNone(adapter)
+        fake_adapter = cast(FakeTIA, adapter)
+        self.assertEqual(assembled.settings["tia"]["gain"], 4e6)
+        self.assertEqual(fake_adapter.gain, 2e6)
+        self.assertEqual(fake_adapter.writes, [])
+        with self.assertRaisesRegex(ValueError, "differs from the fixed value"):
+            # Replace with a read-only adapter exposing the same fixed gain.
+            class FixedTIA(FakeTIA):
+                @instrument_attribute(float)
+                def gain(self) -> float:
+                    return self._gain
+
+            fixed = FixedTIA("fixed", Mode.HARDWARE, TIAProperties(5.0))
+            Instruments({"fixed": fixed}, {}, {}, {}, {"fixed": {"gain": 4.0}})
+
+    def test_led_assembly_builds_shared_resource_once_and_only_selected_subset(self):
+        resource_calls = []
+        self.registries.resources.register(
+            "controller",
+            validate=lambda props: dict(props),
+            create=lambda props: resource_calls.append(props) or FakeResource(),
+        )
+        self.registries.leds.register(
+            "led_driver",
+            mode=Mode.HARDWARE,
+            validate=self.validate_channel,
+            create=lambda name, mode, props, resource: FakeLED(
+                name, mode, props, resource
+            ),
+            resource_type=FakeResource,
+            channel=lambda props: props.channel,
+        )
+        config = parse_config(
+            {
+                "resources": {
+                    "controller": {"driver": "controller"},
+                    "unused": {"driver": "controller"},
+                },
+                "instruments": {
+                    "red": {
+                        "driver": "led_driver",
+                        "mode": "hardware",
+                        "resource": "controller",
+                        "properties": {"channel": 1},
+                    },
+                    "blue": {
+                        "driver": "led_driver",
+                        "mode": "hardware",
+                        "resource": "controller",
+                        "properties": {"channel": 2},
+                    },
+                },
+            }
+        )
+        assembled = build_instruments(
+            config, self.registries, led_names=["red", "blue"]
+        )
+        self.assertEqual(len(resource_calls), 1)
+        red = cast(FakeLED, assembled.leds["red"])
+        blue = cast(FakeLED, assembled.leds["blue"])
+        self.assertIs(red.resource, blue.resource)
+        self.assertEqual(set(assembled.resources), {"controller"})
+        self.assertFalse(red.initialized)
+
+    def test_unknown_selection_and_overrides_are_rejected(self):
+        self.register_tia("fake", Mode.HARDWARE)
+        config = parse_config(
+            {
+                "instruments": {
+                    "tia": {
+                        "driver": "fake",
+                        "mode": "hardware",
+                        "properties": {"gain": 1e6},
+                    }
+                },
+                "roles": {"tia": "tia"},
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "Unknown selected instrument"):
+            build_instruments(config, self.registries, led_names=["missing"])
+        with self.assertRaisesRegex(ValueError, "Overrides reference unselected"):
+            build_instruments(config, self.registries, overrides={"missing": {}})
+
+    def test_duplicate_led_channels_rejected_even_for_distinct_driver_names(self):
+        self.registries.resources.register(
+            "controller",
+            validate=lambda props: dict(props),
+            create=lambda props: FakeResource(),
+        )
+        for driver in ("led_one", "led_two"):
+            self.registries.leds.register(
+                driver,
+                mode=Mode.HARDWARE,
+                validate=self.validate_channel,
+                create=lambda name, mode, props, resource: FakeLED(
+                    name, mode, props, resource
+                ),
+                resource_type=FakeResource,
+                channel=lambda props: props.channel,
+            )
+        config = parse_config(
+            {
+                "resources": {"controller": {"driver": "controller"}},
+                "instruments": {
+                    "a": {
+                        "driver": "led_one",
+                        "mode": "hardware",
+                        "resource": "controller",
+                        "properties": {"channel": 1},
+                    },
+                    "b": {
+                        "driver": "led_two",
+                        "mode": "hardware",
+                        "resource": "controller",
+                        "properties": {"channel": 1},
+                    },
+                },
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate LED channel"):
+            build_instruments(config, self.registries, led_names=["a", "b"])
+
+
+if __name__ == "__main__":
+    unittest.main()

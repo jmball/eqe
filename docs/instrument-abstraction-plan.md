@@ -1,9 +1,10 @@
 # Instrument abstraction design and implementation plan
 
-Status: agreed design, awaiting implementation. This document records the design
-interview; the current package still requires Python 3.10 and uses the existing
-instrument API. Names and signatures shown below are illustrative unless stated
-as requirements.
+Status: first implementation complete. The package now requires Python 3.11 and
+provides the new API alongside the unchanged legacy measurement code. This
+document records the agreed design interview and scope; see
+[the implementation guide](instruments.md) for public names, usage, and examples.
+Production adapters and migration of `scan()` remain separate follow-up work.
 
 ## Scope of the first implementation
 

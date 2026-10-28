@@ -2,8 +2,9 @@
 
 EQE measurement functions for laboratory instruments.
 
-The agreed [instrument abstraction design and implementation plan](docs/instrument-abstraction-plan.md)
-describes upcoming configuration-driven factories and interfaces; it is not yet implemented.
+The [instrument interfaces guide](docs/instruments.md) covers configuration-driven
+factories, attributes, shared resources, and sessions. These interfaces coexist
+with the original `scan()` API; production adapters and scan migration are future work.
 
 ## Installation
 
@@ -24,7 +25,7 @@ The optional instrument libraries can be installed with
 `python -m pip install '.[testing]'`. This extra does not include a test runner.
 
 Packaging is configured entirely in `pyproject.toml`. Installation and use
-require Python 3.10 or newer.
+require Python 3.11 or newer.
 
 To build a source distribution and wheel:
 
@@ -42,6 +43,7 @@ before committing Python changes; CI runs the same checks on pushes and pull req
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
 .venv/bin/ty check
+.venv/bin/python -m unittest discover -s tests
 ```
 
 Apply formatting with `.venv/bin/ruff format .`. Tool versions and configuration
@@ -49,3 +51,9 @@ are maintained in `pyproject.toml`. Ruff checks the library and examples. ty
 excludes the legacy `examples/example.py`, whose scan API is outdated. Narrow
 inline suppressions cover optional hardware imports and the existing obsolete
 SciPy `simps` call; these do not establish hardware or numerical correctness.
+
+Run the new hardware-free configuration example with:
+
+```sh
+.venv/bin/python examples/instrument_setup.py
+```

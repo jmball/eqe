@@ -1,0 +1,42 @@
+# Hardware-free adapter demonstration. These drivers are defined only in
+# instrument_setup.py and do not model real devices or production simulation.
+
+[resources.demo_controller]
+driver = "demo_resource"
+
+[instruments.blue]
+driver = "demo_led"
+mode = "virtual"
+resource = "demo_controller"
+
+[instruments.blue.properties]
+channel = 1
+
+[instruments.blue.defaults]
+current = 0.015
+enabled = false
+
+[instruments.white]
+driver = "demo_led"
+mode = "virtual"
+resource = "demo_controller"
+
+[instruments.white.properties]
+channel = 2
+
+[instruments.white.defaults]
+current = 0.01
+enabled = false
+
+[instruments.passive_tia]
+driver = "demo_passive_tia"
+mode = "virtual"
+
+[instruments.passive_tia.properties]
+fixed_gain_v_per_a = 1000000.0
+
+[instruments.passive_tia.defaults]
+gain = 1000000.0
+
+[roles]
+tia = "passive_tia"

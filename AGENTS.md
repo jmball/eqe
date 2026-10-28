@@ -7,12 +7,19 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 
 - `src/eqe/eqe.py` contains the numerical helper `integrated_jsc` and instrument
   operations `set_wavelength`, `wait_for_lia_to_settle`, `measure`, and `scan`.
+- `src/eqe/instruments/` contains the new configuration, role interfaces,
+  attribute descriptors, explicit driver registries/factories, assembly, and
+  session lifecycle. It coexists with the legacy scan; production drivers are
+  not bundled. See `docs/instruments.md` and the recorded design plan.
 - `src/eqe/__init__.py` re-exports the module and obtains the installed version
   through `importlib.metadata`, falling back to `0.0.0`.
 - `pyproject.toml` defines all package metadata, dependencies, the `src` layout,
-  and the setuptools build backend. The package requires Python >=3.10.
+  and the setuptools build backend. The package requires Python >=3.11.
 - `examples/example.py` and `examples/config.ini` illustrate an older hardware
   workflow. They are not a test suite or a working reference for the current API.
+- `examples/instrument_setup.py` and `examples/instruments.toml` are the runnable,
+  hardware-free demonstration of the new API. `tests/` uses standard-library
+  unittest and fake instruments/resources; no live devices are needed.
 - `README.md` documents installation and builds. The license is GPL-3.0-only.
 
 ## Development conventions
@@ -22,7 +29,7 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 - Always use ty for type checking and Ruff for linting and formatting. Keep
   their configuration and pinned development versions in `pyproject.toml`.
   Do not introduce alternative type checkers, linters, or formatters.
-- Packaging declares Python >=3.10. Avoid introducing newer language features
+- Packaging declares Python >=3.11. Avoid introducing newer language features
   unless changing that support policy is part of the task.
 - Runtime dependencies are NumPy and SciPy. The `testing` extra contains
   instrument libraries (`centralcontrol`, `srs_sr830`, `acton_sp2150`, and
@@ -34,6 +41,11 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   timestamp and wavelength to each row and calls `handler(data, **handler_kwargs)`.
 - Instrument arguments are supplied objects; use fakes for automated checks
   rather than adding hardware-driver imports to the library's import path.
+- In the new API, constructors perform no I/O. Defaults/overrides are validated
+  but applied explicitly by callers. Sessions connect shared resources once,
+  initialize adapters, then call idempotent `cleanup()` before disconnecting.
+  Prefer Python properties for settings and methods for actions. Unsupported
+  optional attributes are absent, and fixed attributes are read-only.
 
 ## Setup and validation
 
@@ -44,14 +56,14 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e '.[dev]'
 ```
 
-There is currently no checked-in test suite. For documentation-only changes,
-review the diff and run `git diff --check`. For Python or tooling changes,
-run the required checks (also enforced by `.github/workflows/quality.yml`):
+For documentation-only changes, review the diff and run `git diff --check`.
+For Python or tooling changes, run the required checks (also enforced by `.github/workflows/quality.yml`):
 
 ```sh
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
 .venv/bin/ty check
+.venv/bin/python -m unittest discover -s tests
 ```
 
 Apply formatting with `.venv/bin/ruff format .`. ty excludes the legacy
@@ -70,6 +82,9 @@ Numerical changes should use known input/output cases; instrument changes should
 check fake-device calls, gain limits, wavelength transitions, handler behavior,
 and output cleanup as relevant. Report checks actually run and any limitations.
 Syntax or import checks do not establish instrument or numerical correctness.
+For changes to assembly or examples, also run
+`.venv/bin/python examples/instrument_setup.py`. CI runs quality checks, unittest,
+and that demonstration on Python 3.11 and 3.13.
 
 ## Hardware and existing limitations
 

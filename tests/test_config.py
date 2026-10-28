@@ -1,0 +1,98 @@
+"""Tests for instrument configuration parsing."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, cast
+
+from eqe.instruments.config import Mode, load_config, parse_config, validate_fields
+
+
+class ParseConfigTests(unittest.TestCase):
+    def test_parses_roles_resources_and_modes(self):
+        config = parse_config(
+            {
+                "resources": {
+                    "controller": {"driver": "usb", "properties": {"port": 2}}
+                },
+                "instruments": {
+                    "lockin_a": {
+                        "driver": "sr830",
+                        "mode": "hardware",
+                        "resource": "controller",
+                    },
+                    "tia_a": {
+                        "driver": "passive",
+                        "mode": "virtual",
+                        "defaults": {"gain": 1e6},
+                    },
+                },
+                "roles": {"lockin": "lockin_a", "tia": "tia_a"},
+            }
+        )
+        self.assertEqual(config.instruments["lockin_a"].mode, Mode.HARDWARE)
+        self.assertEqual(config.instruments["tia_a"].mode, Mode.VIRTUAL)
+        self.assertEqual(config.resources["controller"].properties["port"], 2)
+        with self.assertRaises(TypeError):
+            cast(Any, config.roles)["tia"] = "other"
+
+    def test_requires_explicit_instrument_mode(self):
+        with self.assertRaisesRegex(ValueError, "mode"):
+            parse_config({"instruments": {"x": {"driver": "fake"}}})
+
+    def test_rejects_unknown_keys_and_roles(self):
+        with self.assertRaisesRegex(ValueError, "unknown keys"):
+            parse_config({"surprise": {}})
+        with self.assertRaisesRegex(ValueError, "unknown role"):
+            parse_config({"roles": {"led": "blue"}})
+
+    def test_rejects_unknown_references(self):
+        with self.assertRaisesRegex(ValueError, "unknown resource"):
+            parse_config(
+                {
+                    "instruments": {
+                        "x": {
+                            "driver": "fake",
+                            "mode": "hardware",
+                            "resource": "missing",
+                        }
+                    }
+                }
+            )
+        with self.assertRaisesRegex(ValueError, "unknown instrument"):
+            parse_config({"roles": {"tia": "missing"}})
+
+    def test_rejects_bad_types_and_modes(self):
+        with self.assertRaises(TypeError):
+            parse_config({"instruments": {"x": {"driver": 3, "mode": "hardware"}}})
+        with self.assertRaisesRegex(ValueError, "hardware, virtual, or disabled"):
+            parse_config({"instruments": {"x": {"driver": "fake", "mode": "auto"}}})
+        with self.assertRaises(TypeError):
+            parse_config(
+                {
+                    "instruments": {
+                        "x": {"driver": "fake", "mode": "hardware", "defaults": []}
+                    }
+                }
+            )
+
+    def test_loads_toml_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.toml"
+            path.write_text('[instruments.x]\ndriver = "fake"\nmode = "disabled"\n')
+            self.assertIs(load_config(path).instruments["x"].mode, Mode.DISABLED)
+
+
+class ValidateFieldsTests(unittest.TestCase):
+    def test_validates_required_optional_and_unknown_fields(self):
+        validate_fields({"name": "x", "count": 2}, {"name": str}, {"count": int})
+        with self.assertRaisesRegex(ValueError, "missing fields"):
+            validate_fields({}, {"name": str})
+        with self.assertRaisesRegex(ValueError, "unknown fields"):
+            validate_fields({"extra": 1}, {}, {})
+        with self.assertRaises(TypeError):
+            validate_fields({"count": True}, {}, {"count": int})
+
+
+if __name__ == "__main__":
+    unittest.main()

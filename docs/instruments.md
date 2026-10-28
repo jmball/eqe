@@ -1,0 +1,288 @@
+# Instrument interfaces and configuration
+
+The `eqe.instruments` package provides disconnected factories, role interfaces,
+Tango-like attributes, shared-resource assembly, and session lifecycle management.
+It coexists with the original `eqe.scan()` API; that function has not migrated to
+these interfaces. Python 3.11+ is required.
+
+There are no bundled production drivers yet. Supply explicit registrations for
+hardware, existing virtual interfaces, or defined disabled/bypass implementations.
+The runnable [demonstration](../examples/instrument_setup.py) uses in-memory test
+adapters and [TOML configuration](../examples/instruments.toml), without connecting
+hardware:
+
+```sh
+python examples/instrument_setup.py
+```
+
+## Configuration and selection
+
+Load a file with `load_config(path)`, or pass a decoded mapping to `parse_config()`.
+Both return dataclasses. Top-level tables are `resources`, `instruments`, and
+`roles`. Unknown keys, invalid types, and unresolved references are rejected.
+
+```toml
+[resources.controller]
+driver = "my_controller"
+
+[resources.controller.properties]
+address = "installation-specific-address"
+
+[instruments.red]
+driver = "my_led_channel"
+mode = "hardware"
+resource = "controller"
+
+[instruments.red.properties]
+channel = 1
+
+[instruments.red.defaults]
+current = 0.02
+enabled = false
+
+[instruments.tia_a]
+driver = "my_passive_tia"
+mode = "hardware"
+
+[instruments.tia_a.properties]
+fixed_gain_v_per_a = 1e6
+
+[instruments.tia_a.defaults]
+gain = 1e6
+
+[roles]
+tia = "tia_a"
+```
+
+This is a schema illustration; the driver names require your registrations.
+
+- `properties` contains installation parameters consumed by the selected driver's
+  validator and constructor, such as channel number or fixed gain. Validators
+  return driver-specific configuration dataclasses and reject unknown fields.
+- `defaults` contains desired instrument attribute values. Runtime overrides are
+  keyed by logical instrument name and take precedence. Settings are validated
+  but never applied automatically, including during session entry.
+- `mode` is required for each instrument and must match its registered driver:
+  `hardware`, `virtual`, or `disabled`. There is no fallback on hardware failure.
+- `resource` optionally refers to a named shared controller. Register each physical
+  connection once; reuse that name across its logical adapters. A passive adapter
+  need not reference a resource.
+- Singular roles are `lockin`, `monochromator`, `tia`, `chopper`, and `multiplexor`.
+  A role maps to one named adapter. Missing roles remain `None` in the collection;
+  measurement code must require the roles it needs. A disabled role is an actual
+  explicitly registered adapter, rather than `None`.
+- LEDs are selected separately through `led_names`, a list of logical names.
+  Assembly rejects two selected LED adapters targeting the same channel on the
+  same named resource, even if they use different registered drivers. Each LED
+  driver supplies a canonical channel identity for that check. Unselected outputs
+  and their unused resources are not constructed or connected.
+
+A virtual adapter's behavior is independent of other virtual adapters. A disabled
+adapter represents a defined absence or bypass and rejects operations incompatible
+with it; it must not fabricate successful measurements or switching. The library
+provides the dispatch and contracts, not implementations of these modes.
+
+## Properties and metadata
+
+Use `@instrument_attribute` on a getter and `@name.setter` for adjustable values:
+
+```python
+from eqe.instruments import TIA, Mode, instrument_attribute
+
+
+class PassiveTIA(TIA):
+    def __init__(self, name: str, mode: Mode, config):
+        super().__init__(name, mode)
+        self._gain = config.fixed_gain_v_per_a
+
+    @instrument_attribute(float, unit="V/A")
+    def gain(self) -> float:
+        return self._gain
+
+    def initialize(self) -> None:
+        pass  # No physical connection needed.
+```
+
+Declare optional attributes only if the adapter can provide them. An absent
+attribute is absent from `adapter.attributes`; a known fixed value is read-only.
+The base role classes annotate optional names for typing without creating runtime
+properties. Check metadata before using an optional capability.
+
+The read-only `attributes` mapping exposes `AttributeInfo` objects with `dtype`,
+`readable`, `writable`, `unit`, `minimum`, `maximum`, `choices`, and
+`requires_connection`. Access is inferred from the descriptor; all currently
+supported descriptors have a getter, and setters make them writable. Metadata
+inspection does not evaluate getters or perform I/O.
+
+Writes validate type, finite numbers, inclusive bounds, and choices before calling
+setters. Float attributes accept real numbers including integers, but not booleans
+or numeric strings. Enum attributes require enum objects in Python. Configuration
+accepts descriptive strings and converts them to enum objects. Values are never
+silently rounded to an instrument's supported setting.
+
+An adapter can call `update_attribute("bias", minimum=-1.0, maximum=1.0)` for
+instance-specific constraints. Access and dtype cannot be overridden this way.
+Use `requires_connection=True` for attributes whose fixed value must be read from
+hardware: their known type/constraints are still checked immediately, but fixed
+value comparison is deferred until after initialization.
+
+If an adapter needs discovery to determine whether optional capabilities exist,
+pass `capabilities_complete=False` to the base constructor. Unknown settings then
+remain pending before connection. During initialization, use `omit_attribute()`
+to remove a declared optional property that hardware cannot provide, and update
+constraints as needed. Omission removes both metadata and property access. The
+session validates all pending requirements after initialization; unsupported
+attributes then fail. Do not mark static capabilities incomplete to hide typos.
+
+`validate_settings(mapping, connected=...)` returns normalized settings without
+writing. A configured value matching a read-only attribute passes as a requirement;
+conflicting values fail. Direct assignment to a read-only attribute always fails.
+Constructors and getters for installation-fixed values must not perform I/O.
+
+## Registries and per-role factories
+
+Create a `Registries()` collection with separate registries for resources, lock-in,
+monochromator, TIA, chopper, multiplexor, and LEDs. Registration is explicit Python;
+configuration cannot import arbitrary classes.
+
+```python
+registries.tia.register(
+    "my_passive_tia",
+    mode=Mode.HARDWARE,
+    validate=validate_tia_properties,
+    create=lambda name, mode, config, resource: PassiveTIA(name, mode, config),
+)
+```
+
+`validate_tia_properties` receives a property mapping and returns a frozen
+configuration dataclass. The public `validate_fields()` helper checks required
+and optional field names/types; driver validators add domain constraints such as
+finite positive gain. A missing selected dependency raises an error naming the
+registered driver and missing import. Import optional packages inside validation
+or construction callbacks, never when merely registering them.
+
+Resource registration takes `validate` and `create` callbacks. Logical drivers
+borrowing resources additionally declare `resource_type`; LED drivers declare a
+`channel` callback returning a hashable, canonical physical channel identifier:
+
+```python
+registries.leds.register(
+    "my_led_channel",
+    mode=Mode.HARDWARE,
+    validate=validate_channel_properties,
+    create=create_led_adapter,
+    resource_type=MyController,
+    channel=lambda config: config.channel,
+)
+```
+
+Each logical constructor receives `(name, mode, validated_properties, resource)`.
+A resource constructor receives just its validated properties. Neither performs
+connection, settings writes, or output enabling. Factories check adapter role,
+identity, mode, resource compatibility, and statically known default requirements.
+
+Standalone role factories return the adapter directly, for example:
+
+```python
+tia = create_tia("tia_a", config.instruments["tia_a"], registries.tia)
+```
+
+The other entry points are `create_lockin`, `create_monochromator`, `create_chopper`,
+`create_led_output`, and `create_multiplexor`. Standalone callers own resource
+connection and adapter initialization/cleanup themselves.
+
+## Assembly, settings, and sessions
+
+```python
+from typing import cast
+
+instruments = build_instruments(
+    config,
+    registries,
+    led_names=["red"],
+    overrides={"red": {"current": 0.03}},
+)
+
+with InstrumentSession(instruments):
+    for name, led in instruments.leds.items():
+        settings = instruments.settings[name]
+        # Explicit assignments in the order chosen by the experiment.
+        led.current = cast(float, settings["current"])
+        led.enabled = cast(bool, settings["enabled"])
+```
+
+The executable demo includes typed assignments. The generic settings mapping has
+object-valued entries because attribute types differ. Narrow/cast those values
+according to your experiment's expected attributes after validation. Skip writes
+for matching read-only requirements; they have already been checked.
+
+The collection exposes role properties, `leds`, named `adapters`, `resources`,
+resolved `settings`, `modes`, and `contains_simulation`. Use the last two in future
+measurement provenance; they distinguish disabled adapters from simulated ones.
+
+A session connects each resource, initializes every adapter (including passive and
+bypass adapters), and validates connection-dependent settings. It applies no
+measurement settings. `connect()` is idempotent while open. `close()` is idempotent;
+a closed or failed session is not reusable. Construct a new session for another
+connection cycle, with adapters/resources that support reinitialization.
+
+Cleanup attempts all initialized/partially initialized adapters in reverse order,
+then all connected/partially connected resources in reverse order. Adapter
+`cleanup()` must tolerate partial initialization and repeated calls. Resource
+`disconnect()` has the corresponding requirement. Adapters never disconnect a
+borrowed resource. Base TIA cleanup attempts zero bias then open circuit when
+writable; base LED/chopper cleanup disables their writable outputs. Concrete
+adapters override cleanup when they need additional steps.
+
+Cleanup failures do not stop other cleanup attempts. Python exception groups retain
+both the primary failure and cleanup failures; ordinary primary failures are
+re-raised unchanged when cleanup succeeds. Exceptions include notes identifying
+the failing adapter/resource. Unsupported controls are skipped, not reported as
+physically disabled. Lifecycle code cannot guarantee an output is off after a
+hardware failure or when no disable control exists.
+
+## Role attribute and command vocabulary
+
+| Role | Attributes (when supported) | Commands and completion |
+| --- | --- | --- |
+| Lock-in | `sensitivity` (V), `time_constant` (s), `filter_slope` (dB/octave), `input_mode`, `reference_source` | `acquire()` returns one `LockInReading`; `auto_range()` is separate; `wait_to_settle(time_constants=None)` blocks for the full delay |
+| Monochromator | `wavelength` (nm), `grating`, `filter` | Wavelength assignment selects configured grating/filter and blocks for all movement |
+| TIA | `gain` (V/A), `coupling`, `bias` (V), `bias_enabled`, `remote_sense` | Bias assignment blocks; disabling bias opens the circuit without changing the stored voltage |
+| Chopper | `frequency` (Hz), `enabled` | Driver-specific completion; lock-in reference source remains independent |
+| LED output | `current` (A), `voltage_limit` (V), `enabled` | Independent output; disable blocks without resetting siblings |
+| Multiplexor | `selection` (named DUT) | Selection assignment blocks; relay mapping/interlocks belong to the adapter |
+
+Enums are `Coupling.AC/DC`, `InputMode.SINGLE_ENDED/DIFFERENTIAL`, and
+`ReferenceSource.INTERNAL/EXTERNAL`. Their TOML values are lowercase (`"ac"`,
+`"differential"`, and so on).
+
+`LockInReading` contains `x`, `y`, `magnitude`, `phase`, `reference_frequency`, and
+an optional immutable `auxiliary` mapping. Acquisition does not autorange, sleep,
+or average. `wait_to_settle()` uses the adapter's
+`recommended_settling_time_constants` property when no override is supplied; that
+recommendation depends on current instrument filter configuration. The helper
+checks the delay and sleeps from invocation without inspecting signal stability.
+
+`wavelength_position(wavelength, thresholds)` is a small helper preserving the
+original one-based threshold convention: equality stays on the lower position.
+Adapters still own installation threshold configuration, motion, and waiting.
+
+## Validation and follow-up work
+
+Run hardware-free tests and all quality tools:
+
+```sh
+python -m unittest discover -s tests
+ruff check .
+ruff format --check .
+ty check
+```
+
+CI checks Python 3.11 and 3.13 and runs the hardware-free demo. Tests cover descriptor
+validation and metadata, config errors, factories/modes, resource and channel
+ownership, pending capability validation, settling, and lifecycle failures.
+
+Production adapters, migration of `scan()`, measurement sequencing and recording,
+Tango servers, YAML/database inputs, and plugin auto-discovery remain follow-up
+work. See the [agreed design](instrument-abstraction-plan.md) for experiment
+requirements to preserve during that later integration.
