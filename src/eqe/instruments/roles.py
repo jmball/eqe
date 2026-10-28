@@ -51,7 +51,10 @@ class LockInReading:
     reference_frequency : float
         Reference frequency in hertz.
     auxiliary : Mapping[str, float], optional
-        Auxiliary values keyed by name. The mapping is copied and exposed read-only.
+        Auxiliary readings keyed by stable, adapter-defined channel names, not
+        installation-specific labels or experiment roles. Each adapter must
+        document the channel names and their units. The mapping is copied and
+        exposed read-only.
     """
 
     x: float
