@@ -96,7 +96,7 @@ class FakeTIA(TIA):
         self.writes = []
         self.initialized = False
 
-    @instrument_attribute(float, minimum=0.0, requires_connection=True)
+    @instrument_attribute(float, minimum=0.0)
     def gain(self) -> float:
         """Read the fake instrument gain.
 

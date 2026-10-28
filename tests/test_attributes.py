@@ -94,17 +94,6 @@ class FakeInstrument(Instrument):
         self.reads += 1
         return self._fixed
 
-    @instrument_attribute(float, requires_connection=True)
-    def discovered(self):
-        """Return the connection-discovered attribute value.
-
-        Returns
-        -------
-        float
-            The discovered numeric value.
-        """
-        return 4.0
-
     def initialize(self):
         """Leave the fake adapter unchanged during initialization."""
         pass
@@ -198,13 +187,14 @@ class AttributeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported attribute"):
             self.instrument.validate_settings({"absent": 7}, connected=True)
 
-    def test_connection_dependent_validation_is_deferred(self):
-        """Defer connection-dependent type checking until the value is known."""
-        with self.assertRaises(TypeError):
-            self.instrument.validate_settings({"discovered": "later"})
+    def test_fixed_requirements_are_checked_before_connection(self):
+        """Compare known fixed values immediately, without a connection flag."""
         self.assertEqual(
-            self.instrument.validate_settings({"discovered": 4.0})["discovered"], 4.0
+            self.instrument.validate_settings({"fixed": "manual"}),
+            {"fixed": "manual"},
         )
+        with self.assertRaisesRegex(ValueError, "fixed value"):
+            self.instrument.validate_settings({"fixed": "other"})
 
     def test_omitted_optional_attribute_is_absent_from_metadata_and_access(self):
         """Remove an omitted optional attribute from metadata and access."""

@@ -29,9 +29,6 @@ class AttributeInfo:
         Whether a read handler exists. Current descriptors always provide one.
     writable : bool, optional
         Whether a write handler exists. Defaults to false.
-    requires_connection : bool, optional
-        Whether comparing a requested value to a fixed readback requires connected
-        hardware. Known type and value constraints are still validated immediately.
     """
 
     dtype: type
@@ -41,7 +38,6 @@ class AttributeInfo:
     choices: tuple[object, ...] | None = None
     readable: bool = True
     writable: bool = False
-    requires_connection: bool = False
 
     def __post_init__(self) -> None:
         """Reject non-finite or inverted bounds after dataclass initialization.
@@ -242,7 +238,6 @@ def instrument_attribute(
     minimum: float | None = None,
     maximum: float | None = None,
     choices: tuple[object, ...] | None = None,
-    requires_connection: bool = False,
 ) -> Callable[[Callable[[Any], T]], InstrumentAttribute[T]]:
     """Declare metadata alongside a getter and optional ``@name.setter``.
 
@@ -256,22 +251,13 @@ def instrument_attribute(
         Inclusive numeric bounds; None leaves that end unbounded.
     choices : tuple[object, ...] or None, optional
         Exact supported values, when the setting has discrete choices.
-    requires_connection : bool, optional
-        Defer fixed-value readback comparison until after connection if true.
 
     Returns
     -------
     callable
         Decorator that wraps a getter in an InstrumentAttribute descriptor.
     """
-    info = AttributeInfo(
-        dtype,
-        unit,
-        minimum,
-        maximum,
-        choices,
-        requires_connection=requires_connection,
-    )
+    info = AttributeInfo(dtype, unit, minimum, maximum, choices)
     return lambda getter: InstrumentAttribute(getter, info)
 
 

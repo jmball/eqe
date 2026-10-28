@@ -109,8 +109,8 @@ The base role classes annotate optional names for typing without creating runtim
 properties. Check metadata before using an optional capability.
 
 The read-only `attributes` mapping exposes `AttributeInfo` objects with `dtype`,
-`readable`, `writable`, `unit`, `minimum`, `maximum`, `choices`, and
-`requires_connection`. Access is inferred from the descriptor; all currently
+`readable`, `writable`, `unit`, `minimum`, `maximum`, and `choices`.
+Access is inferred from the descriptor; all currently
 supported descriptors have a getter, and setters make them writable. Metadata
 inspection does not evaluate getters or perform I/O.
 
@@ -122,9 +122,8 @@ silently rounded to an instrument's supported setting.
 
 An adapter can call `update_attribute("bias", minimum=-1.0, maximum=1.0)` for
 instance-specific constraints. Access and dtype cannot be overridden this way.
-Use `requires_connection=True` for attributes whose fixed value must be read from
-hardware: their known type/constraints are still checked immediately, but fixed
-value comparison is deferred until after initialization.
+Known fixed values must be available without hardware access, so their
+requirements are checked immediately, including before connection.
 
 If an adapter needs discovery to determine whether optional capabilities exist,
 pass `capabilities_complete=False` to the base constructor. Unknown settings then
@@ -221,7 +220,7 @@ resolved `settings`, `modes`, and `contains_simulation`. Use the last two in fut
 measurement provenance; they distinguish disabled adapters from simulated ones.
 
 A session connects each resource, initializes every adapter (including passive and
-bypass adapters), and validates connection-dependent settings. It applies no
+bypass adapters), and validates settings against discovered capabilities. It applies no
 measurement settings. `connect()` is idempotent while open. `close()` is idempotent;
 a closed or failed session is not reusable. Construct a new session for another
 connection cycle, with adapters/resources that support reinitialization.

@@ -91,7 +91,7 @@ class Instrument(ABC):
         name : str
             Existing attribute whose metadata should be replaced.
         **constraints : object
-            Overrides for minimum, maximum, choices, or requires_connection.
+            Overrides for minimum, maximum, or choices.
 
         Raises
         ------
@@ -100,7 +100,7 @@ class Instrument(ABC):
         ValueError
             If a metadata field is unsupported or bounds are invalid.
         """
-        allowed = {"minimum", "maximum", "choices", "requires_connection"}
+        allowed = {"minimum", "maximum", "choices"}
         if unknown := constraints.keys() - allowed:
             raise ValueError(f"Unsupported metadata overrides: {sorted(unknown)}")
         self._attributes[name] = replace(self._attributes[name], **constraints)
@@ -118,7 +118,7 @@ class Instrument(ABC):
     def validate_settings(
         self, settings: Mapping[str, object], *, connected: bool = False
     ) -> dict[str, object]:
-        """Validate requirements without writing; defer connection-dependent values.
+        """Validate requirements without writing; defer unresolved capabilities.
 
         Adapters needing discovery explicitly opt into capabilities_complete=False.
         Call again with connected=True before applying settings. Returned enum
@@ -130,8 +130,9 @@ class Instrument(ABC):
             Requested attribute values in the documented units. Enum strings
             from configuration are accepted and normalized.
         connected : bool, optional
-            Whether initialization has completed, allowing fixed readbacks and
-            requiring all requested attributes to be supported. Defaults to false.
+            Whether initialization has completed, requiring all requested
+            attributes to be supported. Defaults to false. Known fixed values
+            are compared immediately regardless of connection state.
 
         Returns
         -------
@@ -157,12 +158,7 @@ class Instrument(ABC):
                 continue
             try:
                 checked = info.validate(value, from_config=True)
-                defer_read = info.requires_connection and not connected
-                if (
-                    not info.writable
-                    and not defer_read
-                    and getattr(self, name) != checked
-                ):
+                if not info.writable and getattr(self, name) != checked:
                     raise ValueError("Requested value differs from the fixed value")
             except (TypeError, ValueError) as error:
                 raise type(error)(f"{self.name}.{name}: {error}") from error
