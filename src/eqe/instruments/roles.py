@@ -4,13 +4,11 @@ Optional attributes must not be declared by an adapter that cannot provide them.
 See docs/instruments.md for the attribute names, units, and command semantics.
 """
 
-import time
 from abc import abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from math import isfinite
-from numbers import Real
 from types import MappingProxyType
 
 from .attributes import instrument_attribute
@@ -77,8 +75,9 @@ class LockIn(Instrument):
     for a hardware driver or an independent virtual implementation.
 
     Subclasses implement acquisition, automatic sensitivity selection, the time
-    constant, and the recommended settling multiplier for the current filter
-    configuration. They also implement the inherited initialization contract.
+    constant, and waiting for signal settling. Each adapter selects its own
+    recommended delay internally from the current filter configuration. Subclasses
+    also implement the inherited initialization contract.
     Supported settings are exposed as instrument properties with metadata;
     callers inspect that metadata before using optional capabilities.
     Concrete adapters declare supported time constants and other setting limits,
@@ -93,8 +92,6 @@ class LockIn(Instrument):
     ----------
     time_constant : float
         Low-pass filter time constant in seconds.
-    recommended_settling_time_constants : float
-        Recommended wait multiplier for the current filter configuration.
     sensitivity : float
         Input sensitivity in volts, when supported by the adapter.
     filter_slope : float
@@ -124,17 +121,6 @@ class LockIn(Instrument):
         """
         ...
 
-    @property
-    @abstractmethod
-    def recommended_settling_time_constants(self) -> float:
-        """Return recommended wait as a multiple of the current time constant.
-
-        Returns
-        -------
-        float
-            Nonnegative multiplier for time_constant.
-        """
-
     @abstractmethod
     def acquire(self) -> LockInReading:
         """Acquire one reading without autoranging, settling, or averaging.
@@ -150,41 +136,26 @@ class LockIn(Instrument):
     def auto_range(self) -> None:
         """Select sensitivity; callers explicitly request settling afterward."""
 
+    @abstractmethod
     def wait_to_settle(self, time_constants: float | None = None) -> None:
         """Wait a full duration from invocation without checking signal stability.
 
+        Concrete adapters implement the delay and choose the instrument's
+        recommended multiplier internally when none is supplied. Wait the full
+        duration from invocation without changing settings or acquiring data.
+
         Parameters
         ----------
-        time_constants : float, optional
-            Nonnegative multiplier for time_constant. If omitted, use the
-            instrument's recommended settling multiplier.
+        time_constants : float or None, optional
+            Nonnegative multiplier for the current time constant. None selects
+            the instrument's recommendation for its current filter configuration.
 
         Raises
         ------
         ValueError
             If the multiplier, time constant, or resulting delay is invalid.
         """
-        multiplier = (
-            self.recommended_settling_time_constants
-            if time_constants is None
-            else time_constants
-        )
-        time_constant = self.time_constant
-        for name, value in (
-            ("time_constants", multiplier),
-            ("time_constant", time_constant),
-        ):
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, Real)
-                or not isfinite(value)
-                or value < 0
-            ):
-                raise ValueError(f"{self.name}.{name} must be finite and nonnegative")
-        delay = multiplier * time_constant
-        if not isfinite(delay):
-            raise ValueError(f"{self.name}: settling delay overflow")
-        time.sleep(delay)
+        ...
 
 
 class Monochromator(Instrument):

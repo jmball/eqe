@@ -257,10 +257,10 @@ Enums are `Coupling.AC/DC`, `InputMode.SINGLE_ENDED/DIFFERENTIAL`, and
 
 `LockInReading` contains `x`, `y`, `magnitude`, `phase`, `reference_frequency`, and
 an optional immutable `auxiliary` mapping. Acquisition does not autorange, sleep,
-or average. `wait_to_settle()` uses the adapter's
-`recommended_settling_time_constants` property when no override is supplied; that
-recommendation depends on current instrument filter configuration. The helper
-checks the delay and sleeps from invocation without inspecting signal stability.
+or average. Each concrete adapter implements `wait_to_settle()` and chooses its
+recommended multiplier internally from the current filter configuration when no
+override is supplied. It validates the delay and waits the full duration from
+invocation without inspecting signal stability or changing settings.
 
 `wavelength_position(wavelength, thresholds)` is a small helper preserving the
 original one-based threshold convention: equality stays on the lower position.

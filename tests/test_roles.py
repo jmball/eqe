@@ -1,7 +1,6 @@
 """Behavioral checks for role helpers and output cleanup contracts."""
 
 import unittest
-from unittest.mock import patch
 
 from eqe.instruments import (
     TIA,
@@ -25,6 +24,7 @@ class TestLockIn(LockIn):
         self.filter_slope = 24.0
         self.acquisitions = 0
         self.ranges = 0
+        self.settling_requests: list[float | None] = []
 
     @instrument_attribute(float, unit="s")
     def time_constant(self) -> float:
@@ -37,16 +37,15 @@ class TestLockIn(LockIn):
         """
         return self._time_constant
 
-    @property
-    def recommended_settling_time_constants(self) -> float:
-        """Return the settling multiplier selected by the filter slope.
+    def wait_to_settle(self, time_constants: float | None = None) -> None:
+        """Record settling requests without sleeping in the test double.
 
-        Returns
-        -------
-        float
-            Recommended number of time constants.
+        Parameters
+        ----------
+        time_constants : float or None, optional
+            Requested multiplier, or None for the adapter's internal default.
         """
-        return {6.0: 5.0, 24.0: 10.0}[self.filter_slope]
+        self.settling_requests.append(time_constants)
 
     def initialize(self) -> None:
         """Leave the fake adapter unchanged during initialization."""
@@ -244,43 +243,15 @@ class RoleTests(unittest.TestCase):
                 lockin.time_constant = value
         self.assertEqual(lockin.time_constant, 0.3)
 
-    @patch("eqe.instruments.roles.time.sleep")
-    def test_wait_uses_filter_recommendation_or_explicit_multiple(self, sleep):
-        """Use the filter settling recommendation or an explicit time-constant multiplier.
-
-        Parameters
-        ----------
-        sleep : unittest.mock.Mock
-            Replacement sleep function used to inspect delays without waiting.
-        """
+    def test_adapter_implements_settling_without_a_recommendation_property(self):
+        """Allow an adapter to own settling without exposing a default multiplier."""
         lockin = TestLockIn()
         lockin.wait_to_settle()
-        sleep.assert_called_with(1.0)
-        lockin.filter_slope = 6
-        lockin.wait_to_settle()
-        sleep.assert_called_with(0.5)
         lockin.wait_to_settle(time_constants=2)
-        sleep.assert_called_with(0.2)
+        self.assertEqual(lockin.settling_requests, [None, 2])
+        self.assertFalse(hasattr(lockin, "recommended_settling_time_constants"))
         self.assertEqual(lockin.acquisitions, 0)
         self.assertEqual(lockin.ranges, 0)
-
-    @patch("eqe.instruments.roles.time.sleep")
-    def test_wait_rejects_invalid_durations_without_sleep(self, sleep):
-        """Reject invalid settling durations without sleeping.
-
-        Parameters
-        ----------
-        sleep : unittest.mock.Mock
-            Replacement sleep function used to inspect delays without waiting.
-        """
-        lockin = TestLockIn()
-        for multiplier in (-1, float("inf"), float("nan"), True):
-            with self.subTest(multiplier=multiplier), self.assertRaises(ValueError):
-                lockin.wait_to_settle(multiplier)
-        lockin._time_constant = float("nan")
-        with self.assertRaises(ValueError):
-            lockin.wait_to_settle()
-        sleep.assert_not_called()
 
     def test_acquisition_is_one_independent_reading(self):
         """Return one reading without triggering autorange or extra acquisition."""
