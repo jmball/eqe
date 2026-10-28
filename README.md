@@ -2,6 +2,9 @@
 
 EQE measurement functions for laboratory instruments.
 
+The agreed [instrument abstraction design and implementation plan](docs/instrument-abstraction-plan.md)
+describes upcoming configuration-driven factories and interfaces; it is not yet implemented.
+
 ## Installation
 
 Install from the repository using pip:

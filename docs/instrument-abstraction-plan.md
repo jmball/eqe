@@ -1,0 +1,300 @@
+# Instrument abstraction design and implementation plan
+
+Status: agreed design, awaiting implementation. This document records the design
+interview; the current package still requires Python 3.10 and uses the existing
+instrument API. Names and signatures shown below are illustrative unless stated
+as requirements.
+
+## Scope of the first implementation
+
+Introduce configuration-driven instrument construction alongside the existing
+API. Include role interfaces, attribute metadata, driver registration, factories,
+assembly, and session connection and cleanup. Leave `scan()` and existing
+measurement behavior unchanged.
+
+Raise the minimum Python version to 3.11 and use standard-library `tomllib`.
+Start with TOML only, keeping parsing separate from validation so another source
+or format can be added later. Use dataclasses and small explicit validators.
+
+Production hardware, virtual, and disabled adapters are separate follow-up work.
+The first implementation uses test fakes to exercise the architecture. It does
+not introduce simulation physics or coupling between virtual devices.
+
+## Responsibilities and terminology
+
+| Component | Responsibility |
+| --- | --- |
+| Role | Instrument function: lock-in, monochromator, TIA, chopper, LED output, or multiplexor |
+| Driver | Existing hardware communication code or virtual-device implementation |
+| Adapter | Presents a role's common interface and translates to a concrete driver |
+| Registry | Explicit Python mapping of driver identifiers to construction and validation definitions |
+| Role factory | Selects a registered driver and constructs one disconnected adapter |
+| Physical resource | Shared controller or connection used by logical adapters |
+| Assembly function | Resolves selected instruments and resources, invokes factories, and returns a collection |
+| Session | Connects resources, initializes adapters, and owns cleanup and disconnection |
+| Experiment procedure | Explicitly applies settings and sequences measurement operations |
+
+Use a small abstract base class for each role, with a common instrument base for
+lifecycle, identity, implementation mode, and discoverable attribute metadata.
+Optional capabilities are not mandatory abstract properties.
+
+One adapter fulfils each singular role; an adapter may coordinate several
+physical devices internally. LED outputs are a named collection, each adapter
+representing one independently controlled output.
+
+## Tango-like interface model
+
+Keep the library independent of Tango while following its conceptual separation:
+
+- Attributes describe values and settings, exposed as Python properties.
+- Commands perform actions, exposed as methods.
+- Device properties describe installation configuration supplied at construction.
+- Attribute metadata describes type, access, units, limits, and supported choices.
+
+Use a small property-like descriptor combining metadata and accessors. Infer
+read/write access from implemented handlers. Permit instance-specific metadata,
+such as installation-dependent limits. Automatically validate writes before
+calling the adapter setter: types, finite numeric values, bounds, and choices.
+Setters retain responsibility for hardware-specific checks and communication.
+Avoid building a replacement Tango server framework.
+
+Unsupported attributes are absent from both advertised metadata and the adapter
+interface. Known fixed values are exposed as read-only attributes. Adjustable
+values are read/write. An unknown value must not be represented as a known fixed
+value. Direct writes to read-only attributes fail explicitly.
+
+Configuration may request a read-only value as a requirement. A matching value
+passes validation without attempting a write; a conflicting or unknown value
+fails. Unsupported values are rejected rather than silently rounded or coerced.
+Errors identify the instrument, field, and supported values or limits.
+
+Use physical values consistently in Python and configuration: seconds, volts,
+amperes, hertz, nanometres, and V/A as appropriate. Use the same attribute names
+in both interfaces. Metadata documents units. TOML uses descriptive enum strings;
+validation converts them to Python enums, and adapters translate to driver codes.
+
+## Configuration and construction
+
+Separate immutable installation `properties` from adjustable `defaults`.
+Explicit runtime settings override defaults. Resolve and validate settings but
+leave their application explicit in caller code; there is no bulk `configure()`
+method in the first version.
+
+For example, a manually interchangeable passive TIA can take its fixed gain
+from installation properties. Validate the value before connection, establish a
+read-only gain attribute during construction, and validate experiment gain
+requirements against it without I/O. It is immutable for that object's lifetime.
+
+Configuration describes named physical resources separately from logical
+instruments and their channel assignments. Named singular instruments are
+selected through role mappings. System configuration can contain several
+instruments of the same kind. Select only the LED outputs needed by a run,
+including none; experiment code iterates over them without hardcoded LED names.
+Reject duplicate logical LED outputs targeting the same physical channel.
+
+Illustrative configuration shape (driver names and schema are not final):
+
+```toml
+[resources.led_controller]
+driver = "example_controller"
+
+[resources.led_controller.properties]
+address = "example-address"
+
+[instruments.blue_led]
+driver = "example_led_channel"
+mode = "hardware"
+resource = "led_controller"
+
+[instruments.blue_led.properties]
+channel = 1
+
+[instruments.blue_led.defaults]
+current = 0.02
+enabled = false
+
+[instruments.passive_tia]
+driver = "example_passive_tia"
+mode = "hardware"
+
+[instruments.passive_tia.properties]
+fixed_gain_v_per_a = 1e6
+
+[roles]
+tia = "passive_tia"
+```
+
+Validate keys, types, required fields, references, and driver-specific constraints
+before connection whenever possible. Reject unknown keys. Each registered driver
+validates its properties into a driver-specific configuration dataclass.
+Construction establishes fixed attributes and capabilities. Validate settings
+against known capabilities before connection; defer only checks requiring
+hardware discovery or readback until after connection.
+
+## Registries, factories, and assembly
+
+Use one factory and registry per role, with explicit Python registration rather
+than arbitrary import paths from configuration. Support caller registration of
+external constructors. Keep initial factories and adapters in this repository;
+import optional driver dependencies only when selected. Missing dependencies
+produce an actionable error identifying the driver and package.
+
+Factories return adapters directly. Expose identity, mode, and attribute metadata
+through the common base; retain configuration bookkeeping in the assembled setup.
+Constructors do not connect, apply measurement settings, or enable outputs.
+
+Provide an assembly convenience function as well as individual factories.
+Assembly resolves role mappings and selected LED names, validates resource and
+channel assignments, constructs each required physical resource once, and passes
+shared resources to logical adapters. It constructs only resources needed by
+selected adapters. Passive adapters require no connection resource.
+
+The returned collection holds named role adapters and a mapping of selected LED
+outputs. It does not run an experiment. Individual factory callers can assemble
+and manage instruments themselves.
+
+## Implementation modes
+
+All modes use the same role factory dispatch and explicitly registered drivers:
+
+| Mode | Meaning |
+| --- | --- |
+| `hardware` | Controls physical hardware; failures are reported |
+| `virtual` | Uses a virtual implementation with simulated state/readings |
+| `disabled` | Represents a defined absence or physical bypass |
+
+Disabled adapters support only meaningful bypass behavior and reject incompatible
+requests; they do not indiscriminately ignore calls or fabricate measurements.
+For example, a disabled multiplexor can represent one directly wired DUT, not
+pretend to switch among several DUTs.
+
+Hardware failures never silently select another mode. Mixed hardware and virtual
+setups are permitted only through explicit configuration. Expose each role's mode
+so future measurement output records modes and marks runs containing simulation.
+Do not couple virtual devices: changing virtual TIA gain does not change virtual
+lock-in readings. Reuse the user's existing virtual implementations through
+adapters where needed. Production mode implementations remain follow-up work.
+
+## Session lifecycle and ownership
+
+Session entry connects shared resources once and initializes all adapters,
+including passive and disabled ones. Their lifecycle methods may perform no I/O.
+Initialization establishes communication and capabilities; it does not apply
+measurement defaults or enable outputs.
+
+Support a context manager and explicit `connect()` / `close()` operations.
+Adapters expose `cleanup()` rather than `safe_state()`. Both adapter cleanup and
+session close are idempotent. Adapters do not close borrowed resources.
+
+On normal exit or failure, attempt adapter cleanup before disconnecting shared
+resources, each once per session lifecycle. Continue attempting cleanup when a
+step fails. On partial startup failure, clean up acquired resources and adapters
+whose initialization was attempted, including partially initialized adapters.
+Preserve the original error and report cleanup failures alongside it. Exact error
+aggregation and lifecycle method names beyond the agreed commands are left to
+implementation.
+
+Cleanup behavior is role-specific: disable LED outputs, set controllable TIA bias
+to zero and open its circuit where supported, and stop a controllable chopper.
+Do not claim that unsupported physical outputs have been disabled.
+
+## Role contracts established during the interview
+
+### Lock-in amplifier
+
+- Configurable sensitivity, time constant, filter slope, input mode (including
+  differential input), and reference source, expressed in physical units/enums.
+- Acquisition, autoranging, and settling are independent commands.
+- `acquire()` returns one named reading containing X and Y in volts, magnitude in
+  volts, phase in degrees, and reference frequency in hertz. Auxiliary readings
+  are optional named fields. Averaging belongs to the caller.
+- `wait_to_settle(time_constants=...)` blocks for that multiple of the current
+  time constant. If omitted, use the instrument's recommended multiplier for its
+  current filter configuration, including slope. Always wait the full duration
+  from invocation. Do not detect signal stability, acquire, or change settings.
+
+### Monochromator
+
+- Wavelength is in nm; assignment blocks until movement completes.
+- Automatically choose grating and optical filter using system-configured
+  wavelength thresholds. Include their movement in completion handling.
+- Retain explicit grating and filter properties where supported.
+
+### Transimpedance amplifier
+
+- Converts DUT current to lock-in input voltage; gain is in V/A.
+- Supported attributes include gain, AC/DC coupling, DUT bias, and remote sense.
+  Fixed, absent, and adjustable capabilities follow the common attribute model.
+- `bias` assignment blocks until the voltage change completes.
+- Use `bias_enabled`, not an amplifier power property: true applies the configured
+  bias; false opens the circuit without changing the stored bias setting. Zero
+  bias and open circuit are separate operations.
+- Skip optional bias-enable writes when the attribute is absent or not writable.
+  Explicit experiment requirements for open circuit must still fail validation
+  if unsupported. Communication errors are never treated as missing capability.
+- Defer concrete SMU integration to adapter implementation work.
+
+### Optical chopper
+
+- Expose frequency in Hz and enabled state where supported.
+- Lock-in reference source remains independently configurable; physical reference
+  wiring is not implied by assigning chopper frequency.
+
+### LED output
+
+- One adapter per independently controlled LED output, with independently settable
+  properties. Current, voltage limit, and enabled state are capability-dependent.
+- Logical outputs can share a physical controller or span controllers.
+- Disabling an output blocks until complete. Channel operations must not reset
+  siblings or close their shared connection.
+
+### Multiplexor
+
+- `selection` identifies a named DUT connection. Configuration translates names
+  into channels or relay patterns, potentially involving several switches.
+- Selection assignment blocks until switching completes; the adapter owns local
+  switching details and interlocks.
+
+## Future experiment integration requirements
+
+These inform interfaces but are not a request to rewrite `scan()` in phase one.
+The experiment, not a factory or multiplexor adapter, coordinates instruments:
+
+1. Disable the run's LED outputs.
+2. Set TIA bias explicitly to zero and wait for assignment to complete.
+3. Open the bias circuit if `bias_enabled` is writable.
+4. Select the next DUT and wait for switching completion.
+5. Configure its requested bias and LED settings explicitly.
+6. Enable bias where supported and enable requested LEDs. Without bias-enable
+   control, apply requested voltage directly after switching.
+7. Wait for lock-in settling, then acquire.
+
+Session cleanup remains available independently of measurement sequencing.
+
+## Implementation sequence and acceptance checks
+
+1. Raise Python requirements, classifiers, Ruff/ty targets, CI, and documentation
+   to 3.11 together. Add configuration dataclasses, TOML loading, and validators.
+2. Implement the attribute descriptor, metadata, shared base, and role bases.
+   Test read-only/absent/read-write behavior, per-instance metadata, numeric and
+   enum validation, and rejection before setter side effects.
+3. Add explicit registries and per-role factories. Test dispatch, invalid driver
+   names, driver-specific validation, lazy optional imports, and disconnected
+   construction. Verify all modes use the same dispatch mechanism with test fakes.
+4. Add assembly and shared-resource ownership. Test role references, selected LED
+   subsets, duplicate channel rejection, passive adapters, and resource reuse.
+5. Add sessions with context-manager and explicit lifecycle support. Test partial
+   connection/initialization failure, cleanup order, idempotence, shared resource
+   disconnection, and preservation of primary and cleanup failures.
+6. Document a small complete configuration and explicit caller workflow using
+   test/example adapters, clearly distinguished from production drivers. Preserve
+   the existing API and keep measurement behavior unchanged.
+
+Use hardware-free tests. Choose a test runner during implementation; no new test
+runner has yet been agreed. Always run Ruff linting, Ruff formatting checks, ty,
+and the relevant tests. Test package builds/imports when packaging changes.
+
+Keep implementation readable and small. Full Tango integration, YAML/database
+configuration, plugin auto-discovery, coupled simulation, signal-stability
+detection, bulk settings application, production adapters, and measurement API
+migration are outside the first implementation.
