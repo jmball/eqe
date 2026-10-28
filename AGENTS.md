@@ -26,6 +26,13 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 
 - Keep changes focused and follow the existing four-space indentation,
   snake_case names, and NumPy-style parameter/return docstrings.
+- Document modules, classes, functions, methods, and properties, including
+  nontrivial private helpers and test fixtures. Use a concise behavioral summary
+  and NumPy-style `Parameters` and `Returns` sections wherever applicable.
+  Describe constructor arguments on the class or initializer, units, defaults,
+  side effects, lifecycle/ownership rules, and important exceptions. Omit `self`
+  and `cls`, empty sections, and boilerplate `Returns` sections for `None`.
+  Keep docstrings accurate when changing code; type hints do not replace them.
 - Always use ty for type checking and Ruff for linting and formatting. Keep
   their configuration and pinned development versions in `pyproject.toml`.
   Do not introduce alternative type checkers, linters, or formatters.

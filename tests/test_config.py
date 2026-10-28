@@ -9,7 +9,10 @@ from eqe.instruments.config import Mode, load_config, parse_config, validate_fie
 
 
 class ParseConfigTests(unittest.TestCase):
+    """Checks configuration parsing and reference validation."""
+
     def test_parses_roles_resources_and_modes(self):
+        """Parse instrument modes, roles, and resource properties into immutable configuration."""
         config = parse_config(
             {
                 "resources": {
@@ -37,16 +40,19 @@ class ParseConfigTests(unittest.TestCase):
             cast(Any, config.roles)["tia"] = "other"
 
     def test_requires_explicit_instrument_mode(self):
+        """Require each configured instrument to specify its mode."""
         with self.assertRaisesRegex(ValueError, "mode"):
             parse_config({"instruments": {"x": {"driver": "fake"}}})
 
     def test_rejects_unknown_keys_and_roles(self):
+        """Reject unknown configuration keys and role names."""
         with self.assertRaisesRegex(ValueError, "unknown keys"):
             parse_config({"surprise": {}})
         with self.assertRaisesRegex(ValueError, "unknown role"):
             parse_config({"roles": {"led": "blue"}})
 
     def test_rejects_unknown_references(self):
+        """Reject references to missing resources or instruments."""
         with self.assertRaisesRegex(ValueError, "unknown resource"):
             parse_config(
                 {
@@ -63,6 +69,7 @@ class ParseConfigTests(unittest.TestCase):
             parse_config({"roles": {"tia": "missing"}})
 
     def test_rejects_bad_types_and_modes(self):
+        """Reject invalid field types, modes, and defaults."""
         with self.assertRaises(TypeError):
             parse_config({"instruments": {"x": {"driver": 3, "mode": "hardware"}}})
         with self.assertRaisesRegex(ValueError, "hardware, virtual, or disabled"):
@@ -77,6 +84,7 @@ class ParseConfigTests(unittest.TestCase):
             )
 
     def test_loads_toml_file(self):
+        """Load instrument configuration from a TOML file."""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.toml"
             path.write_text('[instruments.x]\ndriver = "fake"\nmode = "disabled"\n')
@@ -84,7 +92,10 @@ class ParseConfigTests(unittest.TestCase):
 
 
 class ValidateFieldsTests(unittest.TestCase):
+    """Checks required, optional, and unknown field validation."""
+
     def test_validates_required_optional_and_unknown_fields(self):
+        """Accept valid required and optional fields and reject missing, unknown, or mistyped fields."""
         validate_fields({"name": "x", "count": 2}, {"name": str}, {"count": int})
         with self.assertRaisesRegex(ValueError, "missing fields"):
             validate_fields({}, {"name": str})

@@ -17,16 +17,32 @@ class Resource(ABC):
     """
 
     @abstractmethod
-    def connect(self) -> None: ...
+    def connect(self) -> None:
+        """Open communication without enabling outputs or applying settings."""
+        ...
 
     @abstractmethod
-    def disconnect(self) -> None: ...
+    def disconnect(self) -> None:
+        """Release communication, tolerating partial connection and repeated calls."""
+        ...
 
 
 class Instrument(ABC):
     """Base for logical instruments; construction never connects or enables outputs."""
 
     def __init__(self, name: str, mode: Mode, *, capabilities_complete: bool = True):
+        """Record identity and discover declared attributes without performing I/O.
+
+        Parameters
+        ----------
+        name : str
+            Logical instrument name used in configuration and diagnostics.
+        mode : Mode
+            Hardware, virtual, or disabled implementation mode.
+        capabilities_complete : bool, optional
+            Whether all supported attributes are known at construction. If false,
+            unknown settings are deferred until post-connection validation.
+        """
         self._name = name
         self._mode = mode
         self._attributes = dict(discover_attributes(type(self)))
@@ -34,21 +50,55 @@ class Instrument(ABC):
 
     @property
     def name(self) -> str:
+        """Return the logical configuration identity.
+
+        Returns
+        -------
+        str
+            Name used for settings, role references, and diagnostics.
+        """
         return self._name
 
     @property
     def mode(self) -> Mode:
+        """Return the implementation mode without inspecting hardware.
+
+        Returns
+        -------
+        Mode
+            Hardware, virtual, or disabled mode declared at construction.
+        """
         return self._mode
 
     @property
     def attributes(self) -> Mapping[str, AttributeInfo]:
-        """Metadata inspection never reads hardware."""
+        """Inspect supported attribute metadata without reading hardware.
+
+        Returns
+        -------
+        Mapping[str, AttributeInfo]
+            Read-only view of this instance's supported attributes.
+        """
         return MappingProxyType(self._attributes)
 
     def update_attribute(self, name: str, **constraints: object) -> None:
         """Set instance-specific limits/choices after config or hardware discovery.
 
         Access and dtype come from the descriptor and cannot be overridden.
+
+        Parameters
+        ----------
+        name : str
+            Existing attribute whose metadata should be replaced.
+        **constraints : object
+            Overrides for minimum, maximum, choices, or requires_connection.
+
+        Raises
+        ------
+        KeyError
+            If the attribute does not exist.
+        ValueError
+            If a metadata field is unsupported or bounds are invalid.
         """
         allowed = {"minimum", "maximum", "choices", "requires_connection"}
         if unknown := constraints.keys() - allowed:
@@ -56,7 +106,13 @@ class Instrument(ABC):
         self._attributes[name] = replace(self._attributes[name], **constraints)
 
     def omit_attribute(self, name: str) -> None:
-        """Remove an optional capability after discovery, including property access."""
+        """Remove an optional capability after discovery, including property access.
+
+        Parameters
+        ----------
+        name : str
+            Attribute to remove. An already absent attribute is ignored.
+        """
         self._attributes.pop(name, None)
 
     def validate_settings(
@@ -67,6 +123,29 @@ class Instrument(ABC):
         Adapters needing discovery explicitly opt into capabilities_complete=False.
         Call again with connected=True before applying settings. Returned enum
         values are normalized for Python use.
+
+        Parameters
+        ----------
+        settings : Mapping[str, object]
+            Requested attribute values in the documented units. Enum strings
+            from configuration are accepted and normalized.
+        connected : bool, optional
+            Whether initialization has completed, allowing fixed readbacks and
+            requiring all requested attributes to be supported. Defaults to false.
+
+        Returns
+        -------
+        dict[str, object]
+            Validated values with enum strings converted to enum members. Values
+            requiring unresolved capabilities may remain pending before connection.
+
+        Raises
+        ------
+        TypeError
+            If a known attribute's value has an incompatible type.
+        ValueError
+            If a requirement is unsupported, outside constraints, or conflicts
+            with a known fixed value.
         """
         result: dict[str, object] = {}
         for name, value in settings.items():
@@ -102,6 +181,19 @@ class Instrument(ABC):
         """
 
     def _cleanup_values(self, values: Mapping[str, object]) -> None:
+        """Attempt ordered shutdown writes for supported, writable attributes.
+
+        Parameters
+        ----------
+        values : Mapping[str, object]
+            Shutdown values in the order they should be applied. Unsupported
+            and read-only attributes are skipped.
+
+        Raises
+        ------
+        ExceptionGroup
+            If any write fails, after all eligible writes have been attempted.
+        """
         errors: list[Exception] = []
         for name, value in values.items():
             info = self.attributes.get(name)

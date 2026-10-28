@@ -10,6 +10,8 @@ from eqe.instruments.session import InstrumentSession
 
 
 class FakeResource(Resource):
+    """Resource fake that records lifecycle events and optional failures."""
+
     def __init__(
         self,
         name: str,
@@ -18,23 +20,40 @@ class FakeResource(Resource):
         connect_error=None,
         disconnect_error=None,
     ):
+        """Store lifecycle events and optional connection failures.
+
+        Parameters
+        ----------
+        name : str
+            Resource name.
+        events : list of str
+            List receiving lifecycle event records.
+        connect_error : Exception or None
+            Optional exception raised after recording a connection attempt.
+        disconnect_error : Exception or None
+            Optional exception raised after recording disconnection.
+        """
         self.name = name
         self.events = events
         self.connect_error = connect_error
         self.disconnect_error = disconnect_error
 
     def connect(self) -> None:
+        """Record a resource connection attempt and raise its configured failure."""
         self.events.append(f"connect:{self.name}")
         if self.connect_error:
             raise self.connect_error
 
     def disconnect(self) -> None:
+        """Record a resource disconnection and raise its configured failure."""
         self.events.append(f"disconnect:{self.name}")
         if self.disconnect_error:
             raise self.disconnect_error
 
 
 class FakeInstrument(Instrument):
+    """Instrument fake that records lifecycle events and optional failures."""
+
     def __init__(
         self,
         name: str,
@@ -44,6 +63,21 @@ class FakeInstrument(Instrument):
         initialize_error=None,
         cleanup_error=None,
     ):
+        """Store the resource and configured lifecycle failures.
+
+        Parameters
+        ----------
+        name : str
+            Adapter name.
+        resource : Resource
+            Backing resource.
+        events : list of str
+            List receiving lifecycle event records.
+        initialize_error : Exception or None
+            Optional exception raised during initialization.
+        cleanup_error : Exception or None
+            Optional exception raised during cleanup.
+        """
         super().__init__(name, Mode.HARDWARE)
         self.resource = resource
         self.events = events
@@ -51,17 +85,35 @@ class FakeInstrument(Instrument):
         self.cleanup_error = cleanup_error
 
     def initialize(self) -> None:
+        """Record initialization and raise any configured startup failure."""
         self.events.append(f"initialize:{self.name}")
         if self.initialize_error:
             raise self.initialize_error
 
     def cleanup(self) -> None:
+        """Record adapter cleanup and raise its configured failure."""
         self.events.append(f"cleanup:{self.name}")
         if self.cleanup_error:
             raise self.cleanup_error
 
 
 def make_instruments(adapters=(), resources=(), requested=None) -> Instruments:
+    """Build an instrument collection from named adapters and resources.
+
+    Parameters
+    ----------
+    adapters : iterable of (str, Instrument)
+        Named adapters to include.
+    resources : iterable of (str, Resource)
+        Named resources to include.
+    requested : mapping or None
+        Optional requested settings, defaulting to empty settings per adapter.
+
+    Returns
+    -------
+    Instruments
+        Collection containing the supplied adapters, resources, and settings.
+    """
     adapters = dict(adapters)
     return Instruments(
         adapters,
@@ -73,20 +125,43 @@ def make_instruments(adapters=(), resources=(), requested=None) -> Instruments:
 
 
 class InstrumentSessionTests(unittest.TestCase):
+    """Checks shared resource session startup and cleanup behavior."""
+
     def test_discovered_constraint_failure_cleans_up_without_applying_setting(self):
+        """Clean up after discovered constraints reject a setting before applying it."""
         events: list[str] = []
         resource = FakeResource("r", events)
 
         class DiscoveringInstrument(FakeInstrument):
+            """Instrument fake that exposes a sensitivity limit after initialization."""
+
             @instrument_attribute(float)
             def sensitivity(self) -> float:
+                """Return the fixed sensitivity reading used to validate discovered limits.
+
+                Returns
+                -------
+                float
+                    Discovered maximum sensitivity.
+                """
                 return 1.0
 
             @sensitivity.setter
             def sensitivity(self, value: float) -> None:
+                """Record an unexpected sensitivity setting attempt.
+
+                Parameters
+                ----------
+                value : float
+                    Requested sensitivity.
+                """
                 events.append("unexpected-write")
 
             def initialize(self) -> None:
+                """Record initialization and discover a maximum sensitivity of one.
+
+                The setting constraint becomes available only after startup.
+                """
                 super().initialize()
                 self.update_attribute("sensitivity", maximum=1.0)
 
@@ -101,6 +176,7 @@ class InstrumentSessionTests(unittest.TestCase):
         )
 
     def test_startup_failure_preserves_primary_and_all_cleanup_failures(self):
+        """Preserve startup and cleanup failures together, then make close idempotent."""
         events: list[str] = []
         primary = ValueError("initialize")
         cleanup = RuntimeError("cleanup")
@@ -123,6 +199,7 @@ class InstrumentSessionTests(unittest.TestCase):
     def test_shared_resource_connected_once_and_cleanup_precedes_reverse_disconnect(
         self,
     ):
+        """Connect a shared resource once and clean adapters before disconnecting it."""
         events: list[str] = []
         resource = FakeResource("shared", events)
         first = FakeInstrument("first", resource, events)
@@ -149,6 +226,7 @@ class InstrumentSessionTests(unittest.TestCase):
         )
 
     def test_close_is_idempotent_and_connect_after_close_is_rejected(self):
+        """Make close idempotent and reject reconnecting a closed session."""
         events: list[str] = []
         resource = FakeResource("r", events)
         session = InstrumentSession(make_instruments(resources=[("r", resource)]))
@@ -160,6 +238,7 @@ class InstrumentSessionTests(unittest.TestCase):
         self.assertEqual(events, ["connect:r", "disconnect:r"])
 
     def test_repeat_connect_is_noop(self):
+        """Make repeated connect calls a no-op."""
         events: list[str] = []
         resource = FakeResource("r", events)
         adapter = FakeInstrument("a", resource, events)
@@ -171,6 +250,7 @@ class InstrumentSessionTests(unittest.TestCase):
         self.assertEqual(events, ["connect:r", "initialize:a"])
 
     def test_failed_resource_connect_still_disconnects_partial_resource(self):
+        """Disconnect a resource even when its connection attempt fails."""
         events: list[str] = []
         error = RuntimeError("connect failed")
         resource = FakeResource("r", events, connect_error=error)
@@ -181,6 +261,7 @@ class InstrumentSessionTests(unittest.TestCase):
         self.assertEqual(events, ["connect:r", "disconnect:r"])
 
     def test_failed_adapter_initialize_is_cleaned_and_resource_disconnected(self):
+        """Clean up a failed adapter initialization and disconnect its resource."""
         events: list[str] = []
         resource = FakeResource("r", events)
         error = RuntimeError("initialization failed")
@@ -197,6 +278,7 @@ class InstrumentSessionTests(unittest.TestCase):
         )
 
     def test_cleanup_and_disconnect_errors_do_not_stop_remaining_cleanup(self):
+        """Continue all cleanup after adapter and resource failures."""
         events: list[str] = []
         r1 = FakeResource("r1", events, disconnect_error=RuntimeError("d1"))
         r2 = FakeResource("r2", events, disconnect_error=RuntimeError("d2"))
@@ -224,6 +306,7 @@ class InstrumentSessionTests(unittest.TestCase):
         )
 
     def test_context_preserves_body_and_cleanup_errors_together(self):
+        """Preserve both context body and cleanup errors."""
         events: list[str] = []
         resource = FakeResource("r", events)
         adapter = FakeInstrument(
@@ -240,6 +323,7 @@ class InstrumentSessionTests(unittest.TestCase):
         self.assertEqual(len(caught.exception.exceptions), 2)
 
     def test_successful_context_does_not_apply_settings(self):
+        """Connect and clean up in a context without applying configured settings."""
         events: list[str] = []
         resource = FakeResource("r", events)
         adapter = FakeInstrument("a", resource, events)

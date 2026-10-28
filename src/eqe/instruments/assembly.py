@@ -21,6 +21,27 @@ class Instruments:
         leds: Mapping[str, LEDOutput],
         requested: Mapping[str, Mapping[str, object]],
     ):
+        """Store assembled adapters and validate their requested settings.
+
+        Parameters
+        ----------
+        adapters : Mapping[str, Instrument]
+            Constructed adapters keyed by logical instrument name.
+        resources : Mapping[str, Resource]
+            Shared resources borrowed by adapters.
+        roles : Mapping[str, str]
+            Singular role names mapped to logical instrument names.
+        leds : Mapping[str, LEDOutput]
+            Selected LED outputs keyed by logical instrument name.
+        requested : Mapping[str, Mapping[str, object]]
+            Defaults and overrides to validate for each selected adapter.
+
+        Raises
+        ------
+        ValueError
+            If an adapter rejects its requested settings. No settings are
+            applied and no connection is opened.
+        """
         self.adapters = MappingProxyType(dict(adapters))
         self.resources = MappingProxyType(dict(resources))
         self.roles = MappingProxyType(dict(roles))
@@ -31,45 +52,126 @@ class Instruments:
 
     @property
     def lockin(self) -> LockIn | None:
+        """Selected lock-in adapter, or ``None`` when that role is unassigned.
+
+        Returns
+        -------
+        LockIn or None
+            Adapter assigned to the lock-in role.
+        """
         return cast(LockIn | None, self._role("lockin"))
 
     @property
     def monochromator(self) -> Monochromator | None:
+        """Selected monochromator adapter, or ``None`` when unassigned.
+
+        Returns
+        -------
+        Monochromator or None
+            Adapter assigned to the monochromator role.
+        """
         return cast(Monochromator | None, self._role("monochromator"))
 
     @property
     def tia(self) -> TIA | None:
+        """Selected transimpedance amplifier, or ``None`` when unassigned.
+
+        Returns
+        -------
+        TIA or None
+            Adapter assigned to the TIA role.
+        """
         return cast(TIA | None, self._role("tia"))
 
     @property
     def chopper(self) -> Chopper | None:
+        """Selected chopper adapter, or ``None`` when that role is unassigned.
+
+        Returns
+        -------
+        Chopper or None
+            Adapter assigned to the chopper role.
+        """
         return cast(Chopper | None, self._role("chopper"))
 
     @property
     def multiplexor(self) -> Multiplexor | None:
+        """Selected multiplexor adapter, or ``None`` when unassigned.
+
+        Returns
+        -------
+        Multiplexor or None
+            Adapter assigned to the multiplexor role.
+        """
         return cast(Multiplexor | None, self._role("multiplexor"))
 
     def _role(self, name: str) -> Instrument | None:
+        """Look up a singular role's adapter.
+
+        Parameters
+        ----------
+        name : str
+            Role key to resolve.
+
+        Returns
+        -------
+        Instrument or None
+            Mapped adapter, or ``None`` if the role is absent.
+        """
         selected = self.roles.get(name)
         return self.adapters[selected] if selected is not None else None
 
     @property
     def settings(self) -> Mapping[str, Mapping[str, object]]:
+        """Validated requested settings keyed by logical instrument name.
+
+        Returns
+        -------
+        Mapping[str, Mapping[str, object]]
+            Read-only mapping of settings. Values are validated but unapplied.
+        """
         return MappingProxyType(self._settings)
 
     @property
     def modes(self) -> Mapping[str, Mode]:
-        """Named modes for provenance; disabled is distinct from simulated."""
+        """Inspect named modes for provenance; disabled is distinct from simulated.
+
+        Returns
+        -------
+        Mapping[str, Mode]
+            Read-only mapping from each selected adapter's name to its mode.
+        """
         return MappingProxyType(
             {name: item.mode for name, item in self.adapters.items()}
         )
 
     @property
     def contains_simulation(self) -> bool:
+        """Whether any selected adapter is in virtual mode.
+
+        Returns
+        -------
+        bool
+            ``True`` if at least one adapter has :attr:`Mode.VIRTUAL`.
+        """
         return Mode.VIRTUAL in self.modes.values()
 
     def validate_settings(self, *, connected: bool = False) -> None:
-        """Validate without applying settings; session repeats after discovery."""
+        """Validate requested settings without applying them to instruments.
+
+        Parameters
+        ----------
+        connected : bool, optional
+            Whether connected-state validation rules should be used. Sessions
+            repeat validation after resource discovery.
+
+        Raises
+        ------
+        ValueError
+            If a requested setting is unsupported or invalid.
+        TypeError
+            If a requested setting has an invalid type.
+        """
         checked: dict[str, Mapping[str, object]] = {
             name: MappingProxyType(
                 adapter.validate_settings(self._requested[name], connected=connected)
@@ -91,6 +193,32 @@ def build_instruments(
     Overrides are keyed by logical instrument name, not role or controller name.
     Unselected entries need not have installed driver dependencies. No settings
     are applied, even when a setting is writable or enables an output.
+
+    Parameters
+    ----------
+    config : SystemConfig
+        Parsed configuration containing resources, instruments, and role map.
+    registries : Registries
+        Driver registries used for the selected instruments and resources.
+    led_names : Iterable[str], optional
+        Logical names of LED outputs to include in addition to singular roles.
+    overrides : Mapping[str, Mapping[str, object]] or None, optional
+        Per-instrument setting overrides, keyed by logical instrument name.
+
+    Returns
+    -------
+    Instruments
+        Disconnected adapters and resources with requested settings validated.
+
+    Raises
+    ------
+    ValueError
+        If selections conflict, a selected name is unknown, resource/channel
+        constraints fail, or settings/configuration are invalid.
+    TypeError
+        If a driver callback returns an object or value of an invalid type.
+    ImportError
+        If a selected driver requires an unavailable optional dependency.
     """
     names = list(led_names)
     if len(names) != len(set(names)):

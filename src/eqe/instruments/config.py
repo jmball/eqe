@@ -12,7 +12,7 @@ from typing import Any
 
 
 class Mode(str, Enum):
-    """Instrument implementation mode."""
+    """Instrument implementation mode: hardware, virtual, or disabled."""
 
     HARDWARE = "hardware"
     VIRTUAL = "virtual"
@@ -21,7 +21,15 @@ class Mode(str, Enum):
 
 @dataclass(frozen=True)
 class ResourceConfig:
-    """Configuration for a shared physical resource."""
+    """Configuration for a shared physical resource.
+
+    Parameters
+    ----------
+    driver : str
+        Name of the registered resource driver.
+    properties : Mapping[str, object]
+        Driver-specific properties. Parsed mappings are read-only snapshots.
+    """
 
     driver: str
     properties: Mapping[str, object]
@@ -29,7 +37,22 @@ class ResourceConfig:
 
 @dataclass(frozen=True)
 class InstrumentConfig:
-    """Configuration for one logical instrument."""
+    """Configuration for one logical instrument.
+
+    Parameters
+    ----------
+    driver : str
+        Name of the registered instrument driver.
+    mode : Mode
+        Implementation mode expected from the driver.
+    properties : Mapping[str, object]
+        Driver-specific construction properties.
+    defaults : Mapping[str, object]
+        Requested initial settings, validated before callers explicitly apply
+        them.
+    resource : str or None, optional
+        Name of the shared resource borrowed by this instrument, if any.
+    """
 
     driver: str
     mode: Mode
@@ -40,7 +63,17 @@ class InstrumentConfig:
 
 @dataclass(frozen=True)
 class SystemConfig:
-    """Validated configuration for resources, instruments, and selected roles."""
+    """Validated configuration for resources, instruments, and selected roles.
+
+    Parameters
+    ----------
+    resources : Mapping[str, ResourceConfig]
+        Shared resource configurations keyed by name.
+    instruments : Mapping[str, InstrumentConfig]
+        Instrument configurations keyed by logical name.
+    roles : Mapping[str, str]
+        Singular role names mapped to configured instrument names.
+    """
 
     resources: Mapping[str, ResourceConfig]
     instruments: Mapping[str, InstrumentConfig]
@@ -55,6 +88,23 @@ def validate_fields(
     """Check required/optional field names and value types.
 
     ``bool`` is rejected for integer fields despite being an ``int`` subclass.
+
+    Parameters
+    ----------
+    mapping : Mapping[str, object]
+        Fields and values to check.
+    required : Mapping[str, type]
+        Required field names mapped to accepted Python types.
+    optional : Mapping[str, type] or None, optional
+        Optional field names mapped to accepted Python types.
+
+    Raises
+    ------
+    ValueError
+        If required fields are missing or unknown fields are present.
+    TypeError
+        If a value does not match its declared type. ``bool`` is rejected for
+        fields whose expected type is ``int``.
     """
     optional = optional or {}
     allowed = required.keys() | optional.keys()
@@ -74,6 +124,25 @@ def validate_fields(
 
 
 def _mapping(value: object, name: str) -> Mapping[str, object]:
+    """Require a string-keyed mapping.
+
+    Parameters
+    ----------
+    value : object
+        Value to inspect.
+    name : str
+        Context name used in error messages.
+
+    Returns
+    -------
+    Mapping[str, object]
+        The original mapping.
+
+    Raises
+    ------
+    TypeError
+        If the value is not a mapping or contains a non-string key.
+    """
     if not isinstance(value, Mapping):
         raise TypeError(f"{name} must be a table/mapping")
     if any(not isinstance(key, str) for key in value):
@@ -82,6 +151,29 @@ def _mapping(value: object, name: str) -> Mapping[str, object]:
 
 
 def _table_fields(value: object, name: str, allowed: set[str]) -> Mapping[str, object]:
+    """Require a mapping whose keys are within an allowed set.
+
+    Parameters
+    ----------
+    value : object
+        Candidate table.
+    name : str
+        Context name used in error messages.
+    allowed : set[str]
+        Permitted keys.
+
+    Returns
+    -------
+    Mapping[str, object]
+        The validated mapping.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not a string-keyed mapping.
+    ValueError
+        If any key is not allowed.
+    """
     table = _mapping(value, name)
     unknown = table.keys() - allowed
     if unknown:
@@ -90,12 +182,54 @@ def _table_fields(value: object, name: str, allowed: set[str]) -> Mapping[str, o
 
 
 def _properties(value: object, name: str) -> Mapping[str, object]:
+    """Copy a properties table into an immutable mapping.
+
+    Parameters
+    ----------
+    value : object
+        Candidate properties table.
+    name : str
+        Context name used in type errors.
+
+    Returns
+    -------
+    Mapping[str, object]
+        Read-only shallow copy of the table.
+
+    Raises
+    ------
+    TypeError
+        If the value is not a string-keyed mapping.
+    """
     table = _mapping(value, name)
     return MappingProxyType(dict(table))
 
 
 def parse_config(data: Mapping[str, object]) -> SystemConfig:
-    """Validate a decoded configuration mapping and return immutable models."""
+    """Validate a decoded configuration mapping and return immutable models.
+
+    Instrument property and default values are structurally accepted here;
+    driver-specific validation is deferred until selected drivers are prepared.
+
+    Parameters
+    ----------
+    data : Mapping[str, object]
+        Decoded configuration with optional ``resources``, ``instruments``,
+        and ``roles`` tables.
+
+    Returns
+    -------
+    SystemConfig
+        Configuration models with read-only top-level tables and properties.
+
+    Raises
+    ------
+    TypeError
+        If tables, keys, or required scalar fields have invalid types.
+    ValueError
+        If keys or mode values are unknown, required keys are missing, or role
+        and resource references do not resolve.
+    """
     root = _table_fields(data, "configuration", {"resources", "instruments", "roles"})
     resource_table = _mapping(root.get("resources", {}), "resources")
     instrument_table = _mapping(root.get("instruments", {}), "instruments")
@@ -173,7 +307,29 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
 
 
 def load_config(path: str | Path) -> SystemConfig:
-    """Load and validate a TOML configuration file."""
+    """Load and validate a TOML configuration file.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Path to a UTF-8 TOML configuration file.
+
+    Returns
+    -------
+    SystemConfig
+        Parsed configuration with immutable mapping snapshots.
+
+    Raises
+    ------
+    OSError
+        If the file cannot be opened or read.
+    tomllib.TOMLDecodeError
+        If the file is not valid TOML.
+    TypeError
+        If decoded configuration fields have invalid types.
+    ValueError
+        If decoded configuration structure or references are invalid.
+    """
     with Path(path).open("rb") as file:
         data: Any = tomllib.load(file)
     return parse_config(data)

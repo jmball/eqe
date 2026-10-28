@@ -10,6 +10,14 @@ class InstrumentSession:
     """One-shot connection owner with idempotent close and partial-failure recovery."""
 
     def __init__(self, instruments: Instruments):
+        """Take lifecycle ownership without connecting or applying settings.
+
+        Parameters
+        ----------
+        instruments : Instruments
+            Assembled adapters and shared resources owned by this session during
+            its single connection cycle.
+        """
         self.instruments = instruments
         self._resources: list[Resource] = []
         self._adapters: list[Instrument] = []
@@ -17,6 +25,18 @@ class InstrumentSession:
         self._closed = False
 
     def connect(self) -> None:
+        """Connect resources, initialize adapters, and validate pending settings.
+
+        Repeated calls while connected are harmless. Settings are never applied.
+        Failed startup triggers cleanup of every resource or adapter attempted.
+
+        Raises
+        ------
+        RuntimeError
+            If the session has already closed or failed.
+        BaseExceptionGroup
+            If startup fails and cleanup also fails, preserving all failures.
+        """
         if self._closed:
             raise RuntimeError(
                 "A closed session cannot be reconnected; create a new session"
@@ -41,6 +61,14 @@ class InstrumentSession:
         self._connected = True
 
     def _shutdown(self) -> list[BaseException]:
+        """Attempt reverse-order adapter cleanup followed by resource disconnection.
+
+        Returns
+        -------
+        list[BaseException]
+            All cleanup failures, with ownership notes attached. An already
+            closed session returns an empty list without repeating operations.
+        """
         if self._closed:
             return []
         self._closed = True
@@ -63,11 +91,25 @@ class InstrumentSession:
         return failures
 
     def close(self) -> None:
+        """Clean up outputs and disconnect resources, tolerating repeated calls.
+
+        Raises
+        ------
+        BaseExceptionGroup
+            If cleanup fails, after every remaining shutdown step is attempted.
+        """
         failures = self._shutdown()
         if failures:
             raise BaseExceptionGroup("Session cleanup failed", failures)
 
     def __enter__(self) -> "InstrumentSession":
+        """Connect and initialize on context-manager entry.
+
+        Returns
+        -------
+        InstrumentSession
+            This connected session; measurement settings remain unapplied.
+        """
         self.connect()
         return self
 
@@ -77,6 +119,27 @@ class InstrumentSession:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> bool:
+        """Close the session without suppressing an exception from the context body.
+
+        Parameters
+        ----------
+        exc_type : type[BaseException] or None
+            Type of the exception raised in the context body, if any.
+        exc : BaseException or None
+            Original context-body exception to preserve alongside cleanup errors.
+        traceback : TracebackType or None
+            Context-body traceback supplied by the context-manager protocol.
+
+        Returns
+        -------
+        bool
+            False, allowing an original exception to propagate when cleanup succeeds.
+
+        Raises
+        ------
+        BaseExceptionGroup
+            If cleanup fails; includes the original context exception when present.
+        """
         failures = self._shutdown()
         if failures:
             raise BaseExceptionGroup(

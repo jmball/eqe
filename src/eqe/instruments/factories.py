@@ -18,6 +18,20 @@ C = TypeVar("C")
 
 
 def _dependency_error(driver: str, error: ImportError) -> ImportError:
+    """Wrap an optional dependency import failure with driver context.
+
+    Parameters
+    ----------
+    driver : str
+        Registered driver name.
+    error : ImportError
+        Import failure raised by the driver callback.
+
+    Returns
+    -------
+    ImportError
+        A user-facing error identifying the unavailable driver dependency.
+    """
     return ImportError(
         f"Driver {driver!r} requires an unavailable dependency "
         f"({error.name or error}); install that driver's optional packages"
@@ -26,6 +40,23 @@ def _dependency_error(driver: str, error: ImportError) -> ImportError:
 
 @dataclass(frozen=True)
 class Driver(Generic[AdapterT]):
+    """Callbacks and constraints for constructing one instrument adapter.
+
+    Parameters
+    ----------
+    mode : Mode
+        Mode the driver constructs.
+    validate : Callable
+        Validate configured properties and return driver-specific settings.
+    create : Callable
+        Construct an adapter from its identity, mode, validated properties,
+        and optional borrowed resource.
+    resource_type : type[Resource] or None
+        Required resource class, or ``None`` when no resource is accepted.
+    channel : Callable or None
+        Return a hashable channel identity for shared LED resources.
+    """
+
     mode: Mode
     validate: Callable[[Mapping[str, object]], Any]
     create: Callable[[str, Mode, Any, Resource | None], AdapterT]
@@ -34,9 +65,16 @@ class Driver(Generic[AdapterT]):
 
 
 class Registry(Generic[AdapterT]):
-    """Registry restricted to one instrument role; registration performs no AdapterT/O."""
+    """Registry restricted to one instrument role; registration performs no I/O."""
 
     def __init__(self, instrument_type: type[AdapterT]):
+        """Create an empty registry for one adapter role.
+
+        Parameters
+        ----------
+        instrument_type : type
+            Adapter base class that constructors registered here must return.
+        """
         self.instrument_type = instrument_type
         self._drivers: dict[str, Driver[AdapterT]] = {}
 
@@ -50,7 +88,33 @@ class Registry(Generic[AdapterT]):
         resource_type: type[Resource] | None = None,
         channel: Callable[[C], Hashable] | None = None,
     ) -> None:
-        """Register callbacks. LED drivers sharing resources must identify channels."""
+        """Register callbacks without constructing an adapter or opening I/O.
+
+        Parameters
+        ----------
+        name : str
+            Unique, non-empty driver name.
+        mode : Mode
+            Mode provided by this driver.
+        validate : Callable
+            Validate properties and return the driver's configuration object.
+        create : Callable
+            Construct an adapter using the name, mode, validated properties,
+            and optional borrowed resource.
+        resource_type : type[Resource] or None, optional
+            Resource class required by this driver, if any.
+        channel : Callable or None, optional
+            For an LED driver with a resource, return the identity used to detect
+            duplicate channels on that resource.
+
+        Raises
+        ------
+        ValueError
+            If the name is empty or duplicated, or a resource-backed LED driver
+            has no channel callback.
+        TypeError
+            If ``mode`` is not a :class:`Mode`.
+        """
         if not name or name in self._drivers:
             raise ValueError(f"Empty or duplicate driver name: {name!r}")
         if not isinstance(mode, Mode):
@@ -68,7 +132,30 @@ class Registry(Generic[AdapterT]):
     def prepare(
         self, name: str, config: InstrumentConfig
     ) -> tuple[Driver[AdapterT], Any]:
-        """Validate properties without constructing or connecting anything."""
+        """Resolve a driver and validate its properties without creating hardware.
+
+        Parameters
+        ----------
+        name : str
+            Logical instrument name, used to qualify validation errors.
+        config : InstrumentConfig
+            Driver, mode, resource reference, and properties to validate.
+
+        Returns
+        -------
+        tuple[Driver[AdapterT], Any]
+            The selected driver and its validated driver-specific properties.
+
+        Raises
+        ------
+        ValueError
+            If the driver is unknown, mode differs, or resource requirements do
+            not match the configuration.
+        TypeError
+            If property validation rejects a value's type.
+        ImportError
+            If an optional dependency required by the driver is unavailable.
+        """
         if config.driver not in self._drivers:
             raise ValueError(
                 f"{name}: unknown {self.instrument_type.__name__} driver {config.driver!r}"
@@ -93,6 +180,31 @@ class Registry(Generic[AdapterT]):
     def create(
         self, name: str, config: InstrumentConfig, resource: Resource | None = None
     ) -> AdapterT:
+        """Validate configuration and construct a disconnected adapter.
+
+        Parameters
+        ----------
+        name : str
+            Logical instrument name.
+        config : InstrumentConfig
+            Instrument configuration to validate and construct.
+        resource : Resource or None, optional
+            Already-created resource borrowed by the adapter.
+
+        Returns
+        -------
+        AdapterT
+            Validated adapter; construction does not connect it or apply settings.
+
+        Raises
+        ------
+        ValueError
+            If driver selection or configuration validation fails.
+        TypeError
+            If the resource or returned adapter has the wrong type.
+        ImportError
+            If a driver dependency is unavailable.
+        """
         driver, properties = self.prepare(name, config)
         return self.construct(name, config, driver, properties, resource)
 
@@ -104,6 +216,37 @@ class Registry(Generic[AdapterT]):
         properties: Any,
         resource: Resource | None,
     ) -> AdapterT:
+        """Construct an adapter from previously prepared driver properties.
+
+        Parameters
+        ----------
+        name : str
+            Logical instrument name.
+        config : InstrumentConfig
+            Source configuration; its mode and defaults are checked.
+        driver : Driver[AdapterT]
+            Selected driver callbacks and resource constraints.
+        properties : Any
+            Result returned by the driver's validator.
+        resource : Resource or None
+            Resource borrowed by the adapter, when required.
+
+        Returns
+        -------
+        AdapterT
+            Disconnected adapter with validated defaults. Defaults are not
+            written to the instrument.
+
+        Raises
+        ------
+        TypeError
+            If resource type or adapter type is invalid.
+        ValueError
+            If the returned adapter identity or mode is inconsistent, or its
+            defaults fail validation.
+        ImportError
+            If an optional driver dependency is unavailable.
+        """
         if driver.resource_type is None:
             if resource is not None:
                 raise TypeError(f"{name}: driver does not accept a resource")
@@ -129,12 +272,25 @@ class Registry(Generic[AdapterT]):
 
 @dataclass(frozen=True)
 class ResourceDriver:
+    """Callbacks for validating and constructing one shared resource.
+
+    Parameters
+    ----------
+    validate : Callable
+        Validate resource properties and return driver-specific settings.
+    create : Callable
+        Create a resource from validated settings.
+    """
+
     validate: Callable[[Mapping[str, object]], Any]
     create: Callable[[Any], Resource]
 
 
 class ResourceRegistry:
+    """Registry of resource drivers used by assembled instruments."""
+
     def __init__(self):
+        """Create an empty resource registry."""
         self._drivers: dict[str, ResourceDriver] = {}
 
     def register(
@@ -144,11 +300,50 @@ class ResourceRegistry:
         validate: Callable[[Mapping[str, object]], C],
         create: Callable[[C], Resource],
     ) -> None:
+        """Register resource validation and construction callbacks.
+
+        Parameters
+        ----------
+        name : str
+            Unique, non-empty resource driver name.
+        validate : Callable
+            Validate configuration properties.
+        create : Callable
+            Construct the resource from validated properties.
+
+        Raises
+        ------
+        ValueError
+            If ``name`` is empty or already registered.
+        """
         if not name or name in self._drivers:
             raise ValueError(f"Empty or duplicate resource driver: {name!r}")
         self._drivers[name] = ResourceDriver(validate, create)
 
     def create(self, name: str, config: ResourceConfig) -> Resource:
+        """Validate and construct a shared resource.
+
+        Parameters
+        ----------
+        name : str
+            Logical resource name, used in errors.
+        config : ResourceConfig
+            Driver name and properties.
+
+        Returns
+        -------
+        Resource
+            Resource returned by the driver. Connection is managed separately.
+
+        Raises
+        ------
+        ValueError
+            If the driver is unknown or properties are invalid.
+        TypeError
+            If properties or the returned object have invalid types.
+        ImportError
+            If an optional dependency required by the driver is unavailable.
+        """
         if config.driver not in self._drivers:
             raise ValueError(f"{name}: unknown resource driver {config.driver!r}")
         driver = self._drivers[config.driver]
@@ -166,6 +361,26 @@ class ResourceRegistry:
 
 @dataclass
 class Registries:
+    """Default per-role and shared-resource driver registries.
+
+    Parameters
+    ----------
+    resources : ResourceRegistry, optional
+        Registry for shared resources.
+    lockin : Registry, optional
+        Lock-in adapter registry.
+    monochromator : Registry, optional
+        Monochromator adapter registry.
+    tia : Registry, optional
+        Transimpedance amplifier adapter registry.
+    chopper : Registry, optional
+        Chopper adapter registry.
+    multiplexor : Registry, optional
+        Multiplexor adapter registry.
+    leds : Registry, optional
+        LED output adapter registry.
+    """
+
     resources: ResourceRegistry = field(default_factory=ResourceRegistry)
     lockin: Registry[LockIn] = field(default_factory=lambda: Registry(LockIn))
     monochromator: Registry[Monochromator] = field(
@@ -185,6 +400,24 @@ def create_lockin(
     registry: Registry[LockIn],
     resource: Resource | None = None,
 ) -> LockIn:
+    """Create a lock-in adapter through its role registry.
+
+    Parameters
+    ----------
+    name : str
+        Logical instrument name.
+    config : InstrumentConfig
+        Instrument driver configuration.
+    registry : Registry[LockIn]
+        Registry containing the configured driver.
+    resource : Resource or None, optional
+        Borrowed resource required by the driver, if any.
+
+    Returns
+    -------
+    LockIn
+        Disconnected adapter with validated, unapplied defaults.
+    """
     return registry.create(name, config, resource)
 
 
@@ -194,6 +427,24 @@ def create_monochromator(
     registry: Registry[Monochromator],
     resource: Resource | None = None,
 ) -> Monochromator:
+    """Create a monochromator adapter through its role registry.
+
+    Parameters
+    ----------
+    name : str
+        Logical instrument name.
+    config : InstrumentConfig
+        Instrument driver configuration.
+    registry : Registry[Monochromator]
+        Registry containing the configured driver.
+    resource : Resource or None, optional
+        Borrowed resource required by the driver, if any.
+
+    Returns
+    -------
+    Monochromator
+        Disconnected adapter with validated, unapplied defaults.
+    """
     return registry.create(name, config, resource)
 
 
@@ -203,6 +454,24 @@ def create_tia(
     registry: Registry[TIA],
     resource: Resource | None = None,
 ) -> TIA:
+    """Create a transimpedance amplifier adapter through its role registry.
+
+    Parameters
+    ----------
+    name : str
+        Logical instrument name.
+    config : InstrumentConfig
+        Instrument driver configuration.
+    registry : Registry[TIA]
+        Registry containing the configured driver.
+    resource : Resource or None, optional
+        Borrowed resource required by the driver, if any.
+
+    Returns
+    -------
+    TIA
+        Disconnected adapter with validated, unapplied defaults.
+    """
     return registry.create(name, config, resource)
 
 
@@ -212,6 +481,24 @@ def create_chopper(
     registry: Registry[Chopper],
     resource: Resource | None = None,
 ) -> Chopper:
+    """Create a chopper adapter through its role registry.
+
+    Parameters
+    ----------
+    name : str
+        Logical instrument name.
+    config : InstrumentConfig
+        Instrument driver configuration.
+    registry : Registry[Chopper]
+        Registry containing the configured driver.
+    resource : Resource or None, optional
+        Borrowed resource required by the driver, if any.
+
+    Returns
+    -------
+    Chopper
+        Disconnected adapter with validated, unapplied defaults.
+    """
     return registry.create(name, config, resource)
 
 
@@ -221,6 +508,24 @@ def create_led_output(
     registry: Registry[LEDOutput],
     resource: Resource | None = None,
 ) -> LEDOutput:
+    """Create an LED output adapter through its role registry.
+
+    Parameters
+    ----------
+    name : str
+        Logical instrument name.
+    config : InstrumentConfig
+        Instrument driver configuration.
+    registry : Registry[LEDOutput]
+        Registry containing the configured driver.
+    resource : Resource or None, optional
+        Borrowed resource required by the driver, if any.
+
+    Returns
+    -------
+    LEDOutput
+        Disconnected adapter with validated, unapplied defaults.
+    """
     return registry.create(name, config, resource)
 
 
@@ -230,4 +535,22 @@ def create_multiplexor(
     registry: Registry[Multiplexor],
     resource: Resource | None = None,
 ) -> Multiplexor:
+    """Create a multiplexor adapter through its role registry.
+
+    Parameters
+    ----------
+    name : str
+        Logical instrument name.
+    config : InstrumentConfig
+        Instrument driver configuration.
+    registry : Registry[Multiplexor]
+        Registry containing the configured driver.
+    resource : Resource or None, optional
+        Borrowed resource required by the driver, if any.
+
+    Returns
+    -------
+    Multiplexor
+        Disconnected adapter with validated, unapplied defaults.
+    """
     return registry.create(name, config, resource)

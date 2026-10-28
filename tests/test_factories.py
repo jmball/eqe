@@ -18,37 +18,77 @@ from eqe.instruments.roles import TIA, LEDOutput
 
 @dataclass(frozen=True)
 class TIAProperties:
+    """Validated properties used to construct the fake transimpedance amplifier.
+
+    Parameters
+    ----------
+    gain : float
+        Initial transimpedance gain in volts per ampere.
+    """
+
     gain: float
 
 
 @dataclass(frozen=True)
 class ChannelProperties:
+    """Validated channel selection for a fake LED output.
+
+    Parameters
+    ----------
+    channel : int
+        Physical channel identifier used for duplicate-assignment checks.
+    """
+
     channel: int
 
 
 class FakeResource(Resource):
+    """Resource fake that tracks connection state and counts connection attempts."""
+
     def __init__(self):
+        """Initialize an unconnected resource and clear its connection count."""
         self.connected = False
         self.connect_calls = 0
 
     def connect(self) -> None:
+        """Mark the resource connected and count the connection attempt."""
         self.connected = True
         self.connect_calls += 1
 
     def disconnect(self) -> None:
+        """Mark the resource disconnected."""
         self.connected = False
 
 
 class WrongResource(Resource):
+    """Resource fake used to exercise resource type validation."""
+
     def connect(self) -> None:
+        """Implement the resource lifecycle interface without side effects."""
         pass
 
     def disconnect(self) -> None:
+        """Implement the resource lifecycle interface without side effects."""
         pass
 
 
 class FakeTIA(TIA):
+    """TIA fake that stores validated properties and initialization state."""
+
     def __init__(self, name, mode, properties, resource=None):
+        """Store the adapter configuration without initializing or connecting it.
+
+        Parameters
+        ----------
+        name : str
+            Adapter name.
+        mode : Mode
+            Operating mode.
+        properties : TIAProperties
+            Validated TIA properties.
+        resource : Resource or None
+            Optional backing resource.
+        """
         super().__init__(name, mode)
         self.properties = properties
         self.resource = resource
@@ -58,34 +98,87 @@ class FakeTIA(TIA):
 
     @instrument_attribute(float, minimum=0.0, requires_connection=True)
     def gain(self) -> float:
+        """Read the fake instrument gain.
+
+        Returns
+        -------
+        float
+            Current gain in volts per ampere.
+        """
         return self._gain
 
     @gain.setter
     def gain(self, value: float) -> None:
+        """Record and apply the gain setting.
+
+        Parameters
+        ----------
+        value : float
+            New gain value.
+        """
         self.writes.append(value)
         self._gain = value
 
     def initialize(self) -> None:
+        """Mark the fake adapter initialized without changing its settings."""
         self.initialized = True
 
 
 class FakeLED(LEDOutput):
+    """LED fake that retains its resource and initialization state."""
+
     def __init__(self, name, mode, properties, resource):
+        """Store the adapter configuration without initializing it.
+
+        Parameters
+        ----------
+        name : str
+            Adapter name.
+        mode : Mode
+            Operating mode.
+        properties : ChannelProperties
+            Validated LED properties.
+        resource : Resource
+            Backing resource.
+        """
         super().__init__(name, mode)
         self.properties = properties
         self.resource = resource
         self.initialized = False
 
     def initialize(self) -> None:
+        """Mark the fake adapter initialized without changing its settings."""
         self.initialized = True
 
 
 class FactoriesTests(unittest.TestCase):
+    """Checks role factories, registries, and instrument assembly."""
+
     def setUp(self):
+        """Create fresh driver registries for each test."""
         self.registries = Registries()
 
     @staticmethod
     def validate_tia(properties):
+        """Validate and convert the fake TIA gain property.
+
+        Parameters
+        ----------
+        properties : Mapping[str, object]
+            Driver properties expected to contain a positive numeric gain.
+
+        Returns
+        -------
+        TIAProperties
+            Properties containing the gain as a float.
+
+        Raises
+        ------
+        TypeError
+            If gain is not numeric.
+        ValueError
+            If gain is missing or not positive.
+        """
         if set(properties) != {"gain"}:
             raise ValueError("expected gain")
         gain = properties["gain"]
@@ -96,6 +189,17 @@ class FactoriesTests(unittest.TestCase):
         return TIAProperties(float(gain))
 
     def register_tia(self, driver, mode, *, create=None):
+        """Register a TIA driver using this test case's property validator.
+
+        Parameters
+        ----------
+        driver : str
+            Driver name.
+        mode : Mode
+            Mode supported by the driver.
+        create : callable or None
+            Optional adapter constructor; defaults to the fake TIA constructor.
+        """
         self.registries.tia.register(
             driver,
             mode=mode,
@@ -114,18 +218,56 @@ class FactoriesTests(unittest.TestCase):
         defaults=None,
         resource=None,
     ):
+        """Create a configuration with convenient fake TIA defaults.
+
+        Parameters
+        ----------
+        driver : str
+            Driver name.
+        mode : Mode
+            Instrument operating mode.
+        properties : Mapping[str, object] or None
+            Driver properties, defaulting to a one megaohm gain.
+        defaults : Mapping[str, object] or None
+            Instrument settings, defaulting to none.
+        resource : str or None
+            Optional resource reference.
+
+        Returns
+        -------
+        InstrumentConfig
+            Configuration populated with the supplied values.
+        """
         return InstrumentConfig(
             driver, mode, properties or {"gain": 1e6}, defaults or {}, resource
         )
 
     @staticmethod
     def validate_channel(properties: Mapping[str, object]) -> ChannelProperties:
+        """Validate and convert the fake LED channel property.
+
+        Parameters
+        ----------
+        properties : Mapping[str, object]
+            Driver properties expected to contain an integer channel.
+
+        Returns
+        -------
+        ChannelProperties
+            Validated channel selection.
+
+        Raises
+        ------
+        TypeError
+            If channel is not an integer.
+        """
         channel = properties["channel"]
         if not isinstance(channel, int) or isinstance(channel, bool):
             raise TypeError("channel must be an integer")
         return ChannelProperties(channel)
 
     def test_factory_dispatches_role_and_separate_wrapper_is_callable(self):
+        """Create the selected TIA implementation without initializing it."""
         self.register_tia("fake", Mode.HARDWARE)
         config = self.config()
         adapter = create_tia("tia", config, self.registries.tia)
@@ -134,6 +276,7 @@ class FactoriesTests(unittest.TestCase):
         self.assertFalse(cast(FakeTIA, adapter).initialized)
 
     def test_rejects_wrong_return_type_name_and_mode(self):
+        """Reject factories returning the wrong adapter type, identity, or mode."""
         self.register_tia("wrong_type", Mode.HARDWARE, create=lambda *args: object())
         with self.assertRaisesRegex(TypeError, "did not return TIA"):
             self.registries.tia.create("tia", self.config("wrong_type"))
@@ -157,12 +300,27 @@ class FactoriesTests(unittest.TestCase):
             self.registries.tia.create("tia", self.config("wrong_mode"))
 
     def test_duplicate_registration_rejected(self):
+        """Reject a duplicate driver registration for the same mode."""
         self.register_tia("fake", Mode.HARDWARE)
         with self.assertRaisesRegex(ValueError, "duplicate driver"):
             self.register_tia("fake", Mode.HARDWARE)
 
     def test_dependency_error_names_selected_driver_and_package(self):
+        """Name the selected driver and missing package in dependency errors."""
+
         def validate(_properties):
+            """Raise a missing-package error to exercise dependency reporting.
+
+            Parameters
+            ----------
+            _properties : Mapping[str, object]
+                Ignored installation properties passed by the registry.
+
+            Raises
+            ------
+            ImportError
+                Always raised with the missing optional package's name attached.
+            """
             error = ImportError("missing")
             error.name = "optional-driver-package"
             raise error
@@ -177,6 +335,7 @@ class FactoriesTests(unittest.TestCase):
             self.registries.tia.create("tia", self.config("optional"))
 
     def test_same_tia_pipeline_accepts_each_implementation_mode(self):
+        """Run the TIA registry pipeline for every instrument mode."""
         for mode in Mode:
             with self.subTest(mode=mode):
                 registry = type(self.registries.tia)(TIA)
@@ -192,6 +351,7 @@ class FactoriesTests(unittest.TestCase):
                 self.assertIs(adapter.mode, mode)
 
     def test_property_validation_happens_before_construction(self):
+        """Validate driver properties before invoking the adapter constructor."""
         created = []
         self.register_tia(
             "fake",
@@ -205,6 +365,7 @@ class FactoriesTests(unittest.TestCase):
         self.assertEqual(created, [])
 
     def test_resource_type_is_checked_and_driver_resource_requirement_enforced(self):
+        """Check resource type and require configured resource references."""
         self.registries.tia.register(
             "resource_tia",
             mode=Mode.HARDWARE,
@@ -221,6 +382,7 @@ class FactoriesTests(unittest.TestCase):
             self.registries.tia.prepare("tia", self.config("resource_tia"))
 
     def test_assembly_rejects_resource_type_mismatch(self):
+        """Reject assembly when a created resource has the wrong type."""
         self.registries.resources.register(
             "controller",
             validate=lambda props: dict(props),
@@ -253,6 +415,7 @@ class FactoriesTests(unittest.TestCase):
             build_instruments(config, self.registries)
 
     def test_construction_does_not_connect_or_initialize(self):
+        """Construct adapters without connecting, initializing, or writing settings."""
         self.register_tia("fake", Mode.HARDWARE)
         adapter = self.registries.tia.create("tia", self.config())
         fake_adapter = cast(FakeTIA, adapter)
@@ -262,6 +425,7 @@ class FactoriesTests(unittest.TestCase):
     def test_build_instruments_defaults_override_without_writes_and_fixed_validation(
         self,
     ):
+        """Apply settings precedence without writes and validate fixed read-only values."""
         self.register_tia("fake", Mode.HARDWARE)
         config = parse_config(
             {
@@ -288,14 +452,24 @@ class FactoriesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from the fixed value"):
             # Replace with a read-only adapter exposing the same fixed gain.
             class FixedTIA(FakeTIA):
+                """TIA fake exposing its gain as a fixed read-only value."""
+
                 @instrument_attribute(float)
                 def gain(self) -> float:
+                    """Return the configured fixed gain in volts per ampere.
+
+                    Returns
+                    -------
+                    float
+                        Fixed TIA gain.
+                    """
                     return self._gain
 
             fixed = FixedTIA("fixed", Mode.HARDWARE, TIAProperties(5.0))
             Instruments({"fixed": fixed}, {}, {}, {}, {"fixed": {"gain": 4.0}})
 
     def test_led_assembly_builds_shared_resource_once_and_only_selected_subset(self):
+        """Build only selected LEDs while sharing a resource created once."""
         resource_calls = []
         self.registries.resources.register(
             "controller",
@@ -345,6 +519,7 @@ class FactoriesTests(unittest.TestCase):
         self.assertFalse(red.initialized)
 
     def test_unknown_selection_and_overrides_are_rejected(self):
+        """Reject unknown selected instruments and overrides for unselected devices."""
         self.register_tia("fake", Mode.HARDWARE)
         config = parse_config(
             {
@@ -364,6 +539,7 @@ class FactoriesTests(unittest.TestCase):
             build_instruments(config, self.registries, overrides={"missing": {}})
 
     def test_duplicate_led_channels_rejected_even_for_distinct_driver_names(self):
+        """Reject duplicate LED channels across different driver registrations."""
         self.registries.resources.register(
             "controller",
             validate=lambda props: dict(props),

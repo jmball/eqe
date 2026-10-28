@@ -13,7 +13,26 @@ T = TypeVar("T")
 
 @dataclass(frozen=True)
 class AttributeInfo:
-    """Description of one attribute; numeric bounds are inclusive."""
+    """Describe one attribute with inclusive numeric bounds.
+
+    Parameters
+    ----------
+    dtype : type
+        Required Python value type; enum classes describe categorical values.
+    unit : str or None, optional
+        Physical unit used by both Python and configuration values.
+    minimum, maximum : float or None, optional
+        Inclusive finite bounds, or None for an unbounded end.
+    choices : tuple[object, ...] or None, optional
+        Exact supported values, or None if there is no discrete choice constraint.
+    readable : bool, optional
+        Whether a read handler exists. Current descriptors always provide one.
+    writable : bool, optional
+        Whether a write handler exists. Defaults to false.
+    requires_connection : bool, optional
+        Whether comparing a requested value to a fixed readback requires connected
+        hardware. Known type and value constraints are still validated immediately.
+    """
 
     dtype: type
     unit: str | None = None
@@ -25,6 +44,13 @@ class AttributeInfo:
     requires_connection: bool = False
 
     def __post_init__(self) -> None:
+        """Reject non-finite or inverted bounds after dataclass initialization.
+
+        Raises
+        ------
+        ValueError
+            If either bound is non-finite or minimum exceeds maximum.
+        """
         for bound in (self.minimum, self.maximum):
             if bound is not None and not isfinite(bound):
                 raise ValueError("Attribute bounds must be finite")
@@ -36,7 +62,29 @@ class AttributeInfo:
             raise ValueError("Attribute minimum exceeds maximum")
 
     def validate(self, value: object, *, from_config: bool = False) -> Any:
-        """Validate without coercion, except enum strings in configuration."""
+        """Validate without coercion, except enum strings in configuration.
+
+        Parameters
+        ----------
+        value : object
+            Requested value in this attribute's documented unit.
+        from_config : bool, optional
+            Convert descriptive strings into enum members when true. Direct
+            Python assignments require the enum member itself.
+
+        Returns
+        -------
+        object
+            Original value, or the converted enum member. Float attributes accept
+            real numbers without changing their numeric type.
+
+        Raises
+        ------
+        TypeError
+            If the value has an incompatible type, including booleans for numbers.
+        ValueError
+            If a number is non-finite, outside bounds, or not a supported choice.
+        """
         if from_config and issubclass(self.dtype, Enum) and isinstance(value, str):
             try:
                 value = self.dtype(value)
@@ -75,6 +123,19 @@ class InstrumentAttribute(Generic[T]):
         info: AttributeInfo,
         setter: Callable[[Any, T], None] | None = None,
     ):
+        """Bind a getter, metadata, and an optional write handler.
+
+        Parameters
+        ----------
+        getter : callable
+            Function accepting an instrument instance and returning its value.
+        info : AttributeInfo
+            Metadata copied into each instrument's attribute mapping.
+        setter : callable or None, optional
+            Function accepting an instrument and validated value, or None for
+            a read-only attribute. Use the public decorator and setter helper
+            to keep access metadata consistent.
+        """
         self.getter = getter
         self.info = info
         self.writer = setter
@@ -83,9 +144,28 @@ class InstrumentAttribute(Generic[T]):
 
     @property
     def __isabstractmethod__(self) -> bool:
+        """Expose the getter's abstract status to Python's ABC machinery.
+
+        Returns
+        -------
+        bool
+            Whether a concrete adapter must implement the getter.
+        """
         return bool(getattr(self.getter, "__isabstractmethod__", False))
 
     def setter(self, writer: Callable[[Any, T], None]) -> "InstrumentAttribute[T]":
+        """Create a writable descriptor while preserving the getter and constraints.
+
+        Parameters
+        ----------
+        writer : callable
+            Function accepting an instrument instance and validated value.
+
+        Returns
+        -------
+        InstrumentAttribute
+            New descriptor with writable metadata, suitable for ``@name.setter``.
+        """
         return InstrumentAttribute(
             self.getter, replace(self.info, writable=True), writer
         )
@@ -99,6 +179,25 @@ class InstrumentAttribute(Generic[T]):
     def __get__(self, instance: Any, owner: type | None = None) -> T: ...
 
     def __get__(self, instance: Any, owner: type | None = None) -> Any:
+        """Read a supported attribute, or expose the descriptor on class access.
+
+        Parameters
+        ----------
+        instance : Instrument or None
+            Instrument to read, or None when accessed through the class.
+        owner : type or None, optional
+            Owning class supplied by Python's descriptor protocol.
+
+        Returns
+        -------
+        object
+            Getter result for an instance, or this descriptor for class access.
+
+        Raises
+        ------
+        AttributeError
+            If discovery removed the attribute from this instance's capabilities.
+        """
         if instance is None:
             return self
         if self.name not in instance.attributes:
@@ -106,6 +205,24 @@ class InstrumentAttribute(Generic[T]):
         return self.getter(instance)
 
     def __set__(self, instance: Any, value: T) -> None:
+        """Validate a value before invoking the instrument's write handler.
+
+        Parameters
+        ----------
+        instance : Instrument
+            Target instrument whose current metadata supplies validation limits.
+        value : object
+            Requested value in the attribute's documented unit.
+
+        Raises
+        ------
+        AttributeError
+            If the attribute is unsupported or read-only.
+        TypeError
+            If the requested value has an incompatible type.
+        ValueError
+            If the value violates bounds, finite-number, or choice constraints.
+        """
         if self.name not in instance.attributes:
             raise AttributeError(f"{instance.name}.{self.name} is unsupported")
         if self.writer is None:
@@ -127,7 +244,26 @@ def instrument_attribute(
     choices: tuple[object, ...] | None = None,
     requires_connection: bool = False,
 ) -> Callable[[Callable[[Any], T]], InstrumentAttribute[T]]:
-    """Declare metadata alongside a getter and optional ``@name.setter``."""
+    """Declare metadata alongside a getter and optional ``@name.setter``.
+
+    Parameters
+    ----------
+    dtype : type
+        Python value type or enum class accepted by the attribute.
+    unit : str or None, optional
+        Physical unit shared by Python values and configuration.
+    minimum, maximum : float or None, optional
+        Inclusive numeric bounds; None leaves that end unbounded.
+    choices : tuple[object, ...] or None, optional
+        Exact supported values, when the setting has discrete choices.
+    requires_connection : bool, optional
+        Defer fixed-value readback comparison until after connection if true.
+
+    Returns
+    -------
+    callable
+        Decorator that wraps a getter in an InstrumentAttribute descriptor.
+    """
     info = AttributeInfo(
         dtype,
         unit,
@@ -140,7 +276,18 @@ def instrument_attribute(
 
 
 def discover_attributes(cls: type) -> Mapping[str, AttributeInfo]:
-    """Honor inheritance and ordinary overrides without evaluating getters."""
+    """Discover descriptors, honoring inheritance without evaluating getters.
+
+    Parameters
+    ----------
+    cls : type
+        Instrument class whose method resolution order should be inspected.
+
+    Returns
+    -------
+    Mapping[str, AttributeInfo]
+        Read-only mapping of declared attributes, respecting subclass overrides.
+    """
     attributes: dict[str, AttributeInfo] = {}
     for base in reversed(cls.__mro__):
         for name, member in vars(base).items():

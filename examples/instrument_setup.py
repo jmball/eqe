@@ -27,19 +27,34 @@ from eqe.instruments import (
 
 @dataclass(frozen=True)
 class DemoResourceConfig:
-    """Validated configuration for the demonstration controller."""
+    """Validated configuration for the demonstration controller.
+
+    This controller has no configurable properties.
+    """
 
 
 @dataclass(frozen=True)
 class DemoLEDConfig:
-    """One demo output's installation channel."""
+    """One demo output's installation channel.
+
+    Parameters
+    ----------
+    channel : int
+        One-based channel number on the shared controller.
+    """
 
     channel: int
 
 
 @dataclass(frozen=True)
 class DemoTIAConfig:
-    """Fixed gain installed on the demonstration passive TIA."""
+    """Fixed gain installed on the demonstration passive TIA.
+
+    Parameters
+    ----------
+    fixed_gain_v_per_a : float
+        Fixed transimpedance gain in volts per ampere.
+    """
 
     fixed_gain_v_per_a: float
 
@@ -48,12 +63,21 @@ class DemoResource(Resource):
     """Connection state for demo channels; performs no I/O."""
 
     def __init__(self, config: DemoResourceConfig):
+        """Create disconnected in-memory resource state without performing I/O.
+
+        Parameters
+        ----------
+        config : DemoResourceConfig
+            Validated resource configuration.
+        """
         self.connected = False
 
     def connect(self) -> None:
+        """Mark the demonstration resource connected."""
         self.connected = True
 
     def disconnect(self) -> None:
+        """Mark the demonstration resource disconnected."""
         self.connected = False
 
 
@@ -63,6 +87,19 @@ class DemoLED(LEDOutput):
     def __init__(
         self, name: str, mode: Mode, config: DemoLEDConfig, resource: Resource
     ):
+        """Create an in-memory LED channel borrowing its shared resource.
+
+        Parameters
+        ----------
+        name : str
+            Instrument name.
+        mode : Mode
+            Operating mode assigned by the registry.
+        config : DemoLEDConfig
+            Validated channel configuration.
+        resource : Resource
+            Shared controller resource; this output does not own it.
+        """
         self.channel = config.channel
         self.resource = cast(DemoResource, resource)
         self._current = 0.0
@@ -71,21 +108,56 @@ class DemoLED(LEDOutput):
 
     @instrument_attribute(float, unit="A", minimum=0.0)
     def current(self) -> float:
+        """Return the configured output current.
+
+        Returns
+        -------
+        float
+            Current in amperes.
+        """
         return self._current
 
     @current.setter
     def current(self, value: float) -> None:
+        """Set the output current in amperes.
+
+        Parameters
+        ----------
+        value : float
+            Requested current in amperes.
+        """
         self._current = value
 
     @instrument_attribute(bool)
     def enabled(self) -> bool:
+        """Return whether this demo output is enabled.
+
+        Returns
+        -------
+        bool
+            True if enabled, otherwise False.
+        """
         return self._enabled
 
     @enabled.setter
     def enabled(self, value: bool) -> None:
+        """Set whether this demo output is enabled.
+
+        Parameters
+        ----------
+        value : bool
+            Whether to enable the output.
+        """
         self._enabled = value
 
     def initialize(self) -> None:
+        """Require the shared resource to be connected before use.
+
+        Raises
+        ------
+        RuntimeError
+            If the resource has not been connected.
+        """
         if not self.resource.connected:
             raise RuntimeError("Demo resource was not connected")
 
@@ -94,25 +166,76 @@ class PassiveTIA(TIA):
     """Fixed-gain installation example; it neither measures nor models current."""
 
     def __init__(self, name: str, mode: Mode, config: DemoTIAConfig):
+        """Create a passive demo TIA with its installation gain.
+
+        Parameters
+        ----------
+        name : str
+            Instrument name.
+        mode : Mode
+            Operating mode assigned by the registry.
+        config : DemoTIAConfig
+            Validated fixed-gain configuration.
+        """
         self._gain = config.fixed_gain_v_per_a
         super().__init__(name, mode)
 
     @instrument_attribute(float, unit="V/A", minimum=0.0)
     def gain(self) -> float:
+        """Return the fixed transimpedance gain.
+
+        Returns
+        -------
+        float
+            Gain in volts per ampere.
+        """
         return self._gain
 
     def initialize(self) -> None:
+        """Initialize the passive adapter; no hardware action is required."""
         pass
 
 
 def validate_demo_resource(properties: Mapping[str, object]) -> DemoResourceConfig:
-    """Reject unexpected resource properties."""
+    """Validate that the demonstration resource has no supplied properties.
+
+    Parameters
+    ----------
+    properties : Mapping[str, object]
+        Resource properties parsed from configuration.
+
+    Returns
+    -------
+    DemoResourceConfig
+        Empty validated configuration.
+
+    Raises
+    ------
+    ValueError
+        If an unexpected property is present.
+    """
     validate_fields(properties, {}, {})
     return DemoResourceConfig()
 
 
 def validate_demo_led(properties: Mapping[str, object]) -> DemoLEDConfig:
-    """Validate a one-based demo channel before constructing an adapter."""
+    """Validate a one-based demo channel before constructing an adapter.
+
+    Parameters
+    ----------
+    properties : Mapping[str, object]
+        LED properties parsed from configuration.
+
+    Returns
+    -------
+    DemoLEDConfig
+        Validated channel configuration.
+
+    Raises
+    ------
+    ValueError
+        If the channel property is missing, has the wrong type, or is below 1.
+    """
     validate_fields(properties, {"channel": int})
     channel = cast(int, properties["channel"])
     if channel < 1:
@@ -121,7 +244,24 @@ def validate_demo_led(properties: Mapping[str, object]) -> DemoLEDConfig:
 
 
 def validate_demo_tia(properties: Mapping[str, object]) -> DemoTIAConfig:
-    """Validate finite, positive fixed gain installation data."""
+    """Validate finite, positive fixed gain installation data.
+
+    Parameters
+    ----------
+    properties : Mapping[str, object]
+        TIA properties parsed from configuration.
+
+    Returns
+    -------
+    DemoTIAConfig
+        Validated gain configuration in V/A.
+
+    Raises
+    ------
+    ValueError
+        If the gain property is missing, has the wrong type, or is not finite
+        and positive.
+    """
     validate_fields(properties, {"fixed_gain_v_per_a": float})
     gain = cast(float, properties["fixed_gain_v_per_a"])
     if not isfinite(gain) or gain <= 0.0:
@@ -130,7 +270,14 @@ def validate_demo_tia(properties: Mapping[str, object]) -> DemoTIAConfig:
 
 
 def make_registries() -> Registries:
-    """Create explicit registries for the demo-only adapters."""
+    """Create registries for demonstration resources and instrument adapters.
+
+    Returns
+    -------
+    Registries
+        Registry collection containing the demo resource, LED, and passive TIA
+        factories.
+    """
     registries = Registries(resources=ResourceRegistry())
     registries.resources.register(
         "demo_resource",
