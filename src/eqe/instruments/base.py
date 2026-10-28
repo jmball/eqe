@@ -10,10 +10,21 @@ from .config import Mode
 
 
 class Resource(ABC):
-    """Connection owned by a session, never by its borrowing adapters.
+    """Define how to connect and disconnect a physical instrument or controller.
 
-    Construction must not perform I/O. Disconnect must tolerate partial connection
-    and repeated calls. Adapters sharing a resource must coordinate driver access.
+    A concrete resource can hold a complete driver instance and its connection
+    arguments. Its connect() and disconnect() methods delegate to that driver;
+    the driver can continue to own the underlying serial or VISA connection.
+    Resources do not have to expose or manage raw transport handles themselves.
+
+    Instrument adapters borrow a resource to issue device commands. Several
+    logical adapters, such as LED outputs on one power supply, can share the
+    same resource. The session connects it once before initializing adapters
+    and disconnects it after adapter cleanup. Adapters do not disconnect a
+    borrowed resource and must coordinate access when sharing one.
+
+    Subclasses implement both lifecycle methods. Construction must not perform
+    I/O, and disconnect() must tolerate partial connection and repeated calls.
     """
 
     @abstractmethod
@@ -28,7 +39,22 @@ class Resource(ABC):
 
 
 class Instrument(ABC):
-    """Base for logical instruments; construction never connects or enables outputs."""
+    """Provide identity, attribute metadata, and lifecycle hooks for adapters.
+
+    An adapter presents one instrument function to the experiment, such as a
+    lock-in amplifier or one LED output. Role-specific subclasses define that
+    function's interface, and concrete adapters translate it into driver calls.
+    This base supplies the logical name, implementation mode, property metadata,
+    and validation of requested settings without applying them.
+
+    Concrete adapters implement initialize() and declare their supported
+    properties with instrument_attribute. They may borrow a Resource to access
+    hardware; passive adapters may need none. The session connects resources
+    before initialization and calls cleanup() before disconnecting resources.
+    Adapters override cleanup() when they have outputs or state to release.
+
+    Construction never connects, applies measurement settings, or enables outputs.
+    """
 
     def __init__(self, name: str, mode: Mode, *, capabilities_complete: bool = True):
         """Record identity and discover declared attributes without performing I/O.

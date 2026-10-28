@@ -65,7 +65,17 @@ class Driver(Generic[AdapterT]):
 
 
 class Registry(Generic[AdapterT]):
-    """Registry restricted to one instrument role; registration performs no I/O."""
+    """Map driver names to validators and adapter constructors for one role.
+
+    Register implementations explicitly in Python. Each entry declares its mode,
+    accepted resource type, property validator, and adapter constructor. A role
+    factory uses this mapping to select the implementation named in configuration
+    and check that the result fulfils the expected role, such as Monochromator.
+
+    Registering an entry does not construct or connect an instrument. Creating an
+    adapter validates its installation properties and known default requirements
+    but leaves connection and settings application to the caller or session.
+    """
 
     def __init__(self, instrument_type: type[AdapterT]):
         """Create an empty registry for one adapter role.
@@ -287,7 +297,16 @@ class ResourceDriver:
 
 
 class ResourceRegistry:
-    """Registry of resource drivers used by assembled instruments."""
+    """Map resource driver names to validators and resource constructors.
+
+    Assembly uses this registry to create the physical instrument or controller
+    wrappers referenced by logical adapters. Each registered validator converts
+    installation properties into driver-specific configuration, which its
+    constructor uses to create a disconnected Resource.
+
+    This registry does not open connections or track sharing. Assembly creates
+    each selected named resource once, and the session manages its connection.
+    """
 
     def __init__(self):
         """Create an empty resource registry."""
@@ -361,7 +380,12 @@ class ResourceRegistry:
 
 @dataclass
 class Registries:
-    """Default per-role and shared-resource driver registries.
+    """Group the separate driver registries used to assemble an instrument setup.
+
+    Each field holds the registry for one role or for shared physical resources.
+    Populate these explicitly in Python before passing the collection to
+    build_instruments(). A new collection has empty registries; it does not
+    automatically register or import hardware, virtual, or disabled drivers.
 
     Parameters
     ----------

@@ -67,7 +67,38 @@ class LockInReading:
 
 
 class LockIn(Instrument):
-    """Acquisition never implicitly autoranges, settles, or averages."""
+    """Define the common interface for lock-in amplifier adapters used by EQE.
+
+    A lock-in measures the amplitude and phase of an input signal relative to a
+    reference signal. Concrete adapters translate this interface into commands
+    for a hardware driver or an independent virtual implementation.
+
+    Subclasses implement acquisition, automatic sensitivity selection, the time
+    constant, and the recommended settling multiplier for the current filter
+    configuration. They also implement the inherited initialization contract.
+    Supported settings are exposed as instrument properties with metadata;
+    callers inspect that metadata before using optional capabilities.
+
+    Callers configure settings, optionally call auto_range(), wait using
+    wait_to_settle(), and call acquire() for one LockInReading. Acquisition uses
+    the current settings without automatically changing sensitivity, waiting for
+    settling, or averaging. The caller controls the sequence and repetition.
+
+    Attributes
+    ----------
+    time_constant : float
+        Low-pass filter time constant in seconds.
+    recommended_settling_time_constants : float
+        Recommended wait multiplier for the current filter configuration.
+    sensitivity : float
+        Input sensitivity in volts, when supported by the adapter.
+    filter_slope : float
+        Low-pass filter slope in dB per octave, when supported.
+    input_mode : InputMode
+        Single-ended or differential input selection, when supported.
+    reference_source : ReferenceSource
+        Internal or external reference selection, when supported.
+    """
 
     # Annotations document optional role attributes without creating properties.
     # Check advertised metadata before using an optional capability.
@@ -152,9 +183,26 @@ class LockIn(Instrument):
 
 
 class Monochromator(Instrument):
-    """Monochromator whose wavelength assignment selects optics and blocks.
+    """Define the interface for selecting the wavelength of measurement light.
 
-    Optional grating and filter attributes are one-based positions.
+    Concrete adapters translate wavelength requests into driver operations. They
+    select the appropriate grating and optical filter using installation-configured
+    wavelength thresholds and wait for all required movement to complete before
+    returning from an assignment. The experiment can then wait for signal settling
+    separately, without implementing optical component selection or motion polling.
+
+    Subclasses implement the wavelength property and inherited initialization
+    contract. They declare grating and filter properties when those controls are
+    supported, so callers can also select optical components explicitly.
+
+    Attributes
+    ----------
+    wavelength : float
+        Selected wavelength in nanometres; assignment blocks until movement ends.
+    grating : int
+        One-based grating position, when supported.
+    filter : int
+        One-based optical filter position, when supported.
     """
 
     grating: int
@@ -206,11 +254,36 @@ def wavelength_position(wavelength: float, thresholds: tuple[float, ...]) -> int
 
 
 class TIA(Instrument):
-    """Current-to-voltage conversion; gain, coupling, bias and sense are optional.
+    """Define the interface for converting DUT current to lock-in input voltage.
 
-    bias_enabled=False opens the circuit without overwriting bias. There is no
-    amplifier power attribute. Bias assignment must block until complete. Gain
-    is in V/A and bias is in V.
+    A transimpedance amplifier (TIA) receives current from the device under test
+    (DUT) and supplies a voltage signal to the lock-in amplifier. Concrete adapters
+    expose the controls their implementation supports, including fixed read-only
+    values for passive amplifiers. Callers inspect metadata before using optional
+    controls; this base does not create properties for unsupported capabilities.
+
+    Subclasses implement the inherited initialization contract and their supported
+    properties. Assigning bias must wait for the voltage change to complete.
+    Setting bias_enabled to false opens the DUT circuit without changing the
+    configured bias value; setting bias to zero is a separate operation. There
+    is no attribute for powering the amplifier electronics on or off.
+
+    The supplied cleanup() attempts zero bias followed by opening the circuit,
+    skipping absent or read-only controls and continuing if an operation fails.
+
+    Attributes
+    ----------
+    gain : float
+        Current-to-voltage conversion gain in volts per ampere, when known.
+    coupling : Coupling
+        AC or DC coupling selection, when supported.
+    bias : float
+        Requested DUT bias in volts, when supported.
+    bias_enabled : bool
+        Whether the configured bias is applied rather than open circuit, when
+        this control is supported.
+    remote_sense : bool
+        Whether bias regulation uses voltage sensed at the DUT, when supported.
     """
 
     gain: float
@@ -225,7 +298,23 @@ class TIA(Instrument):
 
 
 class Chopper(Instrument):
-    """Optical modulation with optional frequency (Hz) and enabled attributes."""
+    """Define the interface for a chopper that periodically interrupts the light.
+
+    The chopper modulates illumination so a lock-in can measure the corresponding
+    signal component. Concrete adapters translate supported frequency and enable
+    properties into driver operations and implement the initialization contract.
+    Chopper configuration does not configure the lock-in reference source or
+    establish the physical reference wiring; those remain independent.
+
+    The supplied cleanup() disables the chopper when enabled is writable.
+
+    Attributes
+    ----------
+    frequency : float
+        Optical modulation frequency in hertz, when supported.
+    enabled : bool
+        Whether the chopper is operating, when supported.
+    """
 
     frequency: float
     enabled: bool
@@ -236,10 +325,27 @@ class Chopper(Instrument):
 
 
 class LEDOutput(Instrument):
-    """One LED output, borrowing its controller resource without owning it.
+    """Define the interface for one independently controlled LED driver output.
 
-    current (A), voltage_limit (V), and enabled are optional attributes.
-    Disabling must block and must not reset sibling channels.
+    Each adapter represents a single logical output, such as a named bias light,
+    rather than an entire multichannel power supply. Several output adapters can
+    borrow the same controller Resource, or use different controllers, without
+    changing how the experiment iterates over its selected LEDs.
+
+    Concrete adapters implement initialization and their supported properties,
+    delegating operations to the appropriate physical channel. Disabling an
+    output must wait for completion and must not reset sibling channels. The
+    session owns the shared connection; output adapters never disconnect it.
+    The supplied cleanup() disables this output when enabled is writable.
+
+    Attributes
+    ----------
+    current : float
+        Requested LED drive current in amperes, when supported.
+    voltage_limit : float
+        Configured voltage limit in volts, when supported.
+    enabled : bool
+        Whether this output is enabled, when supported.
     """
 
     current: float
@@ -252,7 +358,23 @@ class LEDOutput(Instrument):
 
 
 class Multiplexor(Instrument):
-    """Named DUT selection; assignment blocks, without changing other instruments."""
+    """Define the interface for switching the measurement path between named DUTs.
+
+    A multiplexor routes the connected instruments to a selected device under
+    test (DUT). Concrete adapters translate a logical DUT name into configured
+    channel or relay settings and wait until switching completes. They implement
+    the selection property, initialization, and any device-specific interlocks.
+
+    The adapter manages its own switching hardware. The experiment coordinates
+    other instruments, such as removing DUT bias and disabling LEDs before
+    switching; assigning selection does not perform those cross-instrument steps.
+
+    Attributes
+    ----------
+    selection : str
+        Logical name of the selected DUT connection; assignment blocks until
+        switching completes.
+    """
 
     @instrument_attribute(str)
     @abstractmethod

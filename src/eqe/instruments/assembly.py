@@ -11,7 +11,21 @@ from .roles import TIA, Chopper, LEDOutput, LockIn, Monochromator, Multiplexor
 
 
 class Instruments:
-    """Disconnected setup plus validated settings, which callers apply explicitly."""
+    """Collect the adapters, shared resources, and settings selected for a run.
+
+    build_instruments() normally creates this collection from configuration and
+    registered drivers. Callers access singular roles through properties such
+    as lockin and monochromator, and iterate over the named outputs in leds.
+    Unassigned singular roles return None.
+
+    The collection also exposes adapters and resources by name, resolved setting
+    requirements, and implementation modes for recording run provenance. It
+    validates settings but leaves their application and ordering to the caller.
+
+    Creating a collection performs no connection or measurement. An
+    InstrumentSession manages its resources and adapters through a connection
+    cycle; the collection remains the caller's access point during that session.
+    """
 
     def __init__(
         self,

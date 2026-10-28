@@ -7,7 +7,22 @@ from .base import Instrument, Resource
 
 
 class InstrumentSession:
-    """One-shot connection owner with idempotent close and partial-failure recovery."""
+    """Manage connection, initialization, and cleanup for an assembled setup.
+
+    A session takes an Instruments collection, connects its shared resources,
+    initializes its adapters, and validates settings against discovered
+    capabilities. It does not apply settings or run the measurement procedure.
+    Callers continue to use the collection's adapters to control instruments.
+
+    Use a with block for automatic cleanup, or call connect() and close()
+    explicitly. Shutdown attempts every initialized or partially initialized
+    adapter's cleanup before disconnecting attempted resources, including after
+    startup failure. Cleanup failures are reported alongside any original error.
+
+    Repeated close() calls are harmless. Repeated connect() calls while open are
+    also harmless, but a closed or failed session cannot be reopened; create a
+    new session for another connection cycle.
+    """
 
     def __init__(self, instruments: Instruments):
         """Take lifecycle ownership without connecting or applying settings.
