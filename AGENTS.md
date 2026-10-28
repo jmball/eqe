@@ -33,6 +33,9 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   side effects, lifecycle/ownership rules, and important exceptions. Omit `self`
   and `cls`, empty sections, and boilerplate `Returns` sections for `None`.
   Keep docstrings accurate when changing code; type hints do not replace them.
+- Use plain text in docstrings apart from the requested NumPy-style headings.
+  Do not add Sphinx/reStructuredText roles, directives, or inline markup unless
+  explicitly requested. Explain technical terms when they help readers use an API.
 - Always use ty for type checking and Ruff for linting and formatting. Keep
   their configuration and pinned development versions in `pyproject.toml`.
   Do not introduce alternative type checkers, linters, or formatters.

@@ -111,7 +111,18 @@ class AttributeInfo:
 
 
 class InstrumentAttribute(Generic[T]):
-    """Descriptor; use :func:`instrument_attribute` to declare it."""
+    """Implement an instrument property with metadata and write validation.
+
+    Adapter authors create these objects by putting @instrument_attribute above
+    a getter method, in the same place they would normally put @property. They
+    can add a write handler with @name.setter. Callers then read or assign the
+    property normally, for example tia.gain or tia.gain = 1e6.
+
+    This class is a Python descriptor: an object whose __get__ and __set__ methods
+    handle reading and assigning an attribute on another object. Those methods
+    let this property validate writes and expose metadata. Adapter authors
+    normally use the decorator rather than constructing this class directly.
+    """
 
     def __init__(
         self,
@@ -160,7 +171,7 @@ class InstrumentAttribute(Generic[T]):
         Returns
         -------
         InstrumentAttribute
-            New descriptor with writable metadata, suitable for ``@name.setter``.
+            New descriptor with writable metadata, suitable for @name.setter.
         """
         return InstrumentAttribute(
             self.getter, replace(self.info, writable=True), writer
@@ -239,7 +250,12 @@ def instrument_attribute(
     maximum: float | None = None,
     choices: tuple[object, ...] | None = None,
 ) -> Callable[[Callable[[Any], T]], InstrumentAttribute[T]]:
-    """Declare metadata alongside a getter and optional ``@name.setter``.
+    """Decorate a getter to make an instrument property with validation metadata.
+
+    Write @instrument_attribute(float, unit="V/A") above a getter method in an
+    adapter class. This replaces @property. Add @gain.setter, for example, to
+    make a property named gain writable. Normal property reads and assignments
+    then invoke the getter or validated setter.
 
     Parameters
     ----------

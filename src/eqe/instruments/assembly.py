@@ -52,7 +52,7 @@ class Instruments:
 
     @property
     def lockin(self) -> LockIn | None:
-        """Selected lock-in adapter, or ``None`` when that role is unassigned.
+        """Selected lock-in adapter, or None when that role is unassigned.
 
         Returns
         -------
@@ -63,7 +63,7 @@ class Instruments:
 
     @property
     def monochromator(self) -> Monochromator | None:
-        """Selected monochromator adapter, or ``None`` when unassigned.
+        """Selected monochromator adapter, or None when unassigned.
 
         Returns
         -------
@@ -74,7 +74,7 @@ class Instruments:
 
     @property
     def tia(self) -> TIA | None:
-        """Selected transimpedance amplifier, or ``None`` when unassigned.
+        """Selected transimpedance amplifier, or None when unassigned.
 
         Returns
         -------
@@ -85,7 +85,7 @@ class Instruments:
 
     @property
     def chopper(self) -> Chopper | None:
-        """Selected chopper adapter, or ``None`` when that role is unassigned.
+        """Selected chopper adapter, or None when that role is unassigned.
 
         Returns
         -------
@@ -96,7 +96,7 @@ class Instruments:
 
     @property
     def multiplexor(self) -> Multiplexor | None:
-        """Selected multiplexor adapter, or ``None`` when unassigned.
+        """Selected multiplexor adapter, or None when unassigned.
 
         Returns
         -------
@@ -116,7 +116,7 @@ class Instruments:
         Returns
         -------
         Instrument or None
-            Mapped adapter, or ``None`` if the role is absent.
+            Mapped adapter, or None if the role is absent.
         """
         selected = self.roles.get(name)
         return self.adapters[selected] if selected is not None else None
@@ -152,7 +152,7 @@ class Instruments:
         Returns
         -------
         bool
-            ``True`` if at least one adapter has :attr:`Mode.VIRTUAL`.
+            True if at least one adapter has Mode.VIRTUAL.
         """
         return Mode.VIRTUAL in self.modes.values()
 

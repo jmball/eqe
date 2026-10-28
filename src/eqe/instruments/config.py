@@ -87,7 +87,7 @@ def validate_fields(
 ) -> None:
     """Check required/optional field names and value types.
 
-    ``bool`` is rejected for integer fields despite being an ``int`` subclass.
+    bool is rejected for integer fields despite being an int subclass.
 
     Parameters
     ----------
@@ -103,8 +103,8 @@ def validate_fields(
     ValueError
         If required fields are missing or unknown fields are present.
     TypeError
-        If a value does not match its declared type. ``bool`` is rejected for
-        fields whose expected type is ``int``.
+        If a value does not match its declared type. bool is rejected for
+        fields whose expected type is int.
     """
     optional = optional or {}
     allowed = required.keys() | optional.keys()
@@ -170,7 +170,7 @@ def _table_fields(value: object, name: str, allowed: set[str]) -> Mapping[str, o
     Raises
     ------
     TypeError
-        If ``value`` is not a string-keyed mapping.
+        If value is not a string-keyed mapping.
     ValueError
         If any key is not allowed.
     """
@@ -214,8 +214,8 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
     Parameters
     ----------
     data : Mapping[str, object]
-        Decoded configuration with optional ``resources``, ``instruments``,
-        and ``roles`` tables.
+        Decoded configuration with optional resources, instruments,
+        and roles tables.
 
     Returns
     -------

@@ -96,7 +96,7 @@ class LockIn(Instrument):
         Returns
         -------
         float
-            Nonnegative multiplier for ``time_constant``.
+            Nonnegative multiplier for time_constant.
         """
 
     @abstractmethod
@@ -120,7 +120,7 @@ class LockIn(Instrument):
         Parameters
         ----------
         time_constants : float, optional
-            Nonnegative multiplier for ``time_constant``. If omitted, use the
+            Nonnegative multiplier for time_constant. If omitted, use the
             instrument's recommended settling multiplier.
 
         Raises
@@ -154,7 +154,7 @@ class LockIn(Instrument):
 class Monochromator(Instrument):
     """Monochromator whose wavelength assignment selects optics and blocks.
 
-    Optional ``grating`` and ``filter`` attributes are one-based positions.
+    Optional grating and filter attributes are one-based positions.
     """
 
     grating: int

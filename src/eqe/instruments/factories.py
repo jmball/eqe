@@ -52,7 +52,7 @@ class Driver(Generic[AdapterT]):
         Construct an adapter from its identity, mode, validated properties,
         and optional borrowed resource.
     resource_type : type[Resource] or None
-        Required resource class, or ``None`` when no resource is accepted.
+        Required resource class, or None when no resource is accepted.
     channel : Callable or None
         Return a hashable channel identity for shared LED resources.
     """
@@ -113,7 +113,7 @@ class Registry(Generic[AdapterT]):
             If the name is empty or duplicated, or a resource-backed LED driver
             has no channel callback.
         TypeError
-            If ``mode`` is not a :class:`Mode`.
+            If mode is not a Mode.
         """
         if not name or name in self._drivers:
             raise ValueError(f"Empty or duplicate driver name: {name!r}")
@@ -314,7 +314,7 @@ class ResourceRegistry:
         Raises
         ------
         ValueError
-            If ``name`` is empty or already registered.
+            If name is empty or already registered.
         """
         if not name or name in self._drivers:
             raise ValueError(f"Empty or duplicate resource driver: {name!r}")
