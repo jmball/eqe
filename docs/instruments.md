@@ -105,8 +105,32 @@ class PassiveTIA(TIA):
 
 Declare optional attributes only if the adapter can provide them. An absent
 attribute is absent from `adapter.attributes`; a known fixed value is read-only.
-The base role classes annotate optional names for typing without creating runtime
-properties. Check metadata before using an optional capability.
+The LockIn role declares its common optional settings as real instrument
+properties with types and units, rather than just annotations. Its declarations
+combine optional=True with an abstract getter: unlike mandatory abstract
+properties, leaving them unimplemented does not prevent construction. They are
+excluded from instance metadata and reject reads and writes until implemented.
+Check instance metadata before using an optional capability. Other role classes
+currently document optional names with annotations.
+
+An adapter can reuse a role declaration's metadata instead of repeating it:
+
+```python
+@LockIn.filter_slope.getter
+def filter_slope(self) -> float:
+    return self._driver.filter_slope
+
+
+@filter_slope.setter
+def filter_slope(self, value: float) -> None:
+    self._driver.filter_slope = value
+```
+
+These methods go inside a concrete adapter class. Implementing only the getter
+exposes a read-only value; adding the setter enables validated writes. Concrete
+adapters can supply supported choices or bounds with update_attribute(), or
+replace the declaration with their own instrument_attribute decorator. Neither
+path changes the role declaration or another adapter's metadata.
 
 The read-only `attributes` mapping exposes `AttributeInfo` objects with `dtype`,
 `readable`, `writable`, `unit`, `minimum`, `maximum`, and `choices`.

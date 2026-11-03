@@ -90,6 +90,10 @@ class LockIn(Instrument):
     also implement the inherited initialization contract.
     Supported settings are exposed as instrument properties with metadata;
     callers inspect that metadata before using optional capabilities.
+    The optional property declarations below define shared types and units.
+    Adapters implement them with @LockIn.property_name.getter and an optional
+    setter, or replace the declaration with their own instrument property.
+    Unimplemented optional declarations are not advertised on instances.
     Concrete adapters declare supported time constants and other setting limits,
     using discrete choices or bounds appropriate to their instrument.
     Ranging controls such as sensitivity, input range, and reserve mode belong to
@@ -121,14 +125,77 @@ class LockIn(Instrument):
         Detection harmonic, with 1 denoting the fundamental, when supported.
     """
 
-    # Annotations document optional role attributes without creating properties.
-    # Check advertised metadata before using an optional capability.
-    filter_slope: float
-    input_mode: InputMode
-    input_coupling: Coupling
-    input_grounding: InputGrounding
-    reference_source: ReferenceSource
-    harmonic: int
+    @instrument_attribute(float, unit="dB/octave", optional=True)
+    @abstractmethod
+    def filter_slope(self) -> float:
+        """Declare the optional filter slope property.
+
+        Returns
+        -------
+        float
+            Low-pass filter slope in dB per octave.
+        """
+        ...
+
+    @instrument_attribute(InputMode, optional=True)
+    @abstractmethod
+    def input_mode(self) -> InputMode:
+        """Declare the optional input mode property.
+
+        Returns
+        -------
+        InputMode
+            Single-ended or differential voltage input selection.
+        """
+        ...
+
+    @instrument_attribute(Coupling, optional=True)
+    @abstractmethod
+    def input_coupling(self) -> Coupling:
+        """Declare the optional input coupling property.
+
+        Returns
+        -------
+        Coupling
+            AC or DC coupling of the lock-in voltage input.
+        """
+        ...
+
+    @instrument_attribute(InputGrounding, optional=True)
+    @abstractmethod
+    def input_grounding(self) -> InputGrounding:
+        """Declare the optional input grounding property.
+
+        Returns
+        -------
+        InputGrounding
+            Input shield connection; electrical details depend on the adapter.
+        """
+        ...
+
+    @instrument_attribute(ReferenceSource, optional=True)
+    @abstractmethod
+    def reference_source(self) -> ReferenceSource:
+        """Declare the optional reference source property.
+
+        Returns
+        -------
+        ReferenceSource
+            Internal or external reference selection.
+        """
+        ...
+
+    @instrument_attribute(int, optional=True)
+    @abstractmethod
+    def harmonic(self) -> int:
+        """Declare the optional harmonic property.
+
+        Returns
+        -------
+        int
+            Detection harmonic, with 1 denoting the fundamental.
+        """
+        ...
 
     @instrument_attribute(float, unit="s")
     @abstractmethod

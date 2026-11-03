@@ -38,6 +38,9 @@ not introduce simulation physics or coupling between virtual devices.
 Use a small abstract base class for each role, with a common instrument base for
 lifecycle, identity, implementation mode, and discoverable attribute metadata.
 Optional capabilities are not mandatory abstract properties.
+Lock-in optional properties have actual declarations carrying shared type/unit
+metadata. Unimplemented optional declarations are excluded from instance
+capabilities; concrete getters and setters establish supported access.
 
 One adapter fulfils each singular role; an adapter may coordinate several
 physical devices internally. LED outputs are a named collection, each adapter

@@ -7,13 +7,16 @@ from eqe.instruments import (
     Chopper,
     Coupling,
     InputGrounding,
+    InputMode,
     LEDOutput,
     LockIn,
     LockInReading,
     Mode,
+    ReferenceSource,
     instrument_attribute,
     wavelength_position,
 )
+from eqe.instruments.attributes import InstrumentAttribute
 
 
 class TestLockIn(LockIn):
@@ -23,10 +26,32 @@ class TestLockIn(LockIn):
         """Initialize the fake instrument state used by these tests."""
         super().__init__("lockin", Mode.VIRTUAL)
         self._time_constant = 0.1
-        self.filter_slope = 24.0
+        self._filter_slope = 24.0
         self.acquisitions = 0
         self.ranges = 0
         self.settling_requests: list[float | None] = []
+
+    @LockIn.filter_slope.getter
+    def filter_slope(self) -> float:
+        """Read the fake filter slope using the role's property metadata.
+
+        Returns
+        -------
+        float
+            Filter slope in dB per octave.
+        """
+        return self._filter_slope
+
+    @filter_slope.setter
+    def filter_slope(self, value: float) -> None:
+        """Store the validated fake filter slope.
+
+        Parameters
+        ----------
+        value : float
+            Filter slope in dB per octave.
+        """
+        self._filter_slope = value
 
     @instrument_attribute(float, unit="s")
     def time_constant(self) -> float:
@@ -201,6 +226,61 @@ class TestChopper(Chopper):
 
 class RoleTests(unittest.TestCase):
     """Checks role helpers and output cleanup contracts."""
+
+    def test_lockin_defines_real_optional_properties(self):
+        """Keep role declarations discoverable on classes but unsupported on instances."""
+        expected = {
+            "filter_slope": (float, "dB/octave"),
+            "input_mode": (InputMode, None),
+            "input_coupling": (Coupling, None),
+            "input_grounding": (InputGrounding, None),
+            "reference_source": (ReferenceSource, None),
+            "harmonic": (int, None),
+        }
+        lockin = TestLockIn()
+        for name, (dtype, unit) in expected.items():
+            with self.subTest(name=name):
+                declaration = vars(LockIn)[name]
+                self.assertIsInstance(declaration, InstrumentAttribute)
+                self.assertIs(declaration.info.dtype, dtype)
+                self.assertEqual(declaration.info.unit, unit)
+                self.assertNotIn(name, LockIn.__abstractmethods__)
+        self.assertEqual(lockin.attributes["filter_slope"].unit, "dB/octave")
+        lockin.filter_slope = 12.0
+        self.assertEqual(lockin.filter_slope, 12.0)
+        for name in expected.keys() - {"filter_slope"}:
+            with self.subTest(unsupported=name):
+                self.assertNotIn(name, lockin.attributes)
+                self.assertFalse(hasattr(lockin, name))
+                with self.assertRaisesRegex(AttributeError, "unsupported"):
+                    setattr(lockin, name, 1)
+        self.assertIn("time_constant", LockIn.__abstractmethods__)
+
+    def test_inherited_optional_property_can_have_a_fixed_value(self):
+        """Implement a read-only capability without duplicating role metadata."""
+
+        class FundamentalLockIn(TestLockIn):
+            """Lock-in fake supporting only fundamental-frequency detection."""
+
+            @LockIn.harmonic.getter
+            def harmonic(self) -> int:
+                """Read the fixed detection harmonic.
+
+                Returns
+                -------
+                int
+                    One, representing fundamental-frequency detection.
+                """
+                return 1
+
+        lockin = FundamentalLockIn()
+        self.assertTrue(lockin.attributes["harmonic"].readable)
+        self.assertFalse(lockin.attributes["harmonic"].writable)
+        self.assertEqual(lockin.validate_settings({"harmonic": 1}), {"harmonic": 1})
+        with self.assertRaises(ValueError):
+            lockin.validate_settings({"harmonic": 2})
+        with self.assertRaisesRegex(AttributeError, "read-only"):
+            lockin.harmonic = 2
 
     def test_lockin_configuration_uses_optional_property_metadata(self):
         """Normalize setup enums and validate a concrete adapter's harmonic choices."""

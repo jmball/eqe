@@ -129,6 +129,8 @@ class InstrumentAttribute(Generic[T]):
         getter: Callable[[Any], T],
         info: AttributeInfo,
         setter: Callable[[Any, T], None] | None = None,
+        *,
+        optional: bool = False,
     ):
         """Bind a getter, metadata, and an optional write handler.
 
@@ -142,23 +144,61 @@ class InstrumentAttribute(Generic[T]):
             Function accepting an instrument and validated value, or None for
             a read-only attribute. Use the public decorator and setter helper
             to keep access metadata consistent.
+        optional : bool, optional
+            Allow abstract accessors to declare an optional role property without
+            requiring every subclass to implement it. Such declarations are not
+            advertised on instances until their accessors are implemented.
         """
-        self.getter = getter
+        self._getter = getter
         self.info = info
         self.writer = setter
+        self.optional = optional
         self.name = getattr(getter, "__name__", "attribute")
         self.__doc__ = getter.__doc__
 
     @property
     def __isabstractmethod__(self) -> bool:
-        """Expose the getter's abstract status to Python's ABC machinery.
+        """Tell Python whether an unimplemented property prevents construction.
 
         Returns
         -------
         bool
-            Whether a concrete adapter must implement the getter.
+            Whether an accessor remains abstract and the declaration is mandatory.
+            Optional declarations never prevent construction.
         """
-        return bool(getattr(self.getter, "__isabstractmethod__", False))
+        return self._has_abstract_accessor and not self.optional
+
+    @property
+    def _has_abstract_accessor(self) -> bool:
+        """Check whether a getter or setter still declares an unimplemented operation.
+
+        Returns
+        -------
+        bool
+            Whether either accessor is marked abstract.
+        """
+        return bool(
+            getattr(self._getter, "__isabstractmethod__", False)
+            or getattr(self.writer, "__isabstractmethod__", False)
+        )
+
+    def getter(self, reader: Callable[[Any], T]) -> "InstrumentAttribute[T]":
+        """Implement an inherited property while retaining its metadata.
+
+        Parameters
+        ----------
+        reader : callable
+            Concrete getter accepting an instrument and returning the value.
+
+        Returns
+        -------
+        InstrumentAttribute
+            New descriptor for use with @Role.property_name.getter. A concrete
+            getter makes a read-only optional declaration available on instances.
+        """
+        return InstrumentAttribute(
+            reader, self.info, self.writer, optional=self.optional
+        )
 
     def setter(self, writer: Callable[[Any, T], None]) -> "InstrumentAttribute[T]":
         """Create a writable descriptor while preserving the getter and constraints.
@@ -174,7 +214,10 @@ class InstrumentAttribute(Generic[T]):
             New descriptor with writable metadata, suitable for @name.setter.
         """
         return InstrumentAttribute(
-            self.getter, replace(self.info, writable=True), writer
+            self._getter,
+            replace(self.info, writable=True),
+            writer,
+            optional=self.optional,
         )
 
     @overload
@@ -203,13 +246,14 @@ class InstrumentAttribute(Generic[T]):
         Raises
         ------
         AttributeError
-            If discovery removed the attribute from this instance's capabilities.
+            If the property is an unimplemented optional declaration or was
+            removed from this instance's capabilities after discovery.
         """
         if instance is None:
             return self
         if self.name not in instance.attributes:
             raise AttributeError(f"{instance.name}.{self.name} is unsupported")
-        return self.getter(instance)
+        return self._getter(instance)
 
     def __set__(self, instance: Any, value: T) -> None:
         """Validate a value before invoking the instrument's write handler.
@@ -249,6 +293,7 @@ def instrument_attribute(
     minimum: float | None = None,
     maximum: float | None = None,
     choices: tuple[object, ...] | None = None,
+    optional: bool = False,
 ) -> Callable[[Callable[[Any], T]], InstrumentAttribute[T]]:
     """Decorate a getter to make an instrument property with validation metadata.
 
@@ -267,6 +312,11 @@ def instrument_attribute(
         Inclusive numeric bounds; None leaves that end unbounded.
     choices : tuple[object, ...] or None, optional
         Exact supported values, when the setting has discrete choices.
+    optional : bool, optional
+        If true, abstract accessors declare an optional role property. Inherited
+        unimplemented declarations are absent from instance metadata and reject
+        reads and writes. Concrete implementations are discovered normally.
+        Defaults to false, so abstract accessors remain mandatory.
 
     Returns
     -------
@@ -274,7 +324,7 @@ def instrument_attribute(
         Decorator that wraps a getter in an InstrumentAttribute descriptor.
     """
     info = AttributeInfo(dtype, unit, minimum, maximum, choices)
-    return lambda getter: InstrumentAttribute(getter, info)
+    return lambda getter: InstrumentAttribute(getter, info, optional=optional)
 
 
 def discover_attributes(cls: type) -> Mapping[str, AttributeInfo]:
@@ -288,12 +338,15 @@ def discover_attributes(cls: type) -> Mapping[str, AttributeInfo]:
     Returns
     -------
     Mapping[str, AttributeInfo]
-        Read-only mapping of declared attributes, respecting subclass overrides.
+        Read-only mapping of implemented attributes, respecting subclass overrides
+        and excluding unimplemented optional declarations.
     """
     attributes: dict[str, AttributeInfo] = {}
     for base in reversed(cls.__mro__):
         for name, member in vars(base).items():
             attributes.pop(name, None)
-            if isinstance(member, InstrumentAttribute):
+            if isinstance(member, InstrumentAttribute) and not (
+                member.optional and member._has_abstract_accessor
+            ):
                 attributes[name] = member.info
     return MappingProxyType(attributes)
