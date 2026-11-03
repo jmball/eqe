@@ -203,8 +203,12 @@ Do not claim that unsupported physical outputs have been disabled.
 
 ### Lock-in amplifier
 
-- Configurable sensitivity, time constant, filter slope, input mode (including
-  differential input), and reference source, expressed in physical units/enums.
+- Common configuration includes time constant, filter slope, input mode (including
+  differential input), input coupling, input grounding, reference source, and
+  detection harmonic, expressed in physical units/enums where supported.
+- Sensitivity, input range, and reserve mode are not common role properties.
+  Concrete adapters handle native ranging controls through one-time auto_range(),
+  checking overload and reporting failure without changing measurement units.
 - Acquisition, autoranging, and settling are independent commands.
 - `acquire()` returns one named reading containing X and Y in volts, magnitude in
   volts, phase in degrees, and reference frequency in hertz. Auxiliary readings

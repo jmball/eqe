@@ -16,7 +16,7 @@ from .base import Instrument
 
 
 class Coupling(str, Enum):
-    """Input coupling modes supported by a transimpedance amplifier."""
+    """AC/DC input coupling modes for lock-in and transimpedance amplifiers."""
 
     AC = "ac"
     DC = "dc"
@@ -27,6 +27,16 @@ class InputMode(str, Enum):
 
     SINGLE_ENDED = "single_ended"
     DIFFERENTIAL = "differential"
+
+
+class InputGrounding(str, Enum):
+    """Input shield grounding choices; floating does not imply galvanic isolation.
+
+    Concrete adapters document the electrical connection provided by each mode.
+    """
+
+    GROUNDED = "grounded"
+    FLOATING = "floating"
 
 
 class ReferenceSource(str, Enum):
@@ -74,7 +84,7 @@ class LockIn(Instrument):
     reference signal. Concrete adapters translate this interface into commands
     for a hardware driver or an independent virtual implementation.
 
-    Subclasses implement acquisition, automatic sensitivity selection, the time
+    Subclasses implement acquisition, one-time acquisition ranging, the time
     constant, and waiting for signal settling. Each adapter selects its own
     recommended delay internally from the current filter configuration. Subclasses
     also implement the inherited initialization contract.
@@ -82,32 +92,43 @@ class LockIn(Instrument):
     callers inspect that metadata before using optional capabilities.
     Concrete adapters declare supported time constants and other setting limits,
     using discrete choices or bounds appropriate to their instrument.
+    Ranging controls such as sensitivity, input range, and reserve mode belong to
+    concrete adapters, not this role interface. auto_range() handles their
+    instrument-specific interactions.
 
     Callers configure settings, optionally call auto_range(), wait using
     wait_to_settle(), and call acquire() for one LockInReading. Acquisition uses
-    the current settings without automatically changing sensitivity, waiting for
+    the current settings without automatically changing ranges, waiting for
     settling, or averaging. The caller controls the sequence and repetition.
 
     Attributes
     ----------
     time_constant : float
         Low-pass filter time constant in seconds.
-    sensitivity : float
-        Input sensitivity in volts, when supported by the adapter.
     filter_slope : float
         Low-pass filter slope in dB per octave, when supported.
     input_mode : InputMode
         Single-ended or differential input selection, when supported.
+    input_coupling : Coupling
+        AC or DC coupling of the lock-in input, separate from TIA coupling,
+        when supported.
+    input_grounding : InputGrounding
+        Grounded or floating input shield connection, when supported. The
+        concrete adapter documents electrical details.
     reference_source : ReferenceSource
         Internal or external reference selection, when supported.
+    harmonic : int
+        Detection harmonic, with 1 denoting the fundamental, when supported.
     """
 
     # Annotations document optional role attributes without creating properties.
     # Check advertised metadata before using an optional capability.
-    sensitivity: float
     filter_slope: float
     input_mode: InputMode
+    input_coupling: Coupling
+    input_grounding: InputGrounding
     reference_source: ReferenceSource
+    harmonic: int
 
     @instrument_attribute(float, unit="s")
     @abstractmethod
@@ -134,7 +155,25 @@ class LockIn(Instrument):
 
     @abstractmethod
     def auto_range(self) -> None:
-        """Select sensitivity; callers explicitly request settling afterward."""
+        """Select suitable acquisition ranges once and wait for adjustment to finish.
+
+        Concrete adapters use native commands or a software algorithm to select
+        settings appropriate to the total input, including interfering signals.
+        They handle coupled controls such as sensitivity and reserve internally,
+        using margins to avoid unnecessary range changes, and check for overload.
+        Report failure if usable acquisition settings cannot be established.
+
+        This command does not enable continuous ranging, change measurement
+        units, acquire a returned reading, or perform the caller's final settling
+        wait. Call wait_to_settle() explicitly before subsequent acquisition.
+        Implementation-specific sampling for range selection is permitted.
+
+        Raises
+        ------
+        RuntimeError
+            If suitable acquisition settings cannot be established. Driver and
+            communication errors propagate rather than being treated as success.
+        """
 
     @abstractmethod
     def wait_to_settle(self, time_constants: float | None = None) -> None:

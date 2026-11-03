@@ -244,16 +244,35 @@ hardware failure or when no disable control exists.
 
 | Role | Attributes (when supported) | Commands and completion |
 | --- | --- | --- |
-| Lock-in | `sensitivity` (V), `time_constant` (s), `filter_slope` (dB/octave), `input_mode`, `reference_source` | `acquire()` returns one `LockInReading`; `auto_range()` is separate; `wait_to_settle(time_constants=None)` blocks for the full delay |
+| Lock-in | `time_constant` (s), `filter_slope` (dB/octave), `input_mode`, `input_coupling`, `input_grounding`, `reference_source`, `harmonic` | `acquire()` returns one `LockInReading`; `auto_range()` adjusts acquisition ranges once; `wait_to_settle(time_constants=None)` blocks for the full delay |
 | Monochromator | `wavelength` (nm), `grating`, `filter` | Wavelength assignment selects configured grating/filter and blocks for all movement |
 | TIA | `gain` (V/A), `coupling`, `bias` (V), `bias_enabled`, `remote_sense` | Bias assignment blocks; disabling bias opens the circuit without changing the stored voltage |
 | Chopper | `frequency` (Hz), `enabled` | Driver-specific completion; lock-in reference source remains independent |
 | LED output | `current` (A), `voltage_limit` (V), `enabled` | Independent output; disable blocks without resetting siblings |
 | Multiplexor | `selection` (named DUT) | Selection assignment blocks; relay mapping/interlocks belong to the adapter |
 
-Enums are `Coupling.AC/DC`, `InputMode.SINGLE_ENDED/DIFFERENTIAL`, and
+Enums are `Coupling.AC/DC`, `InputMode.SINGLE_ENDED/DIFFERENTIAL`,
+`InputGrounding.GROUNDED/FLOATING`, and
 `ReferenceSource.INTERNAL/EXTERNAL`. Their TOML values are lowercase (`"ac"`,
 `"differential"`, and so on).
+
+Lock-in configuration properties use the existing optional-attribute strategy:
+concrete adapters declare the supported properties and their limits or choices.
+Grounding describes the input shield connection; each adapter documents its
+electrical meaning, and floating does not imply galvanic isolation. Lock-in
+input coupling is independent of coupling on the external TIA.
+
+The common lock-in interface does not expose `sensitivity`, `input_range`, or
+`reserve_mode`. Its one-time `auto_range()` command handles acquisition ranging
+through native commands or an adapter algorithm, including instrument-specific
+coupling between controls. It blocks until adjustment completes, checks overload,
+and reports failure if it cannot establish usable settings. It leaves measurement
+units unchanged and does not enable continuous ranging or perform final signal
+settling. Native manual controls may still be provided by a concrete adapter.
+
+Call `auto_range()` after changing wavelength when ranging is desired, followed
+by `wait_to_settle()` and `acquire()`. Repeated acquisitions for averaging can
+share one ranging and settling step. Acquisition does not implicitly range.
 
 `LockInReading` contains `x`, `y`, `magnitude`, `phase`, `reference_frequency`, and
 an optional immutable `auxiliary` mapping. Acquisition does not autorange, sleep,

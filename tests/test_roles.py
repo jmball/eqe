@@ -5,6 +5,8 @@ import unittest
 from eqe.instruments import (
     TIA,
     Chopper,
+    Coupling,
+    InputGrounding,
     LEDOutput,
     LockIn,
     LockInReading,
@@ -199,6 +201,123 @@ class TestChopper(Chopper):
 
 class RoleTests(unittest.TestCase):
     """Checks role helpers and output cleanup contracts."""
+
+    def test_lockin_configuration_uses_optional_property_metadata(self):
+        """Normalize setup enums and validate a concrete adapter's harmonic choices."""
+
+        class ConfiguredLockIn(TestLockIn):
+            """Lock-in fake with a supported subset of common setup properties."""
+
+            def __init__(self):
+                """Initialize input settings without acquiring or ranging."""
+                super().__init__()
+                self._coupling = Coupling.DC
+                self._grounding = InputGrounding.GROUNDED
+                self._harmonic = 1
+
+            @instrument_attribute(Coupling)
+            def input_coupling(self) -> Coupling:
+                """Read the input coupling.
+
+                Returns
+                -------
+                Coupling
+                    Current AC/DC selection.
+                """
+                return self._coupling
+
+            @input_coupling.setter
+            def input_coupling(self, value: Coupling) -> None:
+                """Apply the input coupling.
+
+                Parameters
+                ----------
+                value : Coupling
+                    Validated AC/DC selection.
+                """
+                self._coupling = value
+
+            @instrument_attribute(InputGrounding)
+            def input_grounding(self) -> InputGrounding:
+                """Read the input shield connection.
+
+                Returns
+                -------
+                InputGrounding
+                    Grounded or floating selection.
+                """
+                return self._grounding
+
+            @input_grounding.setter
+            def input_grounding(self, value: InputGrounding) -> None:
+                """Apply the input shield connection.
+
+                Parameters
+                ----------
+                value : InputGrounding
+                    Validated grounding selection.
+                """
+                self._grounding = value
+
+            @instrument_attribute(int, choices=(1, 2, 3))
+            def harmonic(self) -> int:
+                """Read the detection harmonic.
+
+                Returns
+                -------
+                int
+                    Current harmonic number.
+                """
+                return self._harmonic
+
+            @harmonic.setter
+            def harmonic(self, value: int) -> None:
+                """Apply the detection harmonic.
+
+                Parameters
+                ----------
+                value : int
+                    Supported harmonic number.
+                """
+                self._harmonic = value
+
+        lockin = ConfiguredLockIn()
+        settings = lockin.validate_settings(
+            {"input_coupling": "ac", "input_grounding": "floating", "harmonic": 2}
+        )
+        self.assertIs(settings["input_coupling"], Coupling.AC)
+        self.assertIs(settings["input_grounding"], InputGrounding.FLOATING)
+        # Validation does not write settings or initiate ranging/acquisition.
+        self.assertIs(lockin.input_coupling, Coupling.DC)
+        self.assertEqual(lockin.harmonic, 1)
+        lockin.input_coupling = Coupling.AC
+        lockin.input_grounding = InputGrounding.FLOATING
+        lockin.harmonic = 2
+        with self.assertRaises(ValueError):
+            lockin.harmonic = 4
+        self.assertEqual(lockin.harmonic, 2)
+        with self.assertRaisesRegex(ValueError, "unsupported attribute"):
+            lockin.validate_settings({"reference_source": "external"})
+        self.assertEqual(lockin.ranges, 0)
+        self.assertEqual(lockin.acquisitions, 0)
+
+    def test_lockin_ranging_is_an_explicit_one_time_command(self):
+        """Use ranging without common sensitivity, input-range, or reserve settings."""
+        lockin = TestLockIn()
+        before = lockin.acquire()
+        lockin.auto_range()
+        self.assertEqual(lockin.ranges, 1)
+        self.assertEqual(lockin.acquisitions, 1)
+        self.assertEqual(lockin.settling_requests, [])
+        self.assertEqual(lockin.acquire(), before)
+        self.assertEqual(lockin.ranges, 1)
+        for name in ("sensitivity", "input_range", "reserve_mode"):
+            with self.subTest(name=name):
+                self.assertNotIn(name, LockIn.__annotations__)
+                self.assertNotIn(name, lockin.attributes)
+                self.assertFalse(hasattr(lockin, name))
+                with self.assertRaisesRegex(ValueError, "unsupported attribute"):
+                    lockin.validate_settings({name: 1})
 
     def test_concrete_lockin_can_declare_discrete_time_constants(self):
         """Validate a concrete adapter's finite choices before invoking its setter."""
