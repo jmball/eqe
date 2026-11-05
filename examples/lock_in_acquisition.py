@@ -22,7 +22,8 @@ class DemoLockIn(LockIn):
         self._filter = RCFilter(0.1, 4)
         self._connected = False
 
-    def _read_low_pass_filter(self) -> RCFilter:
+    @LockIn.low_pass_filter.getter
+    def low_pass_filter(self) -> RCFilter:
         """Read an immutable configuration value.
 
         Returns
@@ -32,7 +33,8 @@ class DemoLockIn(LockIn):
         """
         return self._filter
 
-    def _write_low_pass_filter(self, value: RCFilter) -> None:
+    @low_pass_filter.setter
+    def low_pass_filter(self, value: RCFilter) -> None:
         """Require connection, validate supported choices, then apply the filter.
 
         Parameters

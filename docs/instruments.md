@@ -340,10 +340,12 @@ configuration types when concrete instrument support is added. Advanced and
 synchronous filtering are not approximated as RC filters and are not implemented
 here. The RC attenuation diagnostic applies only to the modeled RC cascade.
 
-Adapters implement `_read_low_pass_filter()` returning an immutable configuration
-and `_write_low_pass_filter(value)` checking connection state, supported time
-constants/orders, and then writing hardware. All adapter-specific validation is
-in this assignment path. The role supplies the property and acquisition policy.
+Adapters implement the low_pass_filter getter and setter directly. Reuse the
+role metadata with @LockIn.low_pass_filter.getter followed by
+@low_pass_filter.setter, or declare an instrument_attribute(RCFilter) property.
+The getter returns an immutable configuration. The setter checks connection
+state and supported time constants/orders before writing hardware. Acquisition
+reads this same public property; there are no separate filter read/write hooks.
 
 TOML defaults can contain ordinary input tables:
 

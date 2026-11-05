@@ -87,7 +87,8 @@ class FilterTests(unittest.TestCase):
         class FailingLockIn(TestLockIn):
             """Fake instrument rejecting all filter writes at the transport layer."""
 
-            def _write_low_pass_filter(self, value: RCFilter) -> None:
+            @TestLockIn.low_pass_filter.setter
+            def low_pass_filter(self, value: RCFilter) -> None:
                 """Simulate an I/O failure before applying the requested settings.
 
                 Parameters

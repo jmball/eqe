@@ -154,6 +154,7 @@ class LockIn(Instrument):
         ...
 
     @instrument_attribute(RCFilter)
+    @abstractmethod
     def low_pass_filter(self) -> RCFilter:
         """Read the complete current low-pass configuration as an immutable value.
 
@@ -162,33 +163,11 @@ class LockIn(Instrument):
         RCFilter
             Current per-stage time constant and order, independent of later writes.
         """
-        return self._read_low_pass_filter()
-
-    @low_pass_filter.setter
-    def low_pass_filter(self, value: RCFilter) -> None:
-        """Validate and apply a complete configuration.
-
-        Parameters
-        ----------
-        value : RCFilter
-            Immutable configuration; unsupported hardware settings are rejected
-            before writing where possible. Driver failures propagate.
-        """
-        self._write_low_pass_filter(value)
-
-    @abstractmethod
-    def _read_low_pass_filter(self) -> RCFilter:
-        """Read current effective filter configuration as an immutable value.
-
-        Returns
-        -------
-        RCFilter
-            Immutable configuration reflecting actual adapter settings.
-        """
         ...
 
+    @low_pass_filter.setter
     @abstractmethod
-    def _write_low_pass_filter(self, value: RCFilter) -> None:
+    def low_pass_filter(self, value: RCFilter) -> None:
         """Validate and apply a complete low-pass configuration.
 
         Parameters
@@ -284,7 +263,7 @@ class LockIn(Instrument):
             count = ceil(duration * rate)
             if count > capacity:
                 raise ValueError("Rounded sample count exceeds buffer capacity")
-        low_pass = self._read_low_pass_filter()
+        low_pass = self.low_pass_filter
         common_settings = {}
         for name in (
             "input_mode",
@@ -304,7 +283,7 @@ class LockIn(Instrument):
             raise RuntimeError(
                 "Adapter returned an incomplete record or a different rate"
             )
-        if self._read_low_pass_filter() != low_pass:
+        if self.low_pass_filter != low_pass:
             raise RuntimeError("Low-pass configuration changed during acquisition")
         return replace(
             result,

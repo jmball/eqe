@@ -32,7 +32,8 @@ class TestLockIn(LockIn):
         self.ranges = 0
         self.settling_requests: list[float | None] = []
 
-    def _read_low_pass_filter(self) -> RCFilter:
+    @LockIn.low_pass_filter.getter
+    def low_pass_filter(self) -> RCFilter:
         """Read an immutable value of the fake filter.
 
         Returns
@@ -42,7 +43,8 @@ class TestLockIn(LockIn):
         """
         return self._filter
 
-    def _write_low_pass_filter(self, value: RCFilter) -> None:
+    @low_pass_filter.setter
+    def low_pass_filter(self, value: RCFilter) -> None:
         """Validate discrete hardware choices and apply the filter on assignment.
 
         Parameters
@@ -288,7 +290,7 @@ class RoleTests(unittest.TestCase):
                 self.assertFalse(hasattr(lockin, name))
                 with self.assertRaisesRegex(AttributeError, "unsupported"):
                     setattr(lockin, name, 1)
-        self.assertIn("_read_low_pass_filter", LockIn.__abstractmethods__)
+        self.assertIn("low_pass_filter", LockIn.__abstractmethods__)
 
     def test_inherited_optional_property_can_have_a_fixed_value(self):
         """Implement a read-only capability without duplicating role metadata."""
