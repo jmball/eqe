@@ -35,8 +35,5 @@ mode = "virtual"
 [instruments.passive_tia.properties]
 fixed_gain_v_per_a = 1000000.0
 
-[instruments.passive_tia.defaults]
-gain = 1000000.0
-
 [roles]
 tia = "passive_tia"

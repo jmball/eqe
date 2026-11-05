@@ -5,7 +5,6 @@ See docs/instruments.md for the attribute names, units, and command semantics.
 """
 
 from abc import abstractmethod
-from collections.abc import Mapping
 from dataclasses import replace
 from enum import Enum
 from math import ceil, isfinite
@@ -175,20 +174,7 @@ class LockIn(Instrument):
             Immutable configuration; unsupported hardware settings are rejected
             before writing where possible. Driver failures propagate.
         """
-        self._validate_low_pass_filter(value)
         self._write_low_pass_filter(value)
-
-    def _validate_low_pass_filter(self, value: RCFilter) -> None:
-        """Validate adapter-specific choices without I/O or changing settings.
-
-        Override to reject unsupported per-stage time constants and orders. This
-        hook is also used by validate_settings() before connecting resources.
-
-        Parameters
-        ----------
-        value : RCFilter
-            Generically validated immutable configuration.
-        """
 
     @abstractmethod
     def _read_low_pass_filter(self) -> RCFilter:
@@ -203,50 +189,17 @@ class LockIn(Instrument):
 
     @abstractmethod
     def _write_low_pass_filter(self, value: RCFilter) -> None:
-        """Apply an already validated complete low-pass configuration.
+        """Validate and apply a complete low-pass configuration.
 
         Parameters
         ----------
         value : RCFilter
-            Immutable configuration. Report I/O failures and do not cache success
-            when hardware writes failed. Do not change synchronous filtering.
+            Immutable configuration. Check connection state and hardware-specific
+            limits before writing; reject disconnected assignments without caching
+            them. Report I/O failures without caching success. Do not change
+            synchronous filtering.
         """
         ...
-
-    def validate_settings(
-        self, settings: Mapping[str, object], *, connected: bool = False
-    ) -> dict[str, object]:
-        """Normalize an RC configuration table and validate without hardware writes.
-
-        Parameters
-        ----------
-        settings : mapping of str to object
-            Instrument settings. low_pass_filter accepts RCFilter or a TOML-style
-            table with type="rc", time_constant in seconds, and integer order.
-        connected : bool, optional
-            Whether all capabilities must already be resolved.
-
-        Returns
-        -------
-        dict of str to object
-            Validated settings, with the filter normalized into an immutable RCFilter.
-        """
-        normalized = dict(settings)
-        value = normalized.get("low_pass_filter")
-        if isinstance(value, Mapping):
-            if (
-                set(value) != {"type", "time_constant", "order"}
-                or value["type"] != "rc"
-            ):
-                raise ValueError(
-                    "low_pass_filter requires type='rc', time_constant, and order"
-                )
-            value = RCFilter(value["time_constant"], value["order"])
-            normalized["low_pass_filter"] = value
-        checked = super().validate_settings(normalized, connected=connected)
-        if isinstance(value, RCFilter):
-            self._validate_low_pass_filter(value)
-        return checked
 
     @property
     @abstractmethod

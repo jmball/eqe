@@ -1,4 +1,4 @@
-"""Shared lifecycle and configuration validation, without hardware dependencies."""
+"""Shared instrument identity, attribute metadata, and lifecycle contracts."""
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
@@ -45,7 +45,7 @@ class Instrument(ABC):
     lock-in amplifier or one LED output. Role-specific subclasses define that
     function's interface, and concrete adapters translate it into driver calls.
     This base supplies the logical name, implementation mode, property metadata,
-    and validation of requested settings without applying them.
+    and lifecycle hooks. Settings are validated when properties are assigned.
 
     Concrete adapters implement initialize() and declare their supported
     properties with instrument_attribute. They may borrow a Resource to access
@@ -54,9 +54,12 @@ class Instrument(ABC):
     Adapters override cleanup() when they have outputs or state to release.
 
     Construction never connects, applies measurement settings, or enables outputs.
+    Hardware-backed setters must reject writes while their resource/driver is
+    disconnected. They must not queue writes or cache them for later application.
+    Passive installation-fixed properties may be readable without a connection.
     """
 
-    def __init__(self, name: str, mode: Mode, *, capabilities_complete: bool = True):
+    def __init__(self, name: str, mode: Mode):
         """Record identity and discover declared attributes without performing I/O.
 
         Parameters
@@ -65,14 +68,10 @@ class Instrument(ABC):
             Logical instrument name used in configuration and diagnostics.
         mode : Mode
             Hardware, virtual, or disabled implementation mode.
-        capabilities_complete : bool, optional
-            Whether all supported attributes are known at construction. If false,
-            unknown settings are deferred until post-connection validation.
         """
         self._name = name
         self._mode = mode
         self._attributes = dict(discover_attributes(type(self)))
-        self.capabilities_complete = capabilities_complete
 
     @property
     def name(self) -> str:
@@ -140,56 +139,6 @@ class Instrument(ABC):
             Attribute to remove. An already absent attribute is ignored.
         """
         self._attributes.pop(name, None)
-
-    def validate_settings(
-        self, settings: Mapping[str, object], *, connected: bool = False
-    ) -> dict[str, object]:
-        """Validate requirements without writing; defer unresolved capabilities.
-
-        Adapters needing discovery explicitly opt into capabilities_complete=False.
-        Call again with connected=True before applying settings. Returned enum
-        values are normalized for Python use.
-
-        Parameters
-        ----------
-        settings : Mapping[str, object]
-            Requested attribute values in the documented units. Enum strings
-            from configuration are accepted and normalized.
-        connected : bool, optional
-            Whether initialization has completed, requiring all requested
-            attributes to be supported. Defaults to false. Known fixed values
-            are compared immediately regardless of connection state.
-
-        Returns
-        -------
-        dict[str, object]
-            Validated values with enum strings converted to enum members. Values
-            requiring unresolved capabilities may remain pending before connection.
-
-        Raises
-        ------
-        TypeError
-            If a known attribute's value has an incompatible type.
-        ValueError
-            If a requirement is unsupported, outside constraints, or conflicts
-            with a known fixed value.
-        """
-        result: dict[str, object] = {}
-        for name, value in settings.items():
-            info = self.attributes.get(name)
-            if info is None:
-                if connected or self.capabilities_complete:
-                    raise ValueError(f"{self.name}.{name}: unsupported attribute")
-                result[name] = value
-                continue
-            try:
-                checked = info.validate(value, from_config=True)
-                if not info.writable and getattr(self, name) != checked:
-                    raise ValueError("Requested value differs from the fixed value")
-            except (TypeError, ValueError) as error:
-                raise type(error)(f"{self.name}.{name}: {error}") from error
-            result[name] = checked
-        return result
 
     @abstractmethod
     def initialize(self) -> None:

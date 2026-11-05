@@ -2,7 +2,6 @@
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from enum import Enum
 from math import isfinite
 from numbers import Real
 from types import MappingProxyType
@@ -57,22 +56,19 @@ class AttributeInfo:
         ):
             raise ValueError("Attribute minimum exceeds maximum")
 
-    def validate(self, value: object, *, from_config: bool = False) -> Any:
-        """Validate without coercion, except enum strings in configuration.
+    def validate(self, value: object) -> Any:
+        """Validate an assigned value against the declared type and constraints.
 
         Parameters
         ----------
         value : object
             Requested value in this attribute's documented unit.
-        from_config : bool, optional
-            Convert descriptive strings into enum members when true. Direct
-            Python assignments require the enum member itself.
 
         Returns
         -------
         object
-            Original value, or the converted enum member. Float attributes accept
-            real numbers without changing their numeric type.
+            Original value. Float attributes accept real numbers without changing
+            their numeric type. Enum attributes require enum members.
 
         Raises
         ------
@@ -81,13 +77,6 @@ class AttributeInfo:
         ValueError
             If a number is non-finite, outside bounds, or not a supported choice.
         """
-        if from_config and issubclass(self.dtype, Enum) and isinstance(value, str):
-            try:
-                value = self.dtype(value)
-            except ValueError:
-                raise ValueError(
-                    f"Expected one of {[member.value for member in self.dtype]}"
-                ) from None
         if self.dtype is float:
             valid = isinstance(value, Real) and not isinstance(value, bool)
         elif self.dtype is int:

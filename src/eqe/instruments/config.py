@@ -48,8 +48,8 @@ class InstrumentConfig:
     properties : Mapping[str, object]
         Driver-specific construction properties.
     defaults : Mapping[str, object]
-        Requested initial settings, validated before callers explicitly apply
-        them.
+        Ordinary initial-setting inputs for explicit application by callers.
+        Hardware support and limits are checked only on property assignment.
     resource : str or None, optional
         Name of the shared resource borrowed by this instrument, if any.
     """
@@ -208,8 +208,10 @@ def _properties(value: object, name: str) -> Mapping[str, object]:
 def parse_config(data: Mapping[str, object]) -> SystemConfig:
     """Validate a decoded configuration mapping and return immutable models.
 
-    Instrument property and default values are structurally accepted here;
-    driver-specific validation is deferred until selected drivers are prepared.
+    Instrument property and default tables are structurally checked here.
+    Selected factories validate installation properties during construction.
+    Default setting values are ordinary inputs; adapters check hardware support
+    and limits only when callers explicitly assign their properties.
 
     Parameters
     ----------

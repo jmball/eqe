@@ -67,27 +67,28 @@ interface. Known fixed values are exposed as read-only attributes. Adjustable
 values are read/write. An unknown value must not be represented as a known fixed
 value. Direct writes to read-only attributes fail explicitly.
 
-Configuration may request a read-only value as a requirement. A matching value
-passes validation without attempting a write; a conflicting or unknown value
-fails. Unsupported values are rejected rather than silently rounded or coerced.
-Errors identify the instrument, field, and supported values or limits.
+Read-only values are installation properties, not defaults to assign. An
+experiment needing a particular fixed value compares the exposed attribute
+explicitly. Unsupported assignments fail rather than being queued for connection
+or silently rounded/coerced. Hardware-backed setters reject disconnected writes.
 
 Use physical values consistently in Python and configuration: seconds, volts,
 amperes, hertz, nanometres, and V/A as appropriate. Use the same attribute names
 in both interfaces. Metadata documents units. TOML uses descriptive enum strings;
-validation converts them to Python enums, and adapters translate to driver codes.
+callers explicitly construct Python enums, and adapters translate to driver codes.
 
 ## Configuration and construction
 
 Separate immutable installation `properties` from adjustable `defaults`.
-Explicit runtime settings override defaults. Resolve and validate settings but
-leave their application explicit in caller code; there is no bulk `configure()`
-method in the first version.
+Explicit runtime inputs override defaults. Preserve these as ordinary unapplied
+configuration data, not pending instrument state. Validate instrument support only
+on explicit property assignment; there is no bulk configure() method or separate
+requested-settings validation workflow.
 
 For example, a manually interchangeable passive TIA can take its fixed gain
 from installation properties. Validate the value before connection, establish a
-read-only gain attribute during construction, and validate experiment gain
-requirements against it without I/O. It is immutable for that object's lifetime.
+read-only gain attribute during construction. Experiments can compare this value
+explicitly without I/O. It is immutable for that object's lifetime.
 
 Configuration describes named physical resources separately from logical
 instruments and their channel assignments. Named singular instruments are
@@ -131,9 +132,9 @@ tia = "passive_tia"
 Validate keys, types, required fields, references, and driver-specific constraints
 before connection whenever possible. Reject unknown keys. Each registered driver
 validates its properties into a driver-specific configuration dataclass.
-Construction establishes fixed attributes and capabilities. Validate settings
-against known capabilities before connection; defer only checks requiring
-hardware discovery or readback until after connection.
+Construction establishes fixed attributes and declared capabilities. Adjustable
+settings are checked on assignment after connection; discovered constraints can
+update metadata during initialization. There is no deferred-validation pass.
 
 ## Registries, factories, and assembly
 

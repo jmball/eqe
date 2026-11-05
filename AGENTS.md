@@ -53,8 +53,11 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   timestamp and wavelength to each row and calls `handler(data, **handler_kwargs)`.
 - Instrument arguments are supplied objects; use fakes for automated checks
   rather than adding hardware-driver imports to the library's import path.
-- In the new API, constructors perform no I/O. Defaults/overrides are validated
-  but applied explicitly by callers. Sessions connect shared resources once,
+- In the new API, constructors perform no I/O and validate installation properties.
+  Defaults/overrides remain ordinary input data, not pending instrument state.
+  Property assignments validate supported settings and write them explicitly;
+  hardware-backed setters reject disconnected writes without queuing values.
+  Fixed passive properties can be read without a connection. Sessions connect shared resources once,
   initialize adapters, then call idempotent `cleanup()` before disconnecting.
   Prefer Python properties for settings and methods for actions. Unsupported
   optional attributes are absent, and fixed attributes are read-only.

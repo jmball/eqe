@@ -422,10 +422,10 @@ class FactoriesTests(unittest.TestCase):
         self.assertFalse(fake_adapter.initialized)
         self.assertEqual(fake_adapter.writes, [])
 
-    def test_build_instruments_defaults_override_without_writes_and_fixed_validation(
+    def test_build_instruments_retains_inputs_without_writes_or_validation(
         self,
     ):
-        """Apply settings precedence without writes and validate fixed read-only values."""
+        """Merge ordinary configuration inputs without consulting hardware capabilities."""
         self.register_tia("fake", Mode.HARDWARE)
         config = parse_config(
             {
@@ -449,24 +449,37 @@ class FactoriesTests(unittest.TestCase):
         self.assertEqual(assembled.settings["tia"]["gain"], 4e6)
         self.assertEqual(fake_adapter.gain, 2e6)
         self.assertEqual(fake_adapter.writes, [])
-        with self.assertRaisesRegex(ValueError, "differs from the fixed value"):
-            # Replace with a read-only adapter exposing the same fixed gain.
-            class FixedTIA(FakeTIA):
-                """TIA fake exposing its gain as a fixed read-only value."""
+        # Unsupported or invalid inputs do not become pending adapter state.
+        assembled = build_instruments(
+            config,
+            self.registries,
+            overrides={"tia": {"gain": "invalid", "unsupported": 7}},
+        )
+        self.assertEqual(assembled.settings["tia"]["gain"], "invalid")
+        self.assertEqual(assembled.settings["tia"]["unsupported"], 7)
+        with self.assertRaises(TypeError):
+            setattr(assembled.tia, "gain", assembled.settings["tia"]["gain"])
 
-                @instrument_attribute(float)
-                def gain(self) -> float:
-                    """Return the configured fixed gain in volts per ampere.
+        class FixedTIA(FakeTIA):
+            """TIA fake exposing its installation gain without a connection."""
 
-                    Returns
-                    -------
-                    float
-                        Fixed TIA gain.
-                    """
-                    return self._gain
+            @instrument_attribute(float)
+            def gain(self) -> float:
+                """Read the fixed transimpedance gain.
 
-            fixed = FixedTIA("fixed", Mode.HARDWARE, TIAProperties(5.0))
-            Instruments({"fixed": fixed}, {}, {}, {}, {"fixed": {"gain": 4.0}})
+                Returns
+                -------
+                float
+                    Installed gain in volts per ampere.
+                """
+                return self._gain
+
+        fixed = FixedTIA("fixed", Mode.HARDWARE, TIAProperties(5.0))
+        collection = Instruments({"fixed": fixed}, {}, {}, {}, {"fixed": {"gain": 4.0}})
+        self.assertEqual(fixed.gain, 5.0)
+        self.assertEqual(collection.settings["fixed"]["gain"], 4.0)
+        with self.assertRaisesRegex(AttributeError, "read-only"):
+            setattr(fixed, "gain", 4.0)
 
     def test_led_assembly_builds_shared_resource_once_and_only_selected_subset(self):
         """Build only selected LEDs while sharing a resource created once."""

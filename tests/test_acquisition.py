@@ -48,21 +48,22 @@ class FilterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replace(settings, order=0)
 
-    def test_validation_normalizes_toml_without_writes(self):
-        """Validate complete filter tables against hardware before connecting."""
+    def test_filter_validation_happens_only_on_assignment(self):
+        """Keep generic construction separate from instrument-specific validation."""
         lockin = TestLockIn()
-        checked = lockin.validate_settings(
-            {"low_pass_filter": {"type": "rc", "time_constant": 0.3, "order": 2}}
-        )
-        self.assertEqual(checked["low_pass_filter"], RCFilter(0.3, 2))
+        unsupported = RCFilter(0.2, 2)
         self.assertEqual(lockin.low_pass_filter, RCFilter(0.1, 4))
-        for value in (
-            {"type": "gaussian", "time_constant": 0.3, "order": 2},
-            {"type": "rc", "time_constant": 0.3},
-            {"type": "rc", "time_constant": 0.2, "order": 2},
-        ):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                lockin.validate_settings({"low_pass_filter": value})
+        with self.assertRaisesRegex(ValueError, "Unsupported RC"):
+            lockin.low_pass_filter = unsupported
+        with self.assertRaises(TypeError):
+            setattr(
+                lockin,
+                "low_pass_filter",
+                {"type": "rc", "time_constant": 0.3, "order": 2},
+            )
+        self.assertEqual(lockin.low_pass_filter, RCFilter(0.1, 4))
+        lockin.low_pass_filter = RCFilter(0.3, 2)
+        self.assertEqual(lockin.low_pass_filter, RCFilter(0.3, 2))
         self.assertEqual(lockin.acquisitions, 0)
 
     def test_immutable_values_and_replace_do_not_write_until_assigned(self):

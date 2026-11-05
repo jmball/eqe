@@ -42,13 +42,13 @@ class TestLockIn(LockIn):
         """
         return self._filter
 
-    def _validate_low_pass_filter(self, value: RCFilter) -> None:
-        """Validate fake hardware's discrete time constants and stage counts.
+    def _write_low_pass_filter(self, value: RCFilter) -> None:
+        """Validate discrete hardware choices and apply the filter on assignment.
 
         Parameters
         ----------
         value : RCFilter
-            Requested complete configuration.
+            Complete immutable configuration to validate before changing state.
         """
         if value.time_constant not in (0.01, 0.1, 0.3) or value.order not in (
             1,
@@ -57,15 +57,6 @@ class TestLockIn(LockIn):
             4,
         ):
             raise ValueError("Unsupported RC configuration")
-
-    def _write_low_pass_filter(self, value: RCFilter) -> None:
-        """Store a copy after fake hardware validation.
-
-        Parameters
-        ----------
-        value : RCFilter
-            Validated complete configuration.
-        """
         self._filter = value
 
     @property
@@ -319,14 +310,11 @@ class RoleTests(unittest.TestCase):
         lockin = FundamentalLockIn()
         self.assertTrue(lockin.attributes["harmonic"].readable)
         self.assertFalse(lockin.attributes["harmonic"].writable)
-        self.assertEqual(lockin.validate_settings({"harmonic": 1}), {"harmonic": 1})
-        with self.assertRaises(ValueError):
-            lockin.validate_settings({"harmonic": 2})
         with self.assertRaisesRegex(AttributeError, "read-only"):
             lockin.harmonic = 2
 
     def test_lockin_configuration_uses_optional_property_metadata(self):
-        """Normalize setup enums and validate a concrete adapter's harmonic choices."""
+        """Validate setup property values and reject unsupported assignments."""
 
         class ConfiguredLockIn(TestLockIn):
             """Lock-in fake with a supported subset of common setup properties."""
@@ -405,12 +393,7 @@ class RoleTests(unittest.TestCase):
                 self._harmonic = value
 
         lockin = ConfiguredLockIn()
-        settings = lockin.validate_settings(
-            {"input_coupling": "ac", "input_grounding": "floating", "harmonic": 2}
-        )
-        self.assertIs(settings["input_coupling"], Coupling.AC)
-        self.assertIs(settings["input_grounding"], InputGrounding.FLOATING)
-        # Validation does not write settings or initiate ranging/acquisition.
+        # Construction does not write settings or initiate ranging/acquisition.
         self.assertIs(lockin.input_coupling, Coupling.DC)
         self.assertEqual(lockin.harmonic, 1)
         lockin.input_coupling = Coupling.AC
@@ -419,8 +402,8 @@ class RoleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lockin.harmonic = 4
         self.assertEqual(lockin.harmonic, 2)
-        with self.assertRaisesRegex(ValueError, "unsupported attribute"):
-            lockin.validate_settings({"reference_source": "external"})
+        with self.assertRaisesRegex(AttributeError, "unsupported"):
+            lockin.reference_source = ReferenceSource.EXTERNAL
         self.assertEqual(lockin.ranges, 0)
         self.assertEqual(lockin.acquisitions, 0)
 
@@ -439,8 +422,6 @@ class RoleTests(unittest.TestCase):
                 self.assertNotIn(name, LockIn.__annotations__)
                 self.assertNotIn(name, lockin.attributes)
                 self.assertFalse(hasattr(lockin, name))
-                with self.assertRaisesRegex(ValueError, "unsupported attribute"):
-                    lockin.validate_settings({name: 1})
 
     def test_concrete_lockin_validates_whole_filter_writes(self):
         """Validate hardware choices when assigning replaced or new configurations."""

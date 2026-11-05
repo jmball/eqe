@@ -47,9 +47,6 @@ mode = "hardware"
 [instruments.tia_a.properties]
 fixed_gain_v_per_a = 1e6
 
-[instruments.tia_a.defaults]
-gain = 1e6
-
 [roles]
 tia = "tia_a"
 ```
@@ -60,8 +57,9 @@ This is a schema illustration; the driver names require your registrations.
   validator and constructor, such as channel number or fixed gain. Validators
   return driver-specific configuration dataclasses and reject unknown fields.
 - `defaults` contains desired instrument attribute values. Runtime overrides are
-  keyed by logical instrument name and take precedence. Settings are validated
-  but never applied automatically, including during session entry.
+  keyed by logical instrument name and take precedence. Values remain ordinary
+  configuration input: assembly and session entry neither validate them against
+  the instrument nor apply them. Explicit property assignments validate and write.
 - `mode` is required for each instrument and must match its registered driver:
   `hardware`, `virtual`, or `disabled`. There is no fallback on hardware failure.
 - `resource` optionally refers to a named shared controller. Register each physical
@@ -140,27 +138,28 @@ inspection does not evaluate getters or perform I/O.
 
 Writes validate type, finite numbers, inclusive bounds, and choices before calling
 setters. Float attributes accept real numbers including integers, but not booleans
-or numeric strings. Enum attributes require enum objects in Python. Configuration
-accepts descriptive strings and converts them to enum objects. Values are never
+or numeric strings. Enum attributes require enum objects in Python. Convert
+configuration strings explicitly, for example Coupling(settings["input_coupling"]),
+before assignment. Values are never
 silently rounded to an instrument's supported setting.
 
 An adapter can call `update_attribute("bias", minimum=-1.0, maximum=1.0)` for
 instance-specific constraints. Access and dtype cannot be overridden this way.
-Known fixed values must be available without hardware access, so their
-requirements are checked immediately, including before connection.
+Installation-fixed values such as passive TIA gain remain readable without a
+connection. Constructor validators check those installation parameters. Every
+assignment to a read-only property fails, even if it requests the current value.
+Experiments can compare fixed properties explicitly when they have requirements.
 
-If an adapter needs discovery to determine whether optional capabilities exist,
-pass `capabilities_complete=False` to the base constructor. Unknown settings then
-remain pending before connection. During initialization, use `omit_attribute()`
-to remove a declared optional property that hardware cannot provide, and update
-constraints as needed. Omission removes both metadata and property access. The
-session validates all pending requirements after initialization; unsupported
-attributes then fail. Do not mark static capabilities incomplete to hide typos.
+During initialization, adapters may use omit_attribute() to remove an unsupported
+optional property, or update_attribute() to change discovered limits. There is
+no pending-capability flag, requested-settings validator, or post-connection
+configuration validation pass. Metadata and property setters validate assignments.
 
-`validate_settings(mapping, connected=...)` returns normalized settings without
-writing. A configured value matching a read-only attribute passes as a requirement;
-conflicting values fail. Direct assignment to a read-only attribute always fails.
-Constructors and getters for installation-fixed values must not perform I/O.
+Hardware-backed setters check their Resource/driver connection state and raise
+while disconnected. They must not queue values for later connection or report a
+rejected write as applied. Passive adapters can expose installation-fixed values
+without a connection. The framework does not add a connection flag to attribute
+metadata or impose one connection-state representation on all drivers.
 
 ## Registries and per-role factories
 
@@ -202,7 +201,7 @@ registries.leds.register(
 Each logical constructor receives `(name, mode, validated_properties, resource)`.
 A resource constructor receives just its validated properties. Neither performs
 connection, settings writes, or output enabling. Factories check adapter role,
-identity, mode, resource compatibility, and statically known default requirements.
+identity, mode, and resource compatibility. Defaults are not checked against hardware.
 
 Standalone role factories return the adapter directly, for example:
 
@@ -236,16 +235,17 @@ with InstrumentSession(instruments):
 
 The executable demo includes typed assignments. The generic settings mapping has
 object-valued entries because attribute types differ. Narrow/cast those values
-according to your experiment's expected attributes after validation. Skip writes
-for matching read-only requirements; they have already been checked.
+according to your experiment's expected input types. A cast is only a type-checker
+hint: each property assignment performs runtime validation. Construct enums and
+filter values explicitly from configuration data. Fixed read-only values belong
+in installation properties, not defaults for assignment.
 
 The collection exposes role properties, `leds`, named `adapters`, `resources`,
-resolved `settings`, `modes`, and `contains_simulation`. Use the last two in future
+unapplied input `settings`, `modes`, and `contains_simulation`. Use the last two in future
 measurement provenance; they distinguish disabled adapters from simulated ones.
 
 A session connects each resource, initializes every adapter (including passive and
-bypass adapters), and validates settings against discovered capabilities. It applies no
-measurement settings. `connect()` is idempotent while open. `close()` is idempotent;
+bypass adapters). It neither validates nor applies measurement settings. `connect()` is idempotent while open. `close()` is idempotent;
 a closed or failed session is not reusable. Construct a new session for another
 connection cycle, with adapters/resources that support reinitialization.
 
@@ -340,11 +340,12 @@ configuration types when concrete instrument support is added. Advanced and
 synchronous filtering are not approximated as RC filters and are not implemented
 here. The RC attenuation diagnostic applies only to the modeled RC cascade.
 
-Adapters implement `_read_low_pass_filter()` returning an immutable configuration,
-`_validate_low_pass_filter(value)` for hardware limits without I/O, and
-`_write_low_pass_filter(value)` for validated hardware writes. The role supplies
-`low_pass_filter` and acquisition policy. TOML defaults and runtime requirements
-accept a complete filter table, validated before connection without applying it:
+Adapters implement `_read_low_pass_filter()` returning an immutable configuration
+and `_write_low_pass_filter(value)` checking connection state, supported time
+constants/orders, and then writing hardware. All adapter-specific validation is
+in this assignment path. The role supplies the property and acquisition policy.
+
+TOML defaults can contain ordinary input tables:
 
 ```toml
 [instruments.lockin.defaults.low_pass_filter]
@@ -353,9 +354,22 @@ time_constant = 0.1
 order = 4
 ```
 
-`validate_settings()` normalizes this into an immutable RCFilter for explicit
-assignment. Fields are not merged with current hardware settings. Constructors,
-assembly, and session connection do not implicitly apply these settings.
+These are not automatically parsed or applied by the LockIn role. Callers
+explicitly interpret their expected configuration and assign a value after
+connection, for example:
+
+```python
+values = instruments.settings["lockin"]["low_pass_filter"]
+if values["type"] != "rc":
+    raise ValueError("This experiment expects an RC filter")
+lock_in.low_pass_filter = RCFilter(
+    time_constant=values["time_constant"], order=values["order"]
+)
+```
+
+RCFilter construction validates basic consistency; the assignment checks actual
+instrument support. Fields are not merged with hardware state. Defaults and
+overrides are never cached as pending instrument state or replayed on connection.
 
 `acquire(duration=None)` takes one X/Y pair with no meaningful sampling rate.
 A positive finite duration selects regular buffered or streamed acquisition;
@@ -439,7 +453,7 @@ ty check
 
 CI checks Python 3.11 and 3.13 and runs the hardware-free demo. Tests cover descriptor
 validation and metadata, config errors, factories/modes, resource and channel
-ownership, pending capability validation, settling, and lifecycle failures.
+ownership, assignment validation, disconnected-write rejection, settling, and lifecycle failures.
 
 Production adapters, migration of `scan()`, experiment sequencing and recording integration,
 Tango servers, YAML/database inputs, and plugin auto-discovery remain follow-up

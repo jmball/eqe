@@ -18,23 +18,20 @@ class Coupling(str, Enum):
 class FakeInstrument(Instrument):
     """Instrument fake with validated settings and observable attribute access."""
 
-    def __init__(self, name="fake", *, capabilities_complete=True):
-        """Create a fake with default settings and the requested capability completeness.
+    def __init__(self, name="fake"):
+        """Create disconnected fake state without applying settings.
 
         Parameters
         ----------
         name : str
             Instrument name.
-        capabilities_complete : bool
-            Whether all supported attributes are known.
         """
         self.reads = 0
         self.writes = []
         self._gain = 2.0
         self._fixed = "manual"
-        super().__init__(
-            name, Mode.VIRTUAL, capabilities_complete=capabilities_complete
-        )
+        self.connected = False
+        super().__init__(name, Mode.VIRTUAL)
 
     @instrument_attribute(float, unit="V/A", minimum=0.0, maximum=10.0)
     def gain(self):
@@ -57,6 +54,8 @@ class FakeInstrument(Instrument):
         value : float
             New gain value.
         """
+        if not self.connected:
+            raise RuntimeError("Instrument is disconnected")
         self.writes.append(("gain", value))
         self._gain = value
 
@@ -80,6 +79,8 @@ class FakeInstrument(Instrument):
         value : Coupling
             New coupling mode.
         """
+        if not self.connected:
+            raise RuntimeError("Instrument is disconnected")
         self.writes.append(("coupling", value))
 
     @instrument_attribute(str)
@@ -95,8 +96,12 @@ class FakeInstrument(Instrument):
         return self._fixed
 
     def initialize(self):
-        """Leave the fake adapter unchanged during initialization."""
-        pass
+        """Mark the fake connected without applying any settings."""
+        self.connected = True
+
+    def cleanup(self):
+        """Mark the fake disconnected without retaining pending writes."""
+        self.connected = False
 
 
 class ChildInstrument(FakeInstrument):
@@ -142,6 +147,7 @@ class AttributeTests(unittest.TestCase):
     def setUp(self):
         """Create a fresh instrument with read and write counters for each test."""
         self.instrument = FakeInstrument("sample")
+        self.instrument.initialize()
 
     def test_numeric_validation_and_no_write_on_failure(self):
         """Reject invalid gain values without writing, then accept an in-range value."""
@@ -158,43 +164,42 @@ class AttributeTests(unittest.TestCase):
         self.assertEqual(self.instrument.gain, 10)
         self.assertEqual(self.instrument.writes, [("gain", 10)])
 
-    def test_enum_toml_conversion_and_direct_assignment(self):
-        """Convert configured enum values while requiring enum instances for direct assignment."""
-        validated = self.instrument.validate_settings(
-            {"coupling": "dc"}, connected=True
-        )
-        self.assertIs(validated["coupling"], Coupling.DC)
+    def test_enum_conversion_is_explicit_before_assignment(self):
+        """Require enum objects rather than implicitly parsing configuration strings."""
         with self.assertRaises(TypeError):
             setattr(self.instrument, "coupling", "dc")
-        self.instrument.coupling = Coupling.DC
-        with self.assertRaisesRegex(ValueError, "Expected one of"):
-            self.instrument.validate_settings({"coupling": "line"}, connected=True)
+        self.assertEqual(self.instrument.writes, [])
+        self.instrument.coupling = Coupling("dc")
+        self.assertEqual(self.instrument.writes, [("coupling", Coupling.DC)])
 
-    def test_read_only_and_absent_attributes(self):
-        """Enforce fixed values and reject unsupported attributes."""
-        with self.assertRaisesRegex(AttributeError, "sample.fixed is read-only"):
-            setattr(self.instrument, "fixed", "other")
-        self.assertEqual(
-            self.instrument.validate_settings({"fixed": "manual"}, connected=True)[
-                "fixed"
-            ],
-            "manual",
-        )
-        with self.assertRaisesRegex(ValueError, "fixed value"):
-            self.instrument.validate_settings({"fixed": "other"}, connected=True)
-        with self.assertRaisesRegex(ValueError, "unsupported attribute"):
-            self.instrument.validate_settings({"absent": 7})
-        with self.assertRaisesRegex(ValueError, "unsupported attribute"):
-            self.instrument.validate_settings({"absent": 7}, connected=True)
+    def test_read_only_attributes_reject_all_assignments(self):
+        """Keep fixed values readable but reject writes, even to the current value."""
+        self.assertEqual(self.instrument.fixed, "manual")
+        for value in ("manual", "other"):
+            with (
+                self.subTest(value=value),
+                self.assertRaisesRegex(AttributeError, "read-only"),
+            ):
+                setattr(self.instrument, "fixed", value)
+        self.assertEqual(self.instrument.writes, [])
 
-    def test_fixed_requirements_are_checked_before_connection(self):
-        """Compare known fixed values immediately, without a connection flag."""
-        self.assertEqual(
-            self.instrument.validate_settings({"fixed": "manual"}),
-            {"fixed": "manual"},
-        )
-        with self.assertRaisesRegex(ValueError, "fixed value"):
-            self.instrument.validate_settings({"fixed": "other"})
+    def test_disconnected_assignment_fails_without_queuing_settings(self):
+        """Require connection for hardware writes and never replay rejected values."""
+        instrument = FakeInstrument()
+        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+            instrument.gain = 5.0
+        self.assertEqual(instrument.writes, [])
+        self.assertEqual(instrument.gain, 2.0)
+        self.assertEqual(instrument.fixed, "manual")
+        instrument.initialize()
+        self.assertEqual(instrument.gain, 2.0)
+        self.assertEqual(instrument.writes, [])
+        instrument.gain = 5.0
+        self.assertEqual(instrument.writes, [("gain", 5.0)])
+        instrument.cleanup()
+        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+            instrument.gain = 3.0
+        self.assertEqual(instrument.writes, [("gain", 5.0)])
 
     def test_omitted_optional_attribute_is_absent_from_metadata_and_access(self):
         """Remove an omitted optional attribute from metadata and access."""
@@ -227,11 +232,6 @@ class AttributeTests(unittest.TestCase):
             setattr(child, "gain", 0.0)
         self.assertEqual(child.attributes["extra"].dtype, str)
         self.assertEqual(other.attributes["gain"].dtype, float)
-
-    def test_unknown_attribute_can_be_deferred_for_incomplete_capabilities(self):
-        """Allow unknown settings to be deferred when capabilities are incomplete."""
-        instrument = FakeInstrument(capabilities_complete=False)
-        self.assertEqual(instrument.validate_settings({"absent": 7})["absent"], 7)
 
 
 if __name__ == "__main__":

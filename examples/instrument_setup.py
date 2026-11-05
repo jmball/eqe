@@ -126,6 +126,8 @@ class DemoLED(LEDOutput):
         value : float
             Requested current in amperes.
         """
+        if not self.resource.connected:
+            raise RuntimeError("Demo controller is disconnected")
         self._current = value
 
     @instrument_attribute(bool)
@@ -148,6 +150,8 @@ class DemoLED(LEDOutput):
         value : bool
             Whether to enable the output.
         """
+        if not self.resource.connected:
+            raise RuntimeError("Demo controller is disconnected")
         self._enabled = value
 
     def initialize(self) -> None:
@@ -314,7 +318,7 @@ def main() -> None:
     )
 
     with InstrumentSession(instruments):
-        # Apply requested settings explicitly; assembly and session do not apply them.
+        # Apply ordinary input values explicitly; setters validate and write them.
         for name, led in instruments.leds.items():
             settings = instruments.settings[name]
             demo_led = cast(DemoLED, led)
@@ -324,11 +328,8 @@ def main() -> None:
 
         tia = instruments.tia
         if tia is not None:
-            fixed_gain = instruments.settings["passive_tia"]["gain"]
             demo_tia = cast(PassiveTIA, tia)
-            print(
-                f"TIA gain requirement validated: {fixed_gain} V/A; actual gain={demo_tia.gain} V/A"
-            )
+            print(f"Installed TIA gain: {demo_tia.gain} V/A")
 
 
 if __name__ == "__main__":

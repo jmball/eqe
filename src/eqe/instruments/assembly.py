@@ -19,8 +19,9 @@ class Instruments:
     Unassigned singular roles return None.
 
     The collection also exposes adapters and resources by name, resolved setting
-    requirements, and implementation modes for recording run provenance. It
-    validates settings but leaves their application and ordering to the caller.
+    inputs, and implementation modes for recording run provenance. Defaults and
+    overrides remain ordinary input data; validation happens on property assignment.
+    The caller controls application and ordering.
 
     Creating a collection performs no connection or measurement. An
     InstrumentSession manages its resources and adapters through a connection
@@ -35,7 +36,7 @@ class Instruments:
         leds: Mapping[str, LEDOutput],
         requested: Mapping[str, Mapping[str, object]],
     ):
-        """Store assembled adapters and validate their requested settings.
+        """Store assembled adapters and ordinary configuration inputs without I/O.
 
         Parameters
         ----------
@@ -48,21 +49,16 @@ class Instruments:
         leds : Mapping[str, LEDOutput]
             Selected LED outputs keyed by logical instrument name.
         requested : Mapping[str, Mapping[str, object]]
-            Defaults and overrides to validate for each selected adapter.
-
-        Raises
-        ------
-        ValueError
-            If an adapter rejects its requested settings. No settings are
-            applied and no connection is opened.
+            Defaults and overrides for explicit application by the caller. These values
+            are not validated against adapter capabilities or applied here.
         """
         self.adapters = MappingProxyType(dict(adapters))
         self.resources = MappingProxyType(dict(resources))
         self.roles = MappingProxyType(dict(roles))
         self.leds = MappingProxyType(dict(leds))
-        self._requested = {name: dict(values) for name, values in requested.items()}
-        self._settings: dict[str, Mapping[str, object]] = {}
-        self.validate_settings()
+        self._settings = MappingProxyType(
+            {name: MappingProxyType(dict(values)) for name, values in requested.items()}
+        )
 
     @property
     def lockin(self) -> LockIn | None:
@@ -137,14 +133,15 @@ class Instruments:
 
     @property
     def settings(self) -> Mapping[str, Mapping[str, object]]:
-        """Validated requested settings keyed by logical instrument name.
+        """Unapplied configuration inputs keyed by logical instrument name.
 
         Returns
         -------
         Mapping[str, Mapping[str, object]]
-            Read-only mapping of settings. Values are validated but unapplied.
+            Read-only mapping of raw defaults merged with overrides. Values are not
+            instrument state and are not checked against hardware until assigned.
         """
-        return MappingProxyType(self._settings)
+        return self._settings
 
     @property
     def modes(self) -> Mapping[str, Mode]:
@@ -170,30 +167,6 @@ class Instruments:
         """
         return Mode.VIRTUAL in self.modes.values()
 
-    def validate_settings(self, *, connected: bool = False) -> None:
-        """Validate requested settings without applying them to instruments.
-
-        Parameters
-        ----------
-        connected : bool, optional
-            Whether connected-state validation rules should be used. Sessions
-            repeat validation after resource discovery.
-
-        Raises
-        ------
-        ValueError
-            If a requested setting is unsupported or invalid.
-        TypeError
-            If a requested setting has an invalid type.
-        """
-        checked: dict[str, Mapping[str, object]] = {
-            name: MappingProxyType(
-                adapter.validate_settings(self._requested[name], connected=connected)
-            )
-            for name, adapter in self.adapters.items()
-        }
-        self._settings = checked
-
 
 def build_instruments(
     config: SystemConfig,
@@ -217,12 +190,13 @@ def build_instruments(
     led_names : Iterable[str], optional
         Logical names of LED outputs to include in addition to singular roles.
     overrides : Mapping[str, Mapping[str, object]] or None, optional
-        Per-instrument setting overrides, keyed by logical instrument name.
+        Per-instrument input overrides, keyed by logical instrument name.
+        Values are checked only when callers assign instrument properties.
 
     Returns
     -------
     Instruments
-        Disconnected adapters and resources with requested settings validated.
+        Disconnected adapters/resources and unapplied configuration inputs.
 
     Raises
     ------

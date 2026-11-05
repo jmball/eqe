@@ -73,8 +73,8 @@ class Registry(Generic[AdapterT]):
     and check that the result fulfils the expected role, such as Monochromator.
 
     Registering an entry does not construct or connect an instrument. Creating an
-    adapter validates its installation properties and known default requirements
-    but leaves connection and settings application to the caller or session.
+    adapter validates its installation properties. Defaults remain ordinary input
+    data; connection and setting assignments belong to the caller or session.
     """
 
     def __init__(self, instrument_type: type[AdapterT]):
@@ -244,16 +244,15 @@ class Registry(Generic[AdapterT]):
         Returns
         -------
         AdapterT
-            Disconnected adapter with validated defaults. Defaults are not
-            written to the instrument.
+            Disconnected adapter with validated installation properties. Defaults
+            are ordinary inputs, neither checked against hardware nor applied.
 
         Raises
         ------
         TypeError
             If resource type or adapter type is invalid.
         ValueError
-            If the returned adapter identity or mode is inconsistent, or its
-            defaults fail validation.
+            If the returned adapter identity or mode is inconsistent.
         ImportError
             If an optional driver dependency is unavailable.
         """
@@ -276,7 +275,6 @@ class Registry(Generic[AdapterT]):
             raise ValueError(
                 f"{name}: constructor returned inconsistent identity or mode"
             )
-        adapter.validate_settings(config.defaults)
         return adapter
 
 
@@ -440,7 +438,7 @@ def create_lockin(
     Returns
     -------
     LockIn
-        Disconnected adapter with validated, unapplied defaults.
+        Disconnected adapter with validated installation properties; defaults are unapplied inputs.
     """
     return registry.create(name, config, resource)
 
@@ -467,7 +465,7 @@ def create_monochromator(
     Returns
     -------
     Monochromator
-        Disconnected adapter with validated, unapplied defaults.
+        Disconnected adapter with validated installation properties; defaults are unapplied inputs.
     """
     return registry.create(name, config, resource)
 
@@ -494,7 +492,7 @@ def create_tia(
     Returns
     -------
     TIA
-        Disconnected adapter with validated, unapplied defaults.
+        Disconnected adapter with validated installation properties; defaults are unapplied inputs.
     """
     return registry.create(name, config, resource)
 
@@ -521,7 +519,7 @@ def create_chopper(
     Returns
     -------
     Chopper
-        Disconnected adapter with validated, unapplied defaults.
+        Disconnected adapter with validated installation properties; defaults are unapplied inputs.
     """
     return registry.create(name, config, resource)
 
@@ -548,7 +546,7 @@ def create_led_output(
     Returns
     -------
     LEDOutput
-        Disconnected adapter with validated, unapplied defaults.
+        Disconnected adapter with validated installation properties; defaults are unapplied inputs.
     """
     return registry.create(name, config, resource)
 
@@ -575,6 +573,6 @@ def create_multiplexor(
     Returns
     -------
     Multiplexor
-        Disconnected adapter with validated, unapplied defaults.
+        Disconnected adapter with validated installation properties; defaults are unapplied inputs.
     """
     return registry.create(name, config, resource)

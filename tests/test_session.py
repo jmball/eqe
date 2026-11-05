@@ -33,6 +33,7 @@ class FakeResource(Resource):
         disconnect_error : Exception or None
             Optional exception raised after recording disconnection.
         """
+        self.connected = False
         self.name = name
         self.events = events
         self.connect_error = connect_error
@@ -43,9 +44,11 @@ class FakeResource(Resource):
         self.events.append(f"connect:{self.name}")
         if self.connect_error:
             raise self.connect_error
+        self.connected = True
 
     def disconnect(self) -> None:
         """Record a resource disconnection and raise its configured failure."""
+        self.connected = False
         self.events.append(f"disconnect:{self.name}")
         if self.disconnect_error:
             raise self.disconnect_error
@@ -127,8 +130,8 @@ def make_instruments(adapters=(), resources=(), requested=None) -> Instruments:
 class InstrumentSessionTests(unittest.TestCase):
     """Checks shared resource session startup and cleanup behavior."""
 
-    def test_discovered_constraint_failure_cleans_up_without_applying_setting(self):
-        """Clean up after discovered constraints reject a setting before applying it."""
+    def test_discovered_constraints_are_checked_only_on_explicit_assignment(self):
+        """Connect independently of input settings and check discovered limits on write."""
         events: list[str] = []
         resource = FakeResource("r", events)
 
@@ -155,7 +158,9 @@ class InstrumentSessionTests(unittest.TestCase):
                 value : float
                     Requested sensitivity.
                 """
-                events.append("unexpected-write")
+                if not resource.connected:
+                    raise RuntimeError("Resource is disconnected")
+                events.append("write")
 
             def initialize(self) -> None:
                 """Record initialization and discover a maximum sensitivity of one.
@@ -169,10 +174,19 @@ class InstrumentSessionTests(unittest.TestCase):
         instruments = make_instruments(
             [("a", adapter)], [("r", resource)], {"a": {"sensitivity": 2.0}}
         )
-        with self.assertRaisesRegex(ValueError, "a.sensitivity"):
-            InstrumentSession(instruments).connect()
+        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+            adapter.sensitivity = 0.5
+        with InstrumentSession(instruments):
+            self.assertEqual(events, ["connect:r", "initialize:a"])
+            with self.assertRaisesRegex(ValueError, "<= 1.0"):
+                adapter.sensitivity = 2.0
+            self.assertNotIn("write", events)
+            adapter.sensitivity = 0.5
+            self.assertEqual(events[-1], "write")
+        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+            adapter.sensitivity = 0.5
         self.assertEqual(
-            events, ["connect:r", "initialize:a", "cleanup:a", "disconnect:r"]
+            events, ["connect:r", "initialize:a", "write", "cleanup:a", "disconnect:r"]
         )
 
     def test_startup_failure_preserves_primary_and_all_cleanup_failures(self):

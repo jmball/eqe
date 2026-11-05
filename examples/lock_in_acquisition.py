@@ -20,6 +20,7 @@ class DemoLockIn(LockIn):
         """Create disconnected, in-memory filter state without I/O."""
         super().__init__("demo_lockin", Mode.VIRTUAL)
         self._filter = RCFilter(0.1, 4)
+        self._connected = False
 
     def _read_low_pass_filter(self) -> RCFilter:
         """Read an immutable configuration value.
@@ -31,14 +32,16 @@ class DemoLockIn(LockIn):
         """
         return self._filter
 
-    def _validate_low_pass_filter(self, value: RCFilter) -> None:
-        """Reject settings outside this demonstration's supported choices.
+    def _write_low_pass_filter(self, value: RCFilter) -> None:
+        """Require connection, validate supported choices, then apply the filter.
 
         Parameters
         ----------
         value : RCFilter
-            Requested per-stage time constant and order.
+            Requested immutable configuration; rejected values are not queued.
         """
+        if not self._connected:
+            raise RuntimeError("Demo lock-in is disconnected")
         if value.time_constant not in (0.01, 0.1, 0.3) or value.order not in (
             1,
             2,
@@ -46,15 +49,6 @@ class DemoLockIn(LockIn):
             4,
         ):
             raise ValueError("Unsupported filter time constant or order")
-
-    def _write_low_pass_filter(self, value: RCFilter) -> None:
-        """Apply a validated configuration to the in-memory state.
-
-        Parameters
-        ----------
-        value : RCFilter
-            Independent, validated configuration.
-        """
         self._filter = value
 
     @property
@@ -80,7 +74,12 @@ class DemoLockIn(LockIn):
         return 16383
 
     def initialize(self) -> None:
-        """Initialize the fake instrument without a resource or hardware action."""
+        """Mark the fake connected without applying settings or performing I/O."""
+        self._connected = True
+
+    def cleanup(self) -> None:
+        """Mark the fake disconnected without saving pending writes."""
+        self._connected = False
 
     def auto_range(self) -> None:
         """Leave the synthetic signal unchanged; no hardware ranging is needed."""
