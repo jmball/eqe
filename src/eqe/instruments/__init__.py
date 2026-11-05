@@ -1,5 +1,6 @@
 """Configuration-driven instrument interfaces, independent of concrete drivers."""
 
+from .acquisition import LockInAcquisition
 from .assembly import Instruments, build_instruments
 from .attributes import AttributeInfo, instrument_attribute
 from .base import Instrument, Resource
@@ -23,6 +24,7 @@ from .factories import (
     create_multiplexor,
     create_tia,
 )
+from .filters import RCFilter
 from .roles import (
     TIA,
     Chopper,
@@ -31,7 +33,6 @@ from .roles import (
     InputMode,
     LEDOutput,
     LockIn,
-    LockInReading,
     Monochromator,
     Multiplexor,
     ReferenceSource,
@@ -66,7 +67,8 @@ __all__ = [
     "InputMode",
     "InputGrounding",
     "LockIn",
-    "LockInReading",
+    "LockInAcquisition",
+    "RCFilter",
     "Monochromator",
     "Multiplexor",
     "ReferenceSource",

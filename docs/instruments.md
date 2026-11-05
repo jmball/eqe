@@ -116,14 +116,14 @@ currently document optional names with annotations.
 An adapter can reuse a role declaration's metadata instead of repeating it:
 
 ```python
-@LockIn.filter_slope.getter
-def filter_slope(self) -> float:
-    return self._driver.filter_slope
+@LockIn.input_coupling.getter
+def input_coupling(self) -> Coupling:
+    return Coupling(self._driver.input_coupling)
 
 
-@filter_slope.setter
-def filter_slope(self, value: float) -> None:
-    self._driver.filter_slope = value
+@input_coupling.setter
+def input_coupling(self, value: Coupling) -> None:
+    self._driver.input_coupling = value.value
 ```
 
 These methods go inside a concrete adapter class. Implementing only the getter
@@ -268,7 +268,7 @@ hardware failure or when no disable control exists.
 
 | Role | Attributes (when supported) | Commands and completion |
 | --- | --- | --- |
-| Lock-in | `time_constant` (s), `filter_slope` (dB/octave), `input_mode`, `input_coupling`, `input_grounding`, `reference_source`, `harmonic` | `acquire()` returns one `LockInReading`; `auto_range()` adjusts acquisition ranges once; `wait_to_settle(time_constants=None)` blocks for the full delay |
+| Lock-in | `low_pass_filter` (RC configuration), `input_mode`, `input_coupling`, `input_grounding`, `reference_source`, `harmonic` | `acquire(duration=None)` returns a snapshot or complete `LockInAcquisition`; `auto_range()` adjusts acquisition ranges once; `wait_to_settle(time_constants=None)` blocks for the full delay |
 | Monochromator | `wavelength` (nm), `grating`, `filter` | Wavelength assignment selects configured grating/filter and blocks for all movement |
 | TIA | `gain` (V/A), `coupling`, `bias` (V), `bias_enabled`, `remote_sense` | Bias assignment blocks; disabling bias opens the circuit without changing the stored voltage |
 | Chopper | `frequency` (Hz), `enabled` | Driver-specific completion; lock-in reference source remains independent |
@@ -294,16 +294,128 @@ and reports failure if it cannot establish usable settings. It leaves measuremen
 units unchanged and does not enable continuous ranging or perform final signal
 settling. Native manual controls may still be provided by a concrete adapter.
 
-Call `auto_range()` after changing wavelength when ranging is desired, followed
-by `wait_to_settle()` and `acquire()`. Repeated acquisitions for averaging can
-share one ranging and settling step. Acquisition does not implicitly range.
+### Low-pass filters and sample acquisition
 
-`LockInReading` contains `x`, `y`, `magnitude`, `phase`, `reference_frequency`, and
-an optional immutable `auxiliary` mapping. Acquisition does not autorange, sleep,
-or average. Each concrete adapter implements `wait_to_settle()` and chooses its
-recommended multiplier internally from the current filter configuration when no
-override is supplied. It validates the delay and waits the full duration from
-invocation without inspecting signal stability or changing settings.
+The low-pass filter is one configuration object, replacing the former separate
+`time_constant` and `filter_slope` role properties:
+
+```python
+from eqe.instruments import RCFilter
+
+lock_in.low_pass_filter = RCFilter(time_constant=0.1, order=4)
+lock_in.low_pass_filter.time_constant = 0.3
+lock_in.low_pass_filter.order = 2
+
+lock_in.auto_range()
+lock_in.wait_to_settle()
+snapshot = lock_in.acquire()  # One fresh filtered X/Y pair.
+record = lock_in.acquire(duration=2.0)  # Complete regular X/Y samples.
+print(record.mean_x, record.mean_y, record.magnitude, record.phase)
+record.save("point_450.json", metadata={"wavelength_nm": 450, "dut": "cell_1"})
+```
+
+`RCFilter` is a dataclass with property access for time constant and order. Time
+constant is in seconds per stage. Order is a positive integer counting identical
+cascaded RC stages: orders 1–4 correspond to slopes 6–24 dB/octave. Generic
+validation rejects nonpositive/nonfinite values and booleans. Adapter validation
+rejects unsupported discrete settings before issuing hardware commands.
+
+A standalone RCFilter holds local values. The instrument property returns a live
+RCFilter: nested reads query the adapter, and nested writes validate and apply a
+complete configuration through the same path as whole-property assignment.
+Retained live references reflect subsequent settings changes. Use
+`lock_in.low_pass_filter.snapshot()` to obtain an independent unbound value.
+Assigning one instrument's live filter to another copies its current values,
+without transferring ownership. If a hardware write fails, the error propagates;
+adapters must read actual hardware state rather than cache the requested state as
+success. Multiple hardware writes cannot generally be made atomic.
+
+Only RC filters are implemented. Other filter families can have their own
+configuration types when concrete instrument support is added. Advanced and
+synchronous filtering are not approximated as RC filters and are not implemented
+here. The RC attenuation diagnostic applies only to the modeled RC cascade.
+
+Adapters implement `_read_low_pass_filter()` returning an unbound snapshot,
+`_validate_low_pass_filter(value)` for hardware limits without I/O, and
+`_write_low_pass_filter(value)` for validated hardware writes. The role supplies
+`low_pass_filter` and acquisition policy. TOML defaults and runtime requirements
+accept a complete filter table, validated before connection without applying it:
+
+```toml
+[instruments.lockin.defaults.low_pass_filter]
+type = "rc"
+time_constant = 0.1
+order = 4
+```
+
+`validate_settings()` normalizes this into an unbound RCFilter for explicit
+assignment. Fields are not merged with current hardware settings. Constructors,
+assembly, and session connection do not implicitly apply these settings.
+
+`acquire(duration=None)` takes one X/Y pair with no meaningful sampling rate.
+A positive finite duration selects regular buffered or streamed acquisition;
+zero, negative, nonfinite, and boolean durations are rejected. Autoranging and
+settling remain separate explicit commands. The sample sequence comes from the
+instrument's clock, not sleeps between Python queries.
+
+The shared role implementation selects the highest supported rate for which
+`ceil(duration * rate)` fits the per-channel pair capacity. It rejects requests
+that fit no supported rate before recording. Both the rate and the capacity come
+from the adapter: streamed acquisitions advertise sustainable rates and bounded
+retained record sizes. Overflow, reference loss, overload, missing samples, and
+incomplete recording must raise rather than silently truncate or interpolate.
+There is no separate public acquisition-plan abstraction.
+
+A timed record's nominal duration is `len(record.x) / record.sample_rate`; its
+first-to-last sample span is one sample interval shorter. The selected rate and
+requested/actual duration are retained. For an SR830-like adapter with 16,383
+pairs and rates including 256 and 512 samples/s, a 2 s record uses 1,024 pairs at
+512 samples/s; a 60 s record uses 15,360 pairs at 256 samples/s.
+
+The result's `nyquist_attenuation_db` reports ideal RC attenuation at half the
+actual rate. This is a diagnostic, not a universal aliasing check: no acceptable
+rejection threshold has been agreed, and unknown interference amplitudes cannot
+be inferred from filter settings. Rate selection does not automatically change
+the low-pass filter or chopper frequency.
+
+Adapters implement `_read_samples(sample_count, sample_rate)` returning a
+LockInAcquisition. A None rate requests a snapshot. Clear stale buffers, configure
+unscaled X/Y traces in volts, stop acquisition on failure as well as success, and
+return exactly the requested count with its actual rate. Report hardware timing
+where available; otherwise construct relative seconds from the actual regular
+rate and set `timestamps_inferred=True`. Do not silently substitute a different
+rate or fill gaps. The role checks the count, regular timing, rate, and unchanged
+low-pass settings, then adds an owned filter snapshot, common optional settings,
+and a host start timestamp. Native ranging and additional settings belong in the
+adapter's result settings mapping. Snapshot X/Y should be read together where
+supported.
+
+LockInAcquisition owns copies of X, Y, and relative times as standard-library
+`array('d')` buffers. Those buffers remain mutable. Means use math.fsum;
+magnitude and phase are calculated from mean X and mean Y, rather than averaging
+individual magnitudes or angles. Phase is in degrees and is NaN when both means
+are zero. A snapshot uses the same result type with one pair. Optional reference
+frequency is in hertz. Auxiliary values retain stable adapter-defined channel
+names and documented units, not installation-specific role labels; they are not
+assumed simultaneous with each X/Y pair.
+
+`record.save(path, metadata=...)` explicitly saves versioned JSON containing all
+samples, times, timing provenance, units, filter/settings snapshots, and derived
+means, magnitude, and phase. Undefined phase is stored as JSON null. The
+experiment supplies wavelength, DUT, TIA gain, chopper settings, and other context
+through metadata. Existing files are never overwritten. Acquisition itself does
+not write files. Uncertainty estimation and correlation correction remain offline;
+no uncertainty fields are invented from single readings.
+
+Each concrete adapter implements `wait_to_settle()` and chooses its recommended
+multiplier internally from the active low-pass configuration when no override is
+supplied. It validates the delay and waits the full duration from invocation
+without inspecting stability, ranging, or changing settings.
+
+Run `python examples/lock_in_acquisition.py` for a synthetic, hardware-free
+example of live filter updates, both acquisition modes, and saving. It returns
+synthetic samples immediately and is not a hardware simulator or production
+adapter.
 
 `wavelength_position(wavelength, thresholds)` is a small helper preserving the
 original one-based threshold convention: equality stays on the lower position.
@@ -324,7 +436,7 @@ CI checks Python 3.11 and 3.13 and runs the hardware-free demo. Tests cover desc
 validation and metadata, config errors, factories/modes, resource and channel
 ownership, pending capability validation, settling, and lifecycle failures.
 
-Production adapters, migration of `scan()`, measurement sequencing and recording,
+Production adapters, migration of `scan()`, experiment sequencing and recording integration,
 Tango servers, YAML/database inputs, and plugin auto-discovery remain follow-up
 work. See the [agreed design](instrument-abstraction-plan.md) for experiment
 requirements to preserve during that later integration.

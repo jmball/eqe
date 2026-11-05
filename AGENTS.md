@@ -20,6 +20,8 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 - `examples/instrument_setup.py` and `examples/instruments.toml` are the runnable,
   hardware-free demonstration of the new API. `tests/` uses standard-library
   unittest and fake instruments/resources; no live devices are needed.
+- `examples/lock_in_acquisition.py` demonstrates live RC filter settings,
+  snapshot and timed acquisition, and full-record JSON storage without hardware.
 - `README.md` documents installation and builds. The license is GPL-3.0-only.
 
 ## Development conventions
@@ -56,6 +58,12 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   initialize adapters, then call idempotent `cleanup()` before disconnecting.
   Prefer Python properties for settings and methods for actions. Unsupported
   optional attributes are absent, and fixed attributes are read-only.
+- LockIn exposes a live `low_pass_filter` RC configuration with time constant in
+  seconds per stage and integer order. Nested assignments must validate and write
+  through the adapter. `acquire(duration=None)` returns one pair; positive
+  durations return complete regular X/Y records with shared rate selection.
+  Keep full data and settings for offline uncertainty analysis. New acquisition
+  and filter modules use the standard library; legacy NumPy/SciPy remain.
 
 ## Setup and validation
 
@@ -93,8 +101,9 @@ check fake-device calls, gain limits, wavelength transitions, handler behavior,
 and output cleanup as relevant. Report checks actually run and any limitations.
 Syntax or import checks do not establish instrument or numerical correctness.
 For changes to assembly or examples, also run
-`.venv/bin/python examples/instrument_setup.py`. CI runs quality checks, unittest,
-and that demonstration on Python 3.11 and 3.13.
+`.venv/bin/python examples/instrument_setup.py` and, for lock-in changes,
+`.venv/bin/python examples/lock_in_acquisition.py`. CI runs quality checks, unittest,
+and both demonstrations on Python 3.11 and 3.13.
 
 ## Hardware and existing limitations
 

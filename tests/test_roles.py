@@ -10,8 +10,9 @@ from eqe.instruments import (
     InputMode,
     LEDOutput,
     LockIn,
-    LockInReading,
+    LockInAcquisition,
     Mode,
+    RCFilter,
     ReferenceSource,
     instrument_attribute,
     wavelength_position,
@@ -25,44 +26,68 @@ class TestLockIn(LockIn):
     def __init__(self):
         """Initialize the fake instrument state used by these tests."""
         super().__init__("lockin", Mode.VIRTUAL)
-        self._time_constant = 0.1
-        self._filter_slope = 24.0
+        self._filter = RCFilter(0.1, 4)
         self.acquisitions = 0
         self.ranges = 0
         self.settling_requests: list[float | None] = []
 
-    @LockIn.filter_slope.getter
-    def filter_slope(self) -> float:
-        """Read the fake filter slope using the role's property metadata.
+    def _read_low_pass_filter(self) -> RCFilter:
+        """Read an unbound copy of the fake filter.
 
         Returns
         -------
-        float
-            Filter slope in dB per octave.
+        RCFilter
+            Current filter configuration.
         """
-        return self._filter_slope
+        return self._filter.snapshot()
 
-    @filter_slope.setter
-    def filter_slope(self, value: float) -> None:
-        """Store the validated fake filter slope.
+    def _validate_low_pass_filter(self, value: RCFilter) -> None:
+        """Validate fake hardware's discrete time constants and stage counts.
 
         Parameters
         ----------
-        value : float
-            Filter slope in dB per octave.
+        value : RCFilter
+            Requested complete configuration.
         """
-        self._filter_slope = value
+        if value.time_constant not in (0.01, 0.1, 0.3) or value.order not in (
+            1,
+            2,
+            3,
+            4,
+        ):
+            raise ValueError("Unsupported RC configuration")
 
-    @instrument_attribute(float, unit="s")
-    def time_constant(self) -> float:
-        """Return the fake lock-in time constant.
+    def _write_low_pass_filter(self, value: RCFilter) -> None:
+        """Store a copy after fake hardware validation.
+
+        Parameters
+        ----------
+        value : RCFilter
+            Validated complete configuration.
+        """
+        self._filter = value.snapshot()
+
+    @property
+    def sample_rates(self) -> tuple[float, ...]:
+        """Return SR830-like sampling rates.
 
         Returns
         -------
-        float
-            The time constant in seconds.
+        tuple of float
+            Rates in samples/s.
         """
-        return self._time_constant
+        return (0.0625, 1.0, 16.0, 256.0, 512.0)
+
+    @property
+    def buffer_capacity(self) -> int:
+        """Return SR830-like per-channel capacity.
+
+        Returns
+        -------
+        int
+            Maximum stored pairs.
+        """
+        return 16383
 
     def wait_to_settle(self, time_constants: float | None = None) -> None:
         """Record settling requests without sleeping in the test double.
@@ -82,16 +107,35 @@ class TestLockIn(LockIn):
         """Record one autorange request."""
         self.ranges += 1
 
-    def acquire(self) -> LockInReading:
-        """Record an acquisition and return a fixed lock-in reading.
+    def _read_samples(
+        self, sample_count: int, sample_rate: float | None
+    ) -> LockInAcquisition:
+        """Return fake regular samples without performing I/O or sleeping.
+
+        Parameters
+        ----------
+        sample_count : int
+            Requested pair count.
+        sample_rate : float or None
+            Recording rate in samples/s, or None for a snapshot.
 
         Returns
         -------
-        LockInReading
-            A reading containing magnitude, phase, frequency, and auxiliary values.
+        LockInAcquisition
+            Owned samples with inferred relative times.
         """
         self.acquisitions += 1
-        return LockInReading(3.0, 4.0, 5.0, 53.13, 80.0)
+        return LockInAcquisition(
+            [3.0] * sample_count,
+            [4.0] * sample_count,
+            [
+                index / sample_rate if sample_rate else 0.0
+                for index in range(sample_count)
+            ],
+            sample_rate=sample_rate,
+            timestamps_inferred=True,
+            reference_frequency=80.0,
+        )
 
 
 class TestTIA(TIA):
@@ -230,7 +274,6 @@ class RoleTests(unittest.TestCase):
     def test_lockin_defines_real_optional_properties(self):
         """Keep role declarations discoverable on classes but unsupported on instances."""
         expected = {
-            "filter_slope": (float, "dB/octave"),
             "input_mode": (InputMode, None),
             "input_coupling": (Coupling, None),
             "input_grounding": (InputGrounding, None),
@@ -245,16 +288,15 @@ class RoleTests(unittest.TestCase):
                 self.assertIs(declaration.info.dtype, dtype)
                 self.assertEqual(declaration.info.unit, unit)
                 self.assertNotIn(name, LockIn.__abstractmethods__)
-        self.assertEqual(lockin.attributes["filter_slope"].unit, "dB/octave")
-        lockin.filter_slope = 12.0
-        self.assertEqual(lockin.filter_slope, 12.0)
-        for name in expected.keys() - {"filter_slope"}:
+        self.assertIs(lockin.attributes["low_pass_filter"].dtype, RCFilter)
+        self.assertTrue(lockin.attributes["low_pass_filter"].writable)
+        for name in expected:
             with self.subTest(unsupported=name):
                 self.assertNotIn(name, lockin.attributes)
                 self.assertFalse(hasattr(lockin, name))
                 with self.assertRaisesRegex(AttributeError, "unsupported"):
                     setattr(lockin, name, 1)
-        self.assertIn("time_constant", LockIn.__abstractmethods__)
+        self.assertIn("_read_low_pass_filter", LockIn.__abstractmethods__)
 
     def test_inherited_optional_property_can_have_a_fixed_value(self):
         """Implement a read-only capability without duplicating role metadata."""
@@ -389,7 +431,7 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(lockin.ranges, 1)
         self.assertEqual(lockin.acquisitions, 1)
         self.assertEqual(lockin.settling_requests, [])
-        self.assertEqual(lockin.acquire(), before)
+        self.assertEqual(lockin.acquire().x, before.x)
         self.assertEqual(lockin.ranges, 1)
         for name in ("sensitivity", "input_range", "reserve_mode"):
             with self.subTest(name=name):
@@ -399,48 +441,23 @@ class RoleTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unsupported attribute"):
                     lockin.validate_settings({name: 1})
 
-    def test_concrete_lockin_can_declare_discrete_time_constants(self):
-        """Validate a concrete adapter's finite choices before invoking its setter."""
-
-        class SelectableLockIn(TestLockIn):
-            """Lock-in fake with a finite set of supported time constants."""
-
-            @instrument_attribute(float, unit="s", choices=(0.01, 0.1, 0.3))
-            def time_constant(self) -> float:
-                """Read the configured filter time constant.
-
-                Returns
-                -------
-                float
-                    Time constant in seconds.
-                """
-                return self._time_constant
-
-            @time_constant.setter
-            def time_constant(self, value: float) -> None:
-                """Store a supported time constant after descriptor validation.
-
-                Parameters
-                ----------
-                value : float
-                    Supported time constant in seconds.
-                """
-                self._time_constant = value
-
-        lockin = SelectableLockIn()
-        lockin.time_constant = 0.3
-        self.assertEqual(lockin.time_constant, 0.3)
-        self.assertEqual(
-            lockin.validate_settings({"time_constant": 0.01}),
-            {"time_constant": 0.01},
-        )
+    def test_concrete_lockin_validates_nested_filter_writes(self):
+        """Use identical hardware validation for whole and nested configurations."""
+        lockin = TestLockIn()
+        retained = lockin.low_pass_filter
+        lockin.low_pass_filter.time_constant = 0.3
+        self.assertEqual(retained.time_constant, 0.3)
+        retained.order = 2
+        self.assertEqual(lockin.low_pass_filter, RCFilter(0.3, 2))
+        lockin.low_pass_filter = RCFilter(0.01, 4)
+        self.assertEqual(retained.order, 4)
         for value in (0.0, 0.2):
-            with (
-                self.subTest(value=value),
-                self.assertRaisesRegex(ValueError, "one of"),
-            ):
-                lockin.time_constant = value
-        self.assertEqual(lockin.time_constant, 0.3)
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                retained.time_constant = value
+        with self.assertRaises(ValueError):
+            retained.order = 5
+        self.assertEqual(lockin.low_pass_filter, RCFilter(0.01, 4))
+        self.assertEqual(lockin.acquisitions, 0)
 
     def test_adapter_implements_settling_without_a_recommendation_property(self):
         """Allow an adapter to own settling without exposing a default multiplier."""
