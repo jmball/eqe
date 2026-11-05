@@ -5,7 +5,7 @@ import math
 import tempfile
 import unittest
 from array import array
-from dataclasses import FrozenInstanceError, asdict, is_dataclass, replace
+from dataclasses import FrozenInstanceError, asdict, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -16,6 +16,12 @@ from eqe.instruments import LockInAcquisition, RCFilter
 
 class FilterTests(unittest.TestCase):
     """Validate immutable RC values and explicit adapter updates."""
+
+    def test_filter_field_units_are_discoverable(self):
+        """Expose seconds through field metadata and leave order dimensionless."""
+        metadata = {item.name: item.metadata for item in fields(RCFilter)}
+        self.assertEqual(metadata["time_constant"]["unit"], "s")
+        self.assertNotIn("unit", metadata["order"])
 
     def test_standalone_values_and_known_rc_response(self):
         """Match single-stage cutoff and four-stage bandwidth analytically."""

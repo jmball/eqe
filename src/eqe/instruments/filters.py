@@ -1,6 +1,6 @@
 """Immutable RC low-pass configuration values and ideal response calculations."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import expm1, hypot, isfinite, log, log10, pi, sqrt
 from numbers import Real
 
@@ -34,6 +34,7 @@ class RCFilter:
     Read or assign a complete configuration through LockIn.low_pass_filter.
     Use dataclasses.replace() to create a changed value before assignment.
     Values are immutable and can be retained directly in acquisition records.
+    The time_constant field metadata declares unit="s" for dataclass inspection.
 
     Parameters
     ----------
@@ -52,7 +53,7 @@ class RCFilter:
         If time_constant is nonfinite or either parameter is nonpositive.
     """
 
-    time_constant: float
+    time_constant: float = field(metadata={"unit": "s"})
     order: int
 
     def __post_init__(self) -> None:
