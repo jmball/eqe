@@ -5,7 +5,7 @@ import math
 import tempfile
 import unittest
 from array import array
-from dataclasses import is_dataclass
+from dataclasses import FrozenInstanceError, asdict, is_dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -15,7 +15,7 @@ from eqe.instruments import LockInAcquisition, RCFilter
 
 
 class FilterTests(unittest.TestCase):
-    """Validate generic RC values and live adapter updates."""
+    """Validate immutable RC values and explicit adapter updates."""
 
     def test_standalone_values_and_known_rc_response(self):
         """Match single-stage cutoff and four-stage bandwidth analytically."""
@@ -25,7 +25,7 @@ class FilterTests(unittest.TestCase):
         self.assertAlmostEqual(
             settings.attenuation(settings.bandwidth_3db), 10 * math.log10(2)
         )
-        settings.order = 4
+        settings = replace(settings, order=4)
         self.assertAlmostEqual(
             settings.bandwidth_3db, math.sqrt(2**0.25 - 1) / (2 * math.pi * 0.1)
         )
@@ -35,12 +35,12 @@ class FilterTests(unittest.TestCase):
                 RCFilter(cast(Any, invalid), 1)
         for invalid in (0, -1, math.inf, math.nan):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                settings.time_constant = invalid
+                replace(settings, time_constant=invalid)
         for invalid in (True, 1.5):
             with self.subTest(invalid=invalid), self.assertRaises(TypeError):
-                setattr(settings, "order", invalid)
+                replace(settings, order=cast(Any, invalid))
         with self.assertRaises(ValueError):
-            settings.order = 0
+            replace(settings, order=0)
 
     def test_validation_normalizes_toml_without_writes(self):
         """Validate complete filter tables against hardware before connecting."""
@@ -59,19 +59,23 @@ class FilterTests(unittest.TestCase):
                 lockin.validate_settings({"low_pass_filter": value})
         self.assertEqual(lockin.acquisitions, 0)
 
-    def test_snapshots_and_assignment_do_not_share_instrument_ownership(self):
-        """Keep assigned objects and acquired metadata detached from live changes."""
+    def test_immutable_values_and_replace_do_not_write_until_assigned(self):
+        """Keep retained values stable and reject nested assignment explicitly."""
         lockin = TestLockIn()
-        source = RCFilter(0.3, 2)
-        lockin.low_pass_filter = source
-        source.time_constant = 0.1
-        saved = lockin.low_pass_filter.snapshot()
-        lockin.low_pass_filter.order = 4
-        self.assertEqual(saved, RCFilter(0.3, 2))
+        original = lockin.low_pass_filter
+        changed = replace(original, time_constant=0.3)
+        self.assertEqual(lockin.low_pass_filter, original)
+        self.assertEqual(asdict(original), {"time_constant": 0.1, "order": 4})
+        with self.assertRaises(FrozenInstanceError):
+            setattr(original, "time_constant", 0.3)
+        with self.assertRaises(FrozenInstanceError):
+            setattr(original, "order", 2)
+        lockin.low_pass_filter = changed
         self.assertEqual(lockin.low_pass_filter, RCFilter(0.3, 4))
+        self.assertEqual(original, RCFilter(0.1, 4))
 
     def test_failed_write_does_not_update_cached_configuration(self):
-        """Propagate hardware failures for nested and whole filter writes."""
+        """Propagate hardware failures without reporting the requested value as applied."""
 
         class FailingLockIn(TestLockIn):
             """Fake instrument rejecting all filter writes at the transport layer."""
@@ -87,8 +91,6 @@ class FilterTests(unittest.TestCase):
                 raise OSError("write failed")
 
         lockin = FailingLockIn()
-        with self.assertRaises(OSError):
-            lockin.low_pass_filter.time_constant = 0.3
         with self.assertRaises(OSError):
             lockin.low_pass_filter = RCFilter(0.3, 2)
         self.assertEqual(lockin.low_pass_filter, RCFilter(0.1, 4))
@@ -205,7 +207,7 @@ class AcquisitionTests(unittest.TestCase):
                     Complete record whose settings are inconsistent.
                 """
                 result = super()._read_samples(sample_count, sample_rate)
-                self.low_pass_filter.order = 2
+                self.low_pass_filter = replace(self.low_pass_filter, order=2)
                 return result
 
         with self.assertRaisesRegex(RuntimeError, "changed during"):
@@ -241,7 +243,7 @@ class AcquisitionTests(unittest.TestCase):
         """Keep raw samples and settings available for independent offline analysis."""
         lockin = TestLockIn()
         result = lockin.acquire(0.01)
-        lockin.low_pass_filter.time_constant = 0.3
+        lockin.low_pass_filter = replace(lockin.low_pass_filter, time_constant=0.3)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "point.json"
             result.save(path, metadata={"wavelength_nm": 450, "dut": "cell_1"})

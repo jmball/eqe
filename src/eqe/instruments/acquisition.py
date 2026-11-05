@@ -32,7 +32,7 @@ class LockInAcquisition:
     requested_duration : float or None, optional
         Requested recording duration in seconds; None for a snapshot.
     low_pass_filter : RCFilter or None, optional
-        Filter snapshot captured before acquisition, copied without ownership.
+        Immutable filter configuration captured before acquisition.
     started_at : float or None, optional
         Host Unix timestamp just before starting acquisition, not a hardware
         timestamp or the exact instant of the first sample.
@@ -83,8 +83,6 @@ class LockInAcquisition:
                 for a, b in zip(self.time, self.time[1:])
             ):
                 raise ValueError("Sample times must match the regular sampling rate")
-        if self.low_pass_filter is not None:
-            object.__setattr__(self, "low_pass_filter", self.low_pass_filter.snapshot())
         object.__setattr__(self, "auxiliary", MappingProxyType(dict(self.auxiliary)))
         # JSON round-trip copies nested settings and rejects nonportable values.
         settings = json.loads(json.dumps(dict(self.settings), allow_nan=False))

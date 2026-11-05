@@ -300,11 +300,12 @@ The low-pass filter is one configuration object, replacing the former separate
 `time_constant` and `filter_slope` role properties:
 
 ```python
+from dataclasses import replace
+
 from eqe.instruments import RCFilter
 
 lock_in.low_pass_filter = RCFilter(time_constant=0.1, order=4)
-lock_in.low_pass_filter.time_constant = 0.3
-lock_in.low_pass_filter.order = 2
+lock_in.low_pass_filter = replace(lock_in.low_pass_filter, time_constant=0.3, order=2)
 
 lock_in.auto_range()
 lock_in.wait_to_settle()
@@ -314,28 +315,32 @@ print(record.mean_x, record.mean_y, record.magnitude, record.phase)
 record.save("point_450.json", metadata={"wavelength_nm": 450, "dut": "cell_1"})
 ```
 
-`RCFilter` is a dataclass with property access for time constant and order. Time
-constant is in seconds per stage. Order is a positive integer counting identical
-cascaded RC stages: orders 1–4 correspond to slopes 6–24 dB/octave. Generic
-validation rejects nonpositive/nonfinite values and booleans. Adapter validation
-rejects unsupported discrete settings before issuing hardware commands.
+`RCFilter` is an immutable dataclass containing time_constant and order.
+Time constant is in seconds per stage. Order is a positive integer counting
+identical cascaded RC stages: orders 1–4 correspond to slopes 6–24 dB/octave.
+Construction and dataclasses.replace() reject nonpositive/nonfinite values and
+booleans. Adapter validation rejects unsupported discrete settings when a whole
+configuration is assigned, before issuing hardware commands where possible.
 
-A standalone RCFilter holds local values. The instrument property returns a live
-RCFilter: nested reads query the adapter, and nested writes validate and apply a
-complete configuration through the same path as whole-property assignment.
-Retained live references reflect subsequent settings changes. Use
-`lock_in.low_pass_filter.snapshot()` to obtain an independent unbound value.
-Assigning one instrument's live filter to another copies its current values,
-without transferring ownership. If a hardware write fails, the error propagates;
-adapters must read actual hardware state rather than cache the requested state as
-success. Multiple hardware writes cannot generally be made atomic.
+Reading low_pass_filter returns the current configuration value. Its fields can
+be read normally, but assigning an individual field raises FrozenInstanceError.
+Use dataclasses.replace() to construct a modified value and assign it to
+low_pass_filter. Constructing or replacing an RCFilter performs no I/O; only
+assignment to the instrument property applies it. A previously read value stays
+unchanged after later hardware writes and can be retained directly in an
+acquisition record. Configurations have no callbacks, instrument ownership, or
+snapshot() method.
+
+If a hardware write fails, the error propagates; adapters must read actual
+hardware state rather than cache the requested state as success. Multiple hardware
+writes cannot generally be made atomic.
 
 Only RC filters are implemented. Other filter families can have their own
 configuration types when concrete instrument support is added. Advanced and
 synchronous filtering are not approximated as RC filters and are not implemented
 here. The RC attenuation diagnostic applies only to the modeled RC cascade.
 
-Adapters implement `_read_low_pass_filter()` returning an unbound snapshot,
+Adapters implement `_read_low_pass_filter()` returning an immutable configuration,
 `_validate_low_pass_filter(value)` for hardware limits without I/O, and
 `_write_low_pass_filter(value)` for validated hardware writes. The role supplies
 `low_pass_filter` and acquisition policy. TOML defaults and runtime requirements
@@ -348,7 +353,7 @@ time_constant = 0.1
 order = 4
 ```
 
-`validate_settings()` normalizes this into an unbound RCFilter for explicit
+`validate_settings()` normalizes this into an immutable RCFilter for explicit
 assignment. Fields are not merged with current hardware settings. Constructors,
 assembly, and session connection do not implicitly apply these settings.
 
@@ -413,7 +418,7 @@ supplied. It validates the delay and waits the full duration from invocation
 without inspecting stability, ranging, or changing settings.
 
 Run `python examples/lock_in_acquisition.py` for a synthetic, hardware-free
-example of live filter updates, both acquisition modes, and saving. It returns
+example of immutable filter assignment, both acquisition modes, and saving. It returns
 synthetic samples immediately and is not a hardware simulator or production
 adapter.
 

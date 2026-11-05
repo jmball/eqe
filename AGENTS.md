@@ -20,7 +20,7 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 - `examples/instrument_setup.py` and `examples/instruments.toml` are the runnable,
   hardware-free demonstration of the new API. `tests/` uses standard-library
   unittest and fake instruments/resources; no live devices are needed.
-- `examples/lock_in_acquisition.py` demonstrates live RC filter settings,
+- `examples/lock_in_acquisition.py` demonstrates immutable RC filter settings,
   snapshot and timed acquisition, and full-record JSON storage without hardware.
 - `README.md` documents installation and builds. The license is GPL-3.0-only.
 
@@ -58,9 +58,9 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   initialize adapters, then call idempotent `cleanup()` before disconnecting.
   Prefer Python properties for settings and methods for actions. Unsupported
   optional attributes are absent, and fixed attributes are read-only.
-- LockIn exposes a live `low_pass_filter` RC configuration with time constant in
-  seconds per stage and integer order. Nested assignments must validate and write
-  through the adapter. `acquire(duration=None)` returns one pair; positive
+- LockIn exposes an immutable `low_pass_filter` RC configuration with time constant
+  in seconds per stage and integer order. Assign whole configurations to validate
+  and write through the adapter; use `dataclasses.replace()` for field changes. `acquire(duration=None)` returns one pair; positive
   durations return complete regular X/Y records with shared rate selection.
   Keep full data and settings for offline uncertainty analysis. New acquisition
   and filter modules use the standard library; legacy NumPy/SciPy remain.

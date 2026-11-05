@@ -210,7 +210,8 @@ Do not claim that unsupported physical outputs have been disabled.
   differential input), input coupling, input grounding, reference source, and
   detection harmonic. low_pass_filter currently uses RCFilter(time_constant,
   order), with seconds per stage and a positive integer number of stages.
-  Both whole-value and nested assignments validate and update the adapter.
+  RCFilter is immutable. Whole-value assignment validates and updates the adapter;
+  dataclasses.replace() constructs modified values without instrument I/O.
   Other filter types and synchronous filtering remain follow-up work.
 - Sensitivity, input range, and reserve mode are not common role properties.
   Concrete adapters handle native ranging controls through one-time auto_range(),

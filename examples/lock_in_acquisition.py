@@ -1,10 +1,11 @@
-"""Demonstrate live RC settings and saved sample records without hardware.
+"""Demonstrate immutable RC settings and saved sample records without hardware.
 
 This fake adapter returns synthetic samples immediately. It does not simulate
 instrument dynamics, wait for real recording durations, or couple to other devices.
 Production adapters supply native buffered or timestamped streamed samples.
 """
 
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -21,14 +22,14 @@ class DemoLockIn(LockIn):
         self._filter = RCFilter(0.1, 4)
 
     def _read_low_pass_filter(self) -> RCFilter:
-        """Read an unbound configuration snapshot.
+        """Read an immutable configuration value.
 
         Returns
         -------
         RCFilter
             Current synthetic instrument configuration.
         """
-        return self._filter.snapshot()
+        return self._filter
 
     def _validate_low_pass_filter(self, value: RCFilter) -> None:
         """Reject settings outside this demonstration's supported choices.
@@ -54,7 +55,7 @@ class DemoLockIn(LockIn):
         value : RCFilter
             Independent, validated configuration.
         """
-        self._filter = value.snapshot()
+        self._filter = value
 
     @property
     def sample_rates(self) -> tuple[float, ...]:
@@ -127,13 +128,14 @@ class DemoLockIn(LockIn):
 
 
 def main() -> None:
-    """Configure a live filter, acquire both modes, and save a complete record."""
+    """Assign immutable filters, acquire both modes, and save a complete record."""
     lock_in = DemoLockIn()
     lock_in.initialize()
     try:
         lock_in.low_pass_filter = RCFilter(time_constant=0.1, order=4)
-        lock_in.low_pass_filter.time_constant = 0.3
-        lock_in.low_pass_filter.order = 2
+        lock_in.low_pass_filter = replace(
+            lock_in.low_pass_filter, time_constant=0.3, order=2
+        )
         lock_in.auto_range()
         lock_in.wait_to_settle()
         snapshot = lock_in.acquire()

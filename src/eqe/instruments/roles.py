@@ -63,11 +63,11 @@ class LockIn(Instrument):
     Adapters must detect overflow, data loss, and incomplete acquisition rather
     than silently returning shortened or interpolated data.
 
-    The low_pass_filter property returns a live RCFilter. Nested field writes
-    delegate to the same validation and hardware setter as whole-value assignment.
-    Adapter getters return unbound snapshots. Constructors perform no I/O.
-    Hardware validation must happen before writes where possible; failed writes
-    must not be represented as successful cached configuration updates.
+    The low_pass_filter property returns an immutable RCFilter value. Assign a
+    complete configuration to validate and apply it; dataclasses.replace() can
+    preserve unchanged fields. Reading a field never writes hardware. Constructors
+    perform no I/O. Hardware validation must happen before writes where possible;
+    failed writes must not be represented as successful cached configuration.
 
     Other setup properties are optional instrument attributes. Unsupported
     declarations are absent on instances. Sensitivity, range, and reserve remain
@@ -76,7 +76,7 @@ class LockIn(Instrument):
     Attributes
     ----------
     low_pass_filter : RCFilter
-        Live low-pass configuration; order counts stages and time_constant is
+        Immutable low-pass configuration; order counts stages and time_constant is
         the per-stage value in seconds. Only RC filters are currently modeled.
     sample_rates : tuple of float
         Supported regular acquisition rates in samples/s, including transfer limits.
@@ -156,37 +156,27 @@ class LockIn(Instrument):
 
     @instrument_attribute(RCFilter)
     def low_pass_filter(self) -> RCFilter:
-        """Return live access to the complete low-pass filter configuration.
+        """Read the complete current low-pass configuration as an immutable value.
 
         Returns
         -------
         RCFilter
-            RC configuration whose nested field assignments update the adapter.
+            Current per-stage time constant and order, independent of later writes.
         """
-        return RCFilter._bound(self._read_low_pass_filter, self._apply_low_pass_filter)
+        return self._read_low_pass_filter()
 
     @low_pass_filter.setter
     def low_pass_filter(self, value: RCFilter) -> None:
-        """Validate and apply a complete configuration without retaining its owner.
+        """Validate and apply a complete configuration.
 
         Parameters
         ----------
         value : RCFilter
-            Standalone or live configuration; current values are copied.
+            Immutable configuration; unsupported hardware settings are rejected
+            before writing where possible. Driver failures propagate.
         """
-        self._apply_low_pass_filter(value)
-
-    def _apply_low_pass_filter(self, value: RCFilter) -> None:
-        """Use the same validation path for whole and nested property writes.
-
-        Parameters
-        ----------
-        value : RCFilter
-            Requested configuration, copied before validation and writes.
-        """
-        snapshot = value.snapshot()
-        self._validate_low_pass_filter(snapshot)
-        self._write_low_pass_filter(snapshot)
+        self._validate_low_pass_filter(value)
+        self._write_low_pass_filter(value)
 
     def _validate_low_pass_filter(self, value: RCFilter) -> None:
         """Validate adapter-specific choices without I/O or changing settings.
@@ -197,17 +187,17 @@ class LockIn(Instrument):
         Parameters
         ----------
         value : RCFilter
-            Generically validated configuration snapshot.
+            Generically validated immutable configuration.
         """
 
     @abstractmethod
     def _read_low_pass_filter(self) -> RCFilter:
-        """Read current effective filter configuration without returning a live view.
+        """Read current effective filter configuration as an immutable value.
 
         Returns
         -------
         RCFilter
-            Unbound configuration reflecting actual adapter settings.
+            Immutable configuration reflecting actual adapter settings.
         """
         ...
 
@@ -218,7 +208,7 @@ class LockIn(Instrument):
         Parameters
         ----------
         value : RCFilter
-            Unbound configuration. Report I/O failures and do not cache success
+            Immutable configuration. Report I/O failures and do not cache success
             when hardware writes failed. Do not change synchronous filtering.
         """
         ...
@@ -239,7 +229,7 @@ class LockIn(Instrument):
         Returns
         -------
         dict of str to object
-            Validated settings, with the filter copied into an unbound RCFilter.
+            Validated settings, with the filter normalized into an immutable RCFilter.
         """
         normalized = dict(settings)
         value = normalized.get("low_pass_filter")
@@ -255,9 +245,7 @@ class LockIn(Instrument):
             normalized["low_pass_filter"] = value
         checked = super().validate_settings(normalized, connected=connected)
         if isinstance(value, RCFilter):
-            snapshot = value.snapshot()
-            self._validate_low_pass_filter(snapshot)
-            checked["low_pass_filter"] = snapshot
+            self._validate_low_pass_filter(value)
         return checked
 
     @property
@@ -343,7 +331,7 @@ class LockIn(Instrument):
             count = ceil(duration * rate)
             if count > capacity:
                 raise ValueError("Rounded sample count exceeds buffer capacity")
-        low_pass = self._read_low_pass_filter().snapshot()
+        low_pass = self._read_low_pass_filter()
         common_settings = {}
         for name in (
             "input_mode",

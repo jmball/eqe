@@ -1,6 +1,7 @@
 """Behavioral checks for role helpers and output cleanup contracts."""
 
 import unittest
+from dataclasses import replace
 
 from eqe.instruments import (
     TIA,
@@ -32,14 +33,14 @@ class TestLockIn(LockIn):
         self.settling_requests: list[float | None] = []
 
     def _read_low_pass_filter(self) -> RCFilter:
-        """Read an unbound copy of the fake filter.
+        """Read an immutable value of the fake filter.
 
         Returns
         -------
         RCFilter
             Current filter configuration.
         """
-        return self._filter.snapshot()
+        return self._filter
 
     def _validate_low_pass_filter(self, value: RCFilter) -> None:
         """Validate fake hardware's discrete time constants and stage counts.
@@ -65,7 +66,7 @@ class TestLockIn(LockIn):
         value : RCFilter
             Validated complete configuration.
         """
-        self._filter = value.snapshot()
+        self._filter = value
 
     @property
     def sample_rates(self) -> tuple[float, ...]:
@@ -441,22 +442,18 @@ class RoleTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unsupported attribute"):
                     lockin.validate_settings({name: 1})
 
-    def test_concrete_lockin_validates_nested_filter_writes(self):
-        """Use identical hardware validation for whole and nested configurations."""
+    def test_concrete_lockin_validates_whole_filter_writes(self):
+        """Validate hardware choices when assigning replaced or new configurations."""
         lockin = TestLockIn()
         retained = lockin.low_pass_filter
-        lockin.low_pass_filter.time_constant = 0.3
-        self.assertEqual(retained.time_constant, 0.3)
-        retained.order = 2
+        lockin.low_pass_filter = replace(retained, time_constant=0.3)
+        self.assertEqual(retained, RCFilter(0.1, 4))
+        lockin.low_pass_filter = replace(lockin.low_pass_filter, order=2)
         self.assertEqual(lockin.low_pass_filter, RCFilter(0.3, 2))
-        lockin.low_pass_filter = RCFilter(0.01, 4)
-        self.assertEqual(retained.order, 4)
-        for value in (0.0, 0.2):
+        for value in (RCFilter(0.2, 2), RCFilter(0.3, 5)):
             with self.subTest(value=value), self.assertRaises(ValueError):
-                retained.time_constant = value
-        with self.assertRaises(ValueError):
-            retained.order = 5
-        self.assertEqual(lockin.low_pass_filter, RCFilter(0.01, 4))
+                lockin.low_pass_filter = value
+        self.assertEqual(lockin.low_pass_filter, RCFilter(0.3, 2))
         self.assertEqual(lockin.acquisitions, 0)
 
     def test_adapter_implements_settling_without_a_recommendation_property(self):
