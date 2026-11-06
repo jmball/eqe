@@ -1,0 +1,76 @@
+# Installation template, not a runnable measurement. Replace addresses and
+# verify all wiring, thresholds, shunt resistance, limits, and chopper mapping.
+# Register adapters with eqe.instruments.adapters.register_drivers(registries).
+
+[resources.monochromator]
+driver = "acton_sp2150"
+[resources.monochromator.properties]
+resource_name = "ASRL1::INSTR"
+
+[resources.lock_in]
+driver = "srs_sr830"
+[resources.lock_in.properties]
+resource_name = "GPIB0::8::INSTR"
+
+[resources.led_supply]
+driver = "rigol_dp800"
+[resources.led_supply.properties]
+resource_name = "TCPIP0::led-supply.example::INSTR"
+
+[resources.chopper]
+driver = "thorlabs_mc2000b"
+[resources.chopper.properties]
+resource_name = "ASRL2::INSTR"
+
+[resources.bias_source]
+driver = "keithley_2400"
+[resources.bias_source.properties]
+resource_name = "GPIB0::24::INSTR"
+
+[instruments.monochromator]
+driver = "acton_sp2150"
+mode = "hardware"
+resource = "monochromator"
+[instruments.monochromator.properties]
+grating_thresholds = []
+filter_thresholds = []
+
+[instruments.lock_in]
+driver = "srs_sr830"
+mode = "hardware"
+resource = "lock_in"
+[instruments.lock_in.properties]
+max_record_samples = 16383
+
+[instruments.bias_light]
+driver = "rigol_dp800"
+mode = "hardware"
+resource = "led_supply"
+[instruments.bias_light.properties]
+channel = 1
+
+[instruments.converter]
+driver = "keithley_2400"
+mode = "hardware"
+resource = "bias_source"
+[instruments.converter.properties]
+# Illustrative values, not recommendations for a particular DUT.
+shunt_resistance = 1000.0
+current_compliance = 0.01
+
+[instruments.chopper]
+driver = "thorlabs_mc2000b"
+mode = "hardware"
+resource = "chopper"
+[instruments.chopper.properties]
+# Verify ratio for the optical beam path and actual installed blade.
+optical_frequency_ratio = 1.0
+expected_blade = 6
+expected_reference = 0
+expected_reference_output = 2
+
+[roles]
+monochromator = "monochromator"
+lock_in_amplifier = "lock_in"
+current_to_voltage_converter = "converter"
+chopper = "chopper"

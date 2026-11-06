@@ -1,0 +1,169 @@
+"""DUT voltage bias with a Keithley 2400 and an external current-sensing shunt."""
+
+from ..attributes import instrument_attribute
+from ..config import Mode
+from ..filters import positive_number
+from ..roles import CurrentToVoltageConverter
+from .common import DriverResource
+
+
+class Keithley2400Converter(CurrentToVoltageConverter):
+    """Present an external shunt's gain and the SMU's independent DUT bias controls.
+
+    Force terminals span the DUT and shunt in series; sense terminals span the
+    DUT. With remote sensing enabled, voltage regulation compensates the shunt
+    drop. The lock-in measures across the shunt. Gain is the configured effective
+    resistance in ohms (V/A), including loading where relevant, not an SMU gain.
+    The caller is responsible for wiring polarity and shunt frequency response.
+    Initialization requires the output off, selects fixed voltage sourcing and
+    high-impedance output-off behavior, and installs the current compliance.
+    It never enables bias or changes its programmed value.
+
+    Parameters
+    ----------
+    name : str
+        Logical instrument name.
+    resource : DriverResource
+        Borrowed resource containing an installed keithley2400 driver.
+    shunt_resistance : float
+        Positive effective conversion resistance in ohms, fixed at construction.
+    current_compliance : float
+        Positive source current limit in amperes, applied during initialization.
+    mode : Mode, optional
+        Hardware implementation mode by default.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        resource: DriverResource,
+        *,
+        shunt_resistance: float,
+        current_compliance: float,
+        mode: Mode = Mode.HARDWARE,
+    ):
+        self.resource = resource
+        self._gain = positive_number(shunt_resistance, "shunt_resistance")
+        self._compliance = positive_number(current_compliance, "current_compliance")
+        super().__init__(name, mode)
+
+    def _complete(self) -> None:
+        """Wait for preceding commands and propagate native SCPI errors."""
+        driver = self.resource.driver
+        if not driver.wait_complete():
+            raise RuntimeError("Keithley did not confirm operation completion")
+        driver.check_errors()
+
+    def initialize(self) -> None:
+        """Require bias off and configure fixed voltage sourcing without enabling it."""
+        driver = self.resource.driver
+        if driver.output_enabled:
+            raise RuntimeError(
+                "Disable Keithley output before initializing the converter"
+            )
+        driver.output_off_mode = "HIMP"
+        driver.source_function = "VOLT"
+        driver.source_voltage_mode = "FIX"
+        driver.current_compliance = self._compliance
+        self._complete()
+
+    @instrument_attribute(float, unit="V/A")
+    def gain(self) -> float:
+        """Return the fixed shunt conversion gain without requiring connection.
+
+        Returns
+        -------
+        float
+            Effective shunt resistance in volts per ampere.
+        """
+        return self._gain
+
+    @instrument_attribute(float, unit="V")
+    def bias(self) -> float:
+        """Read the programmed voltage bias, which is retained while disabled.
+
+        Returns
+        -------
+        float
+            Programmed DUT voltage in volts; actual regulation requires remote sense.
+        """
+        return self.resource.driver.source_voltage_level
+
+    @bias.setter
+    def bias(self, value: float) -> None:
+        """Program voltage bias without enabling the source.
+
+        Parameters
+        ----------
+        value : float
+            Requested DUT bias in volts.
+        """
+        driver = self.resource.driver
+        if not driver.source_function.startswith(
+            "VOLT"
+        ) or not driver.source_voltage_mode.startswith("FIX"):
+            raise RuntimeError(
+                "Initialize fixed voltage sourcing before assigning bias"
+            )
+        driver.source_voltage_level = value
+        self._complete()
+
+    @instrument_attribute(bool)
+    def remote_sense(self) -> bool:
+        """Read whether bias regulation senses voltage at the DUT terminals.
+
+        Returns
+        -------
+        bool
+            True for four-wire remote sensing.
+        """
+        return self.resource.driver.remote_sense
+
+    @remote_sense.setter
+    def remote_sense(self, value: bool) -> None:
+        """Select local or remote voltage sensing.
+
+        Parameters
+        ----------
+        value : bool
+            Enable remote DUT voltage sensing when True.
+        """
+        self.resource.driver.remote_sense = value
+        self._complete()
+
+    @instrument_attribute(bool)
+    def bias_enabled(self) -> bool:
+        """Read whether the source applies the programmed bias.
+
+        Returns
+        -------
+        bool
+            True when the voltage output is enabled.
+        """
+        return self.resource.driver.output_enabled
+
+    @bias_enabled.setter
+    def bias_enabled(self, value: bool) -> None:
+        """Apply bias or open the output without replacing bias with zero volts.
+
+        Parameters
+        ----------
+        value : bool
+            True applies the programmed voltage; False selects high impedance.
+        """
+        driver = self.resource.driver
+        if value:
+            if not driver.source_function.startswith(
+                "VOLT"
+            ) or not driver.source_voltage_mode.startswith("FIX"):
+                raise RuntimeError(
+                    "Initialize fixed voltage sourcing before enabling bias"
+                )
+        driver.output_off_mode = "HIMP"
+        driver.output_enabled = value
+        self._complete()
+
+    def cleanup(self) -> None:
+        """Attempt zero bias followed by high-impedance output-off while connected."""
+        if self.resource.connected:
+            super().cleanup()

@@ -1,0 +1,155 @@
+"""LED output adapter for one channel of a Rigol DP800 power supply."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from ..attributes import instrument_attribute
+from ..config import Mode
+from ..roles import LEDDriver
+
+if TYPE_CHECKING:
+    from .common import DriverResource
+
+
+class DP800LEDDriver(LEDDriver):
+    """Expose one DP800 channel as an independently controlled LED output.
+
+    The adapter borrows a shared DriverResource and never connects or
+    disconnects its supply. Current maps to the channel current setting in
+    amperes, voltage_limit maps to its voltage setting in volts, and enabled
+    maps to its output enable state. Setters wait for pending SCPI operations
+    to complete before returning.
+
+    Parameters
+    ----------
+    name : str
+        Logical LED output name.
+    resource : DriverResource
+        Shared resource owning the connected DP800 driver.
+    channel : int
+        One-based channel number from 1 through 3.
+    mode : Mode, optional
+        Implementation mode, defaulting to hardware.
+
+    Raises
+    ------
+    TypeError
+        If channel is not an integer or mode is not a Mode.
+    ValueError
+        If channel is outside the driver's supported channel view range.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        resource: DriverResource,
+        *,
+        channel: int,
+        mode: Mode = Mode.HARDWARE,
+    ) -> None:
+        """Store the selected channel without connecting or changing outputs."""
+        if isinstance(channel, bool) or not isinstance(channel, int):
+            raise TypeError("channel must be an integer")
+        if not 1 <= channel <= 3:
+            raise ValueError("channel must be in the range 1 through 3")
+        if not isinstance(mode, Mode):
+            raise TypeError("mode must be a Mode")
+        self._resource = resource
+        self._channel = channel
+        super().__init__(name, mode)
+
+    def initialize(self) -> None:
+        """Verify that the shared supply is connected without writing settings.
+
+        Raises
+        ------
+        RuntimeError
+            If the shared resource is disconnected.
+        """
+        if not self._resource.connected:
+            raise RuntimeError(f"{self.name}: DP800 resource is disconnected")
+
+    def cleanup(self) -> None:
+        """Disable this channel when connected, without affecting sibling LEDs."""
+        if self._resource.connected:
+            super().cleanup()
+
+    def _channel_view(self):
+        """Return the selected view after enforcing the shared connection guard.
+
+        Returns
+        -------
+        object
+            Native DP800 channel view borrowed from the shared driver.
+        """
+        return self._resource.driver.channels[self._channel]
+
+    @instrument_attribute(float, unit="A", minimum=0.0)
+    def current(self) -> float:
+        """Read the configured current limit in amperes.
+
+        Returns
+        -------
+        float
+            Configured channel current in amperes.
+        """
+        return self._channel_view().current
+
+    @current.setter
+    def current(self, value: float) -> None:
+        """Set the configured current limit and wait for command completion.
+
+        Parameters
+        ----------
+        value : float
+            Current limit in amperes.
+        """
+        self._channel_view().current = value
+        self._resource.driver.wait()
+
+    @instrument_attribute(float, unit="V", minimum=0.0)
+    def voltage_limit(self) -> float:
+        """Read the configured channel voltage in volts.
+
+        Returns
+        -------
+        float
+            Configured channel voltage in volts.
+        """
+        return self._channel_view().voltage
+
+    @voltage_limit.setter
+    def voltage_limit(self, value: float) -> None:
+        """Set the configured channel voltage and wait for completion.
+
+        Parameters
+        ----------
+        value : float
+            Voltage limit in volts.
+        """
+        self._channel_view().voltage = value
+        self._resource.driver.wait()
+
+    @instrument_attribute(bool)
+    def enabled(self) -> bool:
+        """Read whether this channel output is enabled.
+
+        Returns
+        -------
+        bool
+            True when this channel output is enabled.
+        """
+        return self._channel_view().output_enabled
+
+    @enabled.setter
+    def enabled(self, value: bool) -> None:
+        """Set this channel output state and wait for completion.
+
+        Parameters
+        ----------
+        value : bool
+            Whether this channel output should be enabled.
+        """
+        self._channel_view().output_enabled = value
+        self._resource.driver.wait()

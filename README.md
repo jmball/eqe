@@ -8,7 +8,8 @@ For measurement setup and operating trade-offs, see the
 The [instrument interfaces guide](docs/instruments.md) covers configuration-driven
 factories, attributes, shared resources, and sessions. The main electrical roles
 are `LockInAmplifier`, `CurrentToVoltageConverter`, and per-channel `LEDDriver`. These interfaces coexist
-with the original `scan()` API; production adapters and scan migration are future work.
+with the original `scan()` API. The [concrete hardware adapters guide](docs/concrete-adapters.md)
+covers the five optional device adapters and their installation requirements.
 
 ## Installation
 
@@ -25,8 +26,12 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e '.[dev]'
 ```
 
-The optional instrument libraries can be installed with
-`python -m pip install '.[testing]'`. This extra does not include a test runner.
+Install the optional drivers for the concrete hardware adapters with
+`python -m pip install '.[hardware]'`. This extra installs the five supported
+drivers from their GitHub repositories; see the
+[hardware adapter guide](docs/concrete-adapters.md) for configuration details.
+The separate `testing` extra contains legacy instrument dependencies and does
+not include a test runner.
 
 Packaging is configured entirely in `pyproject.toml`. Installation and use
 require Python 3.11 or newer.

@@ -1,0 +1,296 @@
+"""Hardware-free tests for the Keithley 2400 shunt converter adapter."""
+
+import unittest
+from typing import cast
+
+from eqe.instruments.adapters.common import DriverResource
+from eqe.instruments.adapters.keithley2400 import Keithley2400Converter
+from eqe.instruments.config import Mode
+
+
+class FakeKeithley2400:
+    """Record source configuration and output changes used by the adapter."""
+
+    def __init__(self):
+        """Create neutral source state and an empty write history."""
+        self.calls = []
+        self._output_enabled = False
+        self._output_off_mode = "NORM"
+        self._source_function = "CURR"
+        self._source_voltage_mode = "SWE"
+        self._source_voltage_level = 0.0
+        self._current_compliance = 0.0
+        self._remote_sense = False
+
+    @property
+    def output_enabled(self):
+        """Return whether the source output is active."""
+        return self._output_enabled
+
+    @output_enabled.setter
+    def output_enabled(self, value):
+        """Record explicit source output changes."""
+        self.calls.append(("output_enabled", value))
+        self._output_enabled = value
+
+    @property
+    def output_off_mode(self):
+        """Return the configured output-off behavior."""
+        return self._output_off_mode
+
+    @output_off_mode.setter
+    def output_off_mode(self, value):
+        """Record output-off behavior changes."""
+        self.calls.append(("output_off_mode", value))
+        self._output_off_mode = value
+
+    @property
+    def source_function(self):
+        """Return the configured source function."""
+        return self._source_function
+
+    @source_function.setter
+    def source_function(self, value):
+        """Record source function changes."""
+        self.calls.append(("source_function", value))
+        self._source_function = value
+
+    @property
+    def source_voltage_mode(self):
+        """Return the voltage source mode."""
+        return self._source_voltage_mode
+
+    @source_voltage_mode.setter
+    def source_voltage_mode(self, value):
+        """Record voltage source mode changes."""
+        self.calls.append(("source_voltage_mode", value))
+        self._source_voltage_mode = value
+
+    @property
+    def source_voltage_level(self):
+        """Return the programmed voltage bias."""
+        return self._source_voltage_level
+
+    @source_voltage_level.setter
+    def source_voltage_level(self, value):
+        """Record programmed voltage bias independently of output state."""
+        self.calls.append(("source_voltage_level", value))
+        self._source_voltage_level = value
+
+    @property
+    def current_compliance(self):
+        """Return the configured current compliance."""
+        return self._current_compliance
+
+    @current_compliance.setter
+    def current_compliance(self, value):
+        """Record current compliance changes."""
+        self.calls.append(("current_compliance", value))
+        self._current_compliance = value
+
+    @property
+    def remote_sense(self):
+        """Return whether remote voltage sensing is selected."""
+        return self._remote_sense
+
+    @remote_sense.setter
+    def remote_sense(self, value):
+        """Record remote sensing changes."""
+        self.calls.append(("remote_sense", value))
+        self._remote_sense = value
+
+    def wait_complete(self):
+        """Record the driver's operation completion barrier."""
+        self.calls.append(("wait_complete",))
+        return True
+
+    def check_errors(self):
+        """Record the post-barrier native error check."""
+        self.calls.append(("check_errors",))
+
+
+class FakeDriverResource:
+    """Expose a guarded native driver through the shared-resource contract."""
+
+    def __init__(self, driver):
+        """Store the fake driver and begin disconnected."""
+        self._driver = driver
+        self.connected = False
+
+    @property
+    def driver(self):
+        """Return the driver only while connected."""
+        if not self.connected:
+            raise RuntimeError("Resource is not connected")
+        return self._driver
+
+
+class Keithley2400ConverterTests(unittest.TestCase):
+    """Check passive shunt gain and independent bias lifecycle behavior."""
+
+    def setUp(self):
+        """Create an unconnected source and its fixed 100 ohm shunt adapter."""
+        self.driver = FakeKeithley2400()
+        self.resource = FakeDriverResource(self.driver)
+        self.adapter = Keithley2400Converter(
+            "converter",
+            cast(DriverResource, self.resource),
+            shunt_resistance=100.0,
+            current_compliance=0.01,
+        )
+
+    def connect_fake(self):
+        """Allow guarded adapter operations to use the fake driver."""
+        self.resource.connected = True
+
+    def test_construction_and_fixed_gain_are_io_free_read_only(self):
+        """The shunt gain is installation data and cannot be assigned."""
+        self.assertEqual(self.adapter.mode, Mode.HARDWARE)
+        self.assertEqual(self.adapter.gain, 100.0)
+        self.assertEqual(self.driver.calls, [])
+        with self.assertRaisesRegex(AttributeError, "read-only"):
+            self.adapter.gain = 200.0
+        self.assertEqual(self.driver.calls, [])
+
+    def test_initialization_configures_compliance_without_enabling_output(self):
+        """Initialize fixed voltage source and high impedance with output off."""
+        with self.assertRaisesRegex(RuntimeError, "not connected"):
+            self.adapter.initialize()
+        self.assertEqual(self.driver.calls, [])
+
+        self.connect_fake()
+        self.adapter.initialize()
+        self.assertEqual(
+            self.driver.calls,
+            [
+                ("output_off_mode", "HIMP"),
+                ("source_function", "VOLT"),
+                ("source_voltage_mode", "FIX"),
+                ("current_compliance", 0.01),
+                ("wait_complete",),
+                ("check_errors",),
+            ],
+        )
+        self.assertFalse(self.driver.output_enabled)
+
+    def test_initialize_refuses_to_reconfigure_an_enabled_output(self):
+        """Initialization requires an already disabled native source."""
+        self.connect_fake()
+        self.driver._output_enabled = True
+        with self.assertRaisesRegex(RuntimeError, "Disable Keithley output"):
+            self.adapter.initialize()
+        self.assertEqual(self.driver.calls, [])
+
+    def test_bias_is_programmed_separately_from_enable(self):
+        """Bias writes wait for completion but never enable the output."""
+        self.connect_fake()
+        self.adapter.initialize()
+        self.driver.calls.clear()
+
+        self.adapter.bias = 1.25
+        self.assertEqual(self.adapter.bias, 1.25)
+        self.assertFalse(self.driver.output_enabled)
+        self.assertEqual(
+            self.driver.calls,
+            [
+                ("source_voltage_level", 1.25),
+                ("wait_complete",),
+                ("check_errors",),
+            ],
+        )
+
+        self.adapter.bias_enabled = True
+        self.assertTrue(self.adapter.bias_enabled)
+        self.assertEqual(
+            self.driver.calls[-4:],
+            [
+                ("output_off_mode", "HIMP"),
+                ("output_enabled", True),
+                ("wait_complete",),
+                ("check_errors",),
+            ],
+        )
+
+    def test_bias_requires_fixed_voltage_source_before_write_or_enable(self):
+        """Unsupported source configuration rejects changes without queuing."""
+        self.connect_fake()
+        with self.assertRaisesRegex(RuntimeError, "fixed voltage sourcing"):
+            self.adapter.bias = 2.0
+        with self.assertRaisesRegex(RuntimeError, "fixed voltage sourcing"):
+            self.adapter.bias_enabled = True
+        self.assertEqual(self.driver.calls, [])
+
+    def test_cleanup_zeroes_bias_then_selects_himp_and_disables(self):
+        """Cleanup preserves the role contract's safe ordered shutdown."""
+        self.connect_fake()
+        self.adapter.initialize()
+        self.adapter.bias = 2.5
+        self.adapter.bias_enabled = True
+        self.driver.calls.clear()
+
+        self.adapter.cleanup()
+        self.assertEqual(
+            self.driver.calls,
+            [
+                ("source_voltage_level", 0.0),
+                ("wait_complete",),
+                ("check_errors",),
+                ("output_off_mode", "HIMP"),
+                ("output_enabled", False),
+                ("wait_complete",),
+                ("check_errors",),
+            ],
+        )
+        self.assertEqual(self.driver.source_voltage_level, 0.0)
+        self.assertFalse(self.driver.output_enabled)
+
+    def test_disconnected_writes_fail_without_queuing(self):
+        """Settings assignments reject disconnected access instead of caching."""
+        with self.assertRaisesRegex(RuntimeError, "not connected"):
+            self.adapter.bias = 1.0
+        with self.assertRaisesRegex(RuntimeError, "not connected"):
+            self.adapter.bias_enabled = True
+        with self.assertRaisesRegex(RuntimeError, "not connected"):
+            self.adapter.remote_sense = True
+        self.assertEqual(self.driver.calls, [])
+
+    def test_cleanup_is_noop_when_resource_is_disconnected(self):
+        """Cleanup does not attempt driver access after resource disconnection."""
+        self.adapter.cleanup()
+        self.assertEqual(self.driver.calls, [])
+
+    def test_remote_sense_is_independent_and_waited(self):
+        """Remote DUT sensing maps to its own native setting."""
+        self.connect_fake()
+        self.adapter.remote_sense = True
+        self.assertTrue(self.adapter.remote_sense)
+        self.assertEqual(
+            self.driver.calls,
+            [("remote_sense", True), ("wait_complete",), ("check_errors",)],
+        )
+
+    def test_nonpositive_installation_values_are_rejected(self):
+        """Shunt resistance and current compliance must both be positive."""
+        for field, values in (
+            ("shunt_resistance", (0.0, -1.0)),
+            ("current_compliance", (0.0, -0.1)),
+        ):
+            for value in values:
+                with (
+                    self.subTest(field=field, value=value),
+                    self.assertRaises(ValueError),
+                ):
+                    Keithley2400Converter(
+                        "converter",
+                        cast(DriverResource, self.resource),
+                        shunt_resistance=value
+                        if field == "shunt_resistance"
+                        else 100.0,
+                        current_compliance=value
+                        if field == "current_compliance"
+                        else 0.01,
+                    )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,8 +9,13 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   operations `set_wavelength`, `wait_for_lia_to_settle`, `measure`, and `scan`.
 - `src/eqe/instruments/` contains the new configuration, role interfaces,
   attribute descriptors, explicit driver registries/factories, assembly, and
-  session lifecycle. It coexists with the legacy scan; production drivers are
-  not bundled. See `docs/instruments.md` and the recorded design plan.
+  session lifecycle. It coexists with the legacy scan; native driver packages
+  are optional external dependencies. See `docs/instruments.md` and the recorded design plan.
+- `src/eqe/instruments/adapters/` contains optional concrete adapters for the
+  Acton SP-2150, SRS SR830, Rigol DP800, Keithley 2400 with external shunt, and
+  Thorlabs MC2000B, plus explicit registration. See
+  `docs/concrete-adapters.md` and `examples/hardware-instruments.toml`; install
+  their driver packages with the `hardware` extra.
 - `src/eqe/__init__.py` re-exports the module and obtains the installed version
   through `importlib.metadata`, falling back to `0.0.0`.
 - `pyproject.toml` defines all package metadata, dependencies, the `src` layout,
@@ -48,7 +53,8 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   Do not introduce alternative type checkers, linters, or formatters.
 - Packaging declares Python >=3.11. Avoid introducing newer language features
   unless changing that support policy is part of the task.
-- Runtime dependencies are NumPy and SciPy. The `testing` extra contains
+- Runtime dependencies are NumPy and SciPy. The `hardware` extra installs
+  the five native drivers from GitHub for the concrete adapters. The `testing` extra contains
   instrument libraries (`centralcontrol`, `srs_sr830`, `acton_sp2150`, and
   `rigol_dp800`), not a unit-test framework.
 - Preserve public function signatures, instrument method contracts, wavelength

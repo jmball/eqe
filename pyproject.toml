@@ -23,6 +23,13 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["ruff==0.17.3", "ty==0.0.92"]
+hardware = [
+    "acton_sp2150 @ git+https://github.com/jmball/acton_sp2150.git",
+    "srs_sr830 @ git+https://github.com/jmball/srs_sr830.git",
+    "rigol_dp800 @ git+https://github.com/jmball/rigol_dp800.git",
+    "thorlabs_mc2000b @ git+https://github.com/jmball/thorlabs_mc2000b.git",
+    "keithley_2400 @ git+https://github.com/jmball/keithley_2400.git",
+]
 testing = ["centralcontrol", "srs_sr830", "acton_sp2150", "rigol_dp800"]
 
 [project.urls]

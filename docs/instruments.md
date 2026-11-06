@@ -8,8 +8,9 @@ Tango-like attributes, shared-resource assembly, and session lifecycle managemen
 It coexists with the original `eqe.scan()` API; that function has not migrated to
 these interfaces. Python 3.11+ is required.
 
-There are no bundled production drivers yet. Supply explicit registrations for
-hardware, existing virtual interfaces, or defined disabled/bypass implementations.
+The [concrete adapters](concrete-adapters.md) support five hardware drivers from
+GitHub through explicit register_drivers() registration. You can also register
+existing virtual interfaces or defined disabled/bypass implementations.
 The runnable [demonstration](../examples/instrument_setup.py) uses in-memory test
 adapters and [TOML configuration](../examples/instruments.toml), without connecting
 hardware:

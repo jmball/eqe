@@ -1,0 +1,290 @@
+"""Hardware-free tests for the SR830 lock-in adapter."""
+
+import unittest
+
+from eqe.instruments.adapters.common import DriverResource
+from eqe.instruments.adapters.sr830 import (
+    SAMPLE_RATES,
+    TIME_CONSTANTS,
+    SR830LockInAmplifier,
+)
+from eqe.instruments.config import Mode
+from eqe.instruments.filters import RCFilter
+
+
+class FakeSR830:
+    """Record native SR830 property and action calls."""
+
+    def __init__(self) -> None:
+        """Initialize native settings and empty trace state."""
+        self.calls: list[tuple[object, ...]] = []
+        self.time_constant = 0
+        self.lowpass_filter_slope = 3
+        self.sample_rate = SAMPLE_RATES.index(1.0)
+        self.input_configuration = 0
+        self.input_coupling = 0
+        self.input_shield_grounding = 0
+        self.reference_source = 1
+        self.harmonic = 1
+        self.sync_filter_status = 0
+        self.reference_frequency = 100.0
+        self.sensitivity = 6
+        self.reserve_mode = 0
+        self.reference_phase_shift = 12.0
+        self.reference_trigger = 1
+        self.line_notch_filter_status = 0
+        self.data_transfer_mode = 1
+        self.trigger_start_mode = 1
+        self.end_of_buffer_mode = 1
+        self.display_calls: list[tuple[int, int, int]] = []
+        self.offset_calls: list[tuple[int, float, int]] = []
+        self.buffer_count = 0
+        self.buffer_size_reads = 0
+        self.fail_status = False
+        self.fail_buffer_read = False
+        self.connected = False
+
+    def __setattr__(self, name: str, value: object) -> None:
+        """Record native setting writes after the call log is available."""
+        object.__setattr__(self, name, value)
+        if name in {
+            "time_constant",
+            "lowpass_filter_slope",
+            "sample_rate",
+            "sync_filter_status",
+        } and hasattr(self, "calls"):
+            self.calls.append((name, value))
+
+    def connect(self, resource_name: str, **options: object) -> None:
+        """Record resource connection without using hardware."""
+        self.calls.append(("connect", resource_name, options))
+        self.connected = True
+
+    def disconnect(self) -> None:
+        """Record resource disconnection."""
+        self.calls.append(("disconnect",))
+        self.connected = False
+
+    def wait_for_settling(self, *, time_constants: float | None = None) -> None:
+        """Record an adapter settling request."""
+        self.calls.append(("settle", time_constants))
+
+    def measure_multiple(self, parameters: tuple[int, ...]) -> tuple[float, float]:
+        """Return a coherent fake X/Y snapshot."""
+        self.calls.append(("snapshot", parameters))
+        return 1.25, -2.5
+
+    def pause(self) -> None:
+        """Record a storage pause."""
+        self.calls.append(("pause",))
+
+    def reset_data_buffers(self) -> None:
+        """Clear fake stale samples."""
+        self.calls.append(("clear",))
+        self.buffer_size_reads = 0
+
+    def set_display(self, parameter: int, display: int, trace: int) -> None:
+        """Record trace display configuration."""
+        self.display_calls.append((parameter, display, trace))
+        self.calls.append(("display", parameter, display, trace))
+
+    def set_output_offset_expand(
+        self, parameter: int, offset: float, expand: int
+    ) -> None:
+        """Record display scaling configuration."""
+        self.offset_calls.append((parameter, offset, expand))
+        self.calls.append(("offset", parameter, offset, expand))
+
+    def start(self) -> None:
+        """Start storage and record the action."""
+        self.calls.append(("start",))
+
+    @property
+    def buffer_size(self) -> int:
+        """Return the configured number of acquired fake samples."""
+        self.buffer_size_reads += 1
+        return self.buffer_count
+
+    def check_measurement_status(self) -> None:
+        """Raise a configured fake storage failure."""
+        self.calls.append(("check_status",))
+        if self.fail_status:
+            raise RuntimeError("simulated storage failure")
+
+    def get_ascii_buffer_data(
+        self, channel: int, start_bin: int, bins: int
+    ) -> tuple[float, ...]:
+        """Return requested channel samples or raise a simulated transfer error."""
+        self.calls.append(("read_buffer", channel, start_bin, bins))
+        if self.fail_buffer_read:
+            raise OSError("simulated transfer failure")
+        base = 10.0 * channel
+        return tuple(base + index for index in range(bins))
+
+    def auto_gain(self) -> None:
+        """Record a native auto-gain request."""
+        self.calls.append(("auto_gain",))
+
+    def wait_until_ready(self) -> None:
+        """Record completion waiting."""
+        self.calls.append(("wait_ready",))
+
+
+class SR830AdapterTests(unittest.TestCase):
+    """Verify native property mappings and fresh acquisition behavior."""
+
+    def setUp(self) -> None:
+        """Connect a fake native driver through the shared resource wrapper."""
+        self.driver = FakeSR830()
+        self.resource = DriverResource(
+            "GPIB0::8::INSTR", driver_factory=lambda: self.driver
+        )
+        self.lockin = SR830LockInAmplifier("lia", self.resource)
+        self.resource.connect()
+        self.driver.calls.clear()
+
+    def tearDown(self) -> None:
+        """Disconnect the borrowed driver resource."""
+        self.resource.disconnect()
+
+    def test_filter_and_sample_rate_map_native_indices(self) -> None:
+        """Map RC filter and sample rate values to native integer codes."""
+        self.lockin.low_pass_filter = RCFilter(0.1, 2)
+        self.assertEqual(
+            self.driver.calls,
+            [
+                ("time_constant", TIME_CONSTANTS.index(0.1)),
+                ("lowpass_filter_slope", 1),
+            ],
+        )
+        self.assertEqual(self.lockin.low_pass_filter, RCFilter(0.1, 2))
+
+        self.lockin.sample_rate = 8.0
+        self.assertEqual(self.driver.sample_rate, SAMPLE_RATES.index(8.0))
+        self.assertEqual(self.lockin.sample_rate, 8.0)
+
+        self.lockin.low_pass_filter = RCFilter(0.3, 2)
+        self.assertEqual(self.driver.time_constant, TIME_CONSTANTS.index(0.3))
+        self.assertEqual(self.lockin.low_pass_filter, RCFilter(0.3, 2))
+
+    def test_invalid_filter_is_rejected_before_any_native_write(self) -> None:
+        """Reject unsupported filter values before touching native settings."""
+        with self.assertRaises(ValueError):
+            self.lockin.low_pass_filter = RCFilter(0.2, 2)
+        self.assertEqual(self.driver.calls, [])
+
+    def test_snapshot_returns_fresh_coherent_xy_pair(self) -> None:
+        """A one-shot acquisition uses the native simultaneous X/Y snapshot."""
+        record = self.lockin.acquire(settling_time_constants=0)
+        self.assertEqual(self.driver.calls, [("snapshot", (1, 2))])
+        self.assertEqual(tuple(record.x), (1.25,))
+        self.assertEqual(tuple(record.y), (-2.5,))
+        self.assertIsNone(record.sample_rate)
+        self.assertEqual(record.settings["reference_phase_shift_degrees"], 12.0)
+        self.assertEqual(record.settings["reference_trigger_code"], 1)
+        self.assertEqual(record.settings["line_notch_filter_code"], 0)
+        self.assertEqual(tuple(record.time), (0.0,))
+
+    def test_buffered_record_clears_starts_pauses_and_reads_exact_count(self) -> None:
+        """Timed acquisition returns exact regular samples and pauses storage."""
+        self.lockin.sample_rate = 4.0
+        self.driver.calls.clear()
+        self.driver.buffer_count = 3
+        record = self.lockin.acquire(0.51, settling_time_constants=0)
+
+        self.assertEqual(tuple(record.x), (10.0, 11.0, 12.0))
+        self.assertEqual(tuple(record.y), (20.0, 21.0, 22.0))
+        self.assertEqual(tuple(record.time), (0.0, 0.25, 0.5))
+        self.assertEqual(record.sample_rate, 4.0)
+        self.assertEqual(record.requested_duration, 0.51)
+        self.assertEqual(
+            [
+                call
+                for call in self.driver.calls
+                if call[0] in {"clear", "start", "pause"}
+            ],
+            [("pause",), ("clear",), ("start",), ("pause",), ("pause",)],
+        )
+        self.assertEqual(
+            [call for call in self.driver.calls if call[0] == "read_buffer"],
+            [("read_buffer", 1, 0, 3), ("read_buffer", 2, 0, 3)],
+        )
+        self.assertEqual(self.driver.display_calls, [(1, 0, 0), (2, 0, 0)])
+        self.assertEqual(self.driver.offset_calls, [(1, 0.0, 0), (2, 0.0, 0)])
+
+    def test_capacity_limit_does_not_change_rate_or_start_storage(self) -> None:
+        """Oversized records fail before clear/start and preserve selected rate."""
+        limited = SR830LockInAmplifier("limited", self.resource, max_record_samples=2)
+        self.lockin.sample_rate = 4.0
+        self.driver.calls.clear()
+        with self.assertRaisesRegex(ValueError, "exceeds capacity"):
+            limited.acquire(1.0, settling_time_constants=0)
+        self.assertEqual(self.driver.sample_rate, SAMPLE_RATES.index(4.0))
+        self.assertNotIn(("clear",), self.driver.calls)
+        self.assertNotIn(("start",), self.driver.calls)
+
+    def test_buffer_failure_still_leaves_storage_paused(self) -> None:
+        """A native status failure propagates after the finally pause."""
+        self.lockin.sample_rate = 1.0
+        self.driver.calls.clear()
+        self.driver.buffer_count = 1
+        self.driver.fail_status = True
+        with self.assertRaisesRegex(RuntimeError, "simulated storage failure"):
+            self.lockin.acquire(1.0, settling_time_constants=0)
+        self.assertEqual(self.driver.calls[-1], ("pause",))
+        self.assertEqual(self.driver.calls[-1], ("pause",))
+
+    def test_sync_filter_activity_and_hysteresis_uncertainty(self) -> None:
+        """Report deterministic activity outside the native hysteresis band."""
+        self.lockin.synchronous_filter_enabled = True
+        self.driver.reference_frequency = 100.0
+        self.assertTrue(self.lockin.synchronous_filter_active)
+        self.driver.reference_frequency = 250.0
+        self.assertFalse(self.lockin.synchronous_filter_active)
+        self.driver.reference_frequency = 201.0
+        with self.assertRaisesRegex(RuntimeError, "hysteresis band"):
+            _ = self.lockin.synchronous_filter_active
+
+    def test_sync_filter_rejects_an_unavailable_reference_frequency(self) -> None:
+        """Report missing reference instead of calculating a zero-frequency period."""
+        self.lockin.synchronous_filter_enabled = True
+        for frequency in (0.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(frequency=frequency):
+                self.driver.reference_frequency = frequency
+                with self.assertRaisesRegex(RuntimeError, "unavailable or unlocked"):
+                    _ = self.lockin.synchronous_filter_active
+
+    def test_autorange_requires_short_time_constant_and_waits_for_completion(
+        self,
+    ) -> None:
+        """Autorange rejects long filters and waits after the native command."""
+        self.lockin.low_pass_filter = RCFilter(1.0, 1)
+        self.driver.calls.clear()
+        self.lockin.auto_range()
+        self.assertEqual(self.driver.calls, [("auto_gain",), ("wait_ready",)])
+
+        self.lockin.low_pass_filter = RCFilter(3.0, 1)
+        self.driver.calls.clear()
+        with self.assertRaisesRegex(ValueError, "at most 1 s"):
+            self.lockin.auto_range()
+        self.assertEqual(self.driver.calls, [])
+
+    def test_adapter_construction_defers_driver_creation_and_hardware_io(self) -> None:
+        """Constructing the adapter leaves the resource disconnected and lazy."""
+        constructed: list[FakeSR830] = []
+
+        def make_driver() -> FakeSR830:
+            """Create and record a fake driver only when the resource connects."""
+            driver = FakeSR830()
+            constructed.append(driver)
+            return driver
+
+        resource = DriverResource("GPIB0::8::INSTR", driver_factory=make_driver)
+        adapter = SR830LockInAmplifier("lazy", resource, mode=Mode.VIRTUAL)
+        self.assertEqual(constructed, [])
+        self.assertFalse(resource.connected)
+        self.assertEqual(adapter.mode, Mode.VIRTUAL)
+
+
+if __name__ == "__main__":
+    unittest.main()

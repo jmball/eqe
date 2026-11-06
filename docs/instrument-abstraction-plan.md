@@ -372,3 +372,11 @@ Keep implementation readable and small. Full Tango integration, YAML/database
 configuration, plugin auto-discovery, coupled simulation, signal-stability
 detection, bulk settings application, production adapters, and measurement API
 migration are outside the first implementation.
+
+## Concrete adapter implementation
+
+The subsequent hardware phase adds SP-2150, SR830, DP800 channel, MC2000B,
+and Keithley 2400 with external-shunt adapters. Driver dependencies come from
+GitHub through the hardware extra and import lazily at connection. See
+[concrete adapters](concrete-adapters.md) for configuration and native limits.
+Tests use unittest and fake devices; the legacy scan remains unchanged.
