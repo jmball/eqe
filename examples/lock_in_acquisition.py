@@ -86,7 +86,7 @@ class DemoLockIn(LockIn):
     def auto_range(self) -> None:
         """Leave the synthetic signal unchanged; no hardware ranging is needed."""
 
-    def wait_to_settle(self, time_constants: float | None = None) -> None:
+    def _wait_to_settle(self, time_constants: float | None = None) -> None:
         """Validate an override without sleeping in this synthetic example.
 
         Parameters
@@ -139,7 +139,6 @@ def main() -> None:
             lock_in.low_pass_filter, time_constant=0.3, order=2
         )
         lock_in.auto_range()
-        lock_in.wait_to_settle()
         snapshot = lock_in.acquire()
         record = lock_in.acquire(duration=2.0)
         print(f"Snapshot: R={snapshot.magnitude:g} V, phase={snapshot.phase:g} deg")

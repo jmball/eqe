@@ -271,7 +271,7 @@ hardware failure or when no disable control exists.
 
 | Role | Attributes (when supported) | Commands and completion |
 | --- | --- | --- |
-| Lock-in | `low_pass_filter` (RC configuration), `input_mode`, `input_coupling`, `input_grounding`, `reference_source`, `harmonic` | `acquire(duration=None)` returns a snapshot or complete `LockInAcquisition`; `auto_range()` adjusts acquisition ranges once; `wait_to_settle(time_constants=None)` blocks for the full delay |
+| Lock-in | `low_pass_filter` (RC configuration), `input_mode`, `input_coupling`, `input_grounding`, `reference_source`, `harmonic`, optional `synchronous_filter_enabled` / read-only `synchronous_filter_active` | `acquire(duration=None)` returns a snapshot or complete `LockInAcquisition`; `auto_range()` adjusts acquisition ranges once; `acquire(..., settling_time_constants=None)` includes the adapter-recommended wait; zero skips it |
 | Monochromator | `wavelength` (nm), `grating`, `filter` | Wavelength assignment selects configured grating/filter and blocks for all movement |
 | TIA | `gain` (V/A), `coupling`, `bias` (V), `bias_enabled`, `remote_sense` | Bias assignment blocks; disabling bias opens the circuit without changing the stored voltage |
 | Chopper | `frequency` (Hz), `enabled` | Driver-specific completion; lock-in reference source remains independent |
@@ -311,7 +311,6 @@ lock_in.low_pass_filter = RCFilter(time_constant=0.1, order=4)
 lock_in.low_pass_filter = replace(lock_in.low_pass_filter, time_constant=0.3, order=2)
 
 lock_in.auto_range()
-lock_in.wait_to_settle()
 snapshot = lock_in.acquire()  # One fresh filtered X/Y pair.
 record = lock_in.acquire(duration=2.0)  # Complete regular X/Y samples.
 print(record.mean_x, record.mean_y, record.magnitude, record.phase)
@@ -340,8 +339,9 @@ writes cannot generally be made atomic.
 
 Only RC filters are implemented. Other filter families can have their own
 configuration types when concrete instrument support is added. Advanced and
-synchronous filtering are not approximated as RC filters and are not implemented
-here. The RC attenuation diagnostic applies only to the modeled RC cascade.
+synchronous filtering are not approximated as RC filters or included
+in the mathematical RC model. Optional synchronous/sinc controls are separate
+instrument properties. The RC diagnostics describe only the modeled RC cascade.
 
 RCFilter exposes bandwidth_3db and equivalent_noise_bandwidth in hertz, and
 attenuation(frequency) in decibels. Equivalent noise bandwidth is the one-sided
@@ -386,8 +386,9 @@ overrides are never cached as pending instrument state or replayed on connection
 
 `acquire(duration=None)` takes one X/Y pair with no meaningful sampling rate.
 A positive finite duration selects regular buffered or streamed acquisition;
-zero, negative, nonfinite, and boolean durations are rejected. Autoranging and
-settling remain separate explicit commands. The sample sequence comes from the
+zero, negative, nonfinite, and boolean durations are rejected. Autoranging remains
+an explicit command. Acquisition waits for settling before sampling unless
+settling_time_constants=0 is supplied. The sample sequence comes from the
 instrument's clock, not sleeps between Python queries.
 
 The shared role implementation selects the highest supported rate for which
@@ -457,10 +458,42 @@ through metadata. Existing files are never overwritten. Acquisition itself does
 not write files. Uncertainty estimation and correlation correction remain offline;
 no uncertainty fields are invented from single readings.
 
-Each concrete adapter implements `wait_to_settle()` and chooses its recommended
-multiplier internally from the active low-pass configuration when no override is
-supplied. It validates the delay and waits the full duration from invocation
-without inspecting stability, ranging, or changing settings.
+Each concrete adapter implements the private _wait_to_settle(time_constants)
+method. acquire(duration=None, settling_time_constants=None) validates the request
+before waiting, then calls that method for either acquisition mode. None selects
+the adapter recommendation for the complete active filter chain. A positive finite
+value overrides the nominal low-pass time-constant multiplier; the adapter also
+accounts for additional active stages. Zero skips all settling and does not invoke
+the hook. Negative/nonfinite values and booleans are rejected. Every requested
+wait is full length from invocation; no cached settings or elapsed-time tracking
+are used. Failure to settle prevents sample collection. The host started_at field
+marks recording after settling. The override is saved in record.settings.
+
+```python
+record = lock_in.acquire(duration=2.0)  # Recommended settling, then recording.
+record = lock_in.acquire(duration=2.0, settling_time_constants=12)
+next_record = lock_in.acquire(duration=2.0, settling_time_constants=0)
+```
+
+Only use zero when intentionally accepting responsibility for signal stability.
+There is no public wait_to_settle() command or separate settle boolean.
+
+Synchronous/sinc filtering is explicitly configured through the optional
+synchronous_filter_enabled property. Its native enable request may be true even
+when hardware frequency gating makes the filter inactive. The optional read-only
+synchronous_filter_active property reports actual activity. Adapters exposing
+enablement must expose readable activity so acquisition can record both states.
+Reuse the role's optional-property metadata when implementing the getter/setter.
+Unsupported adapters advertise neither capability and no false state is invented.
+Acquisition never automatically toggles the filter.
+
+Supported enable/activity values are read after settling and saved under their
+names in record.settings (and therefore JSON). They are checked again after
+recording; changes invalidate the record rather than labeling a mixed-filter
+record with one state. Concrete settling implementations must account for active
+synchronous/sinc filtering, including native frequency/reference-mode behaviour.
+Noise bandwidth and attenuation diagnostics still describe the RC stages only;
+they do not claim to model the complete active chain.
 
 Run `python examples/lock_in_acquisition.py` for a synthetic, hardware-free
 example of immutable filter assignment, both acquisition modes, and saving. It returns

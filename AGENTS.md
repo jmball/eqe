@@ -67,6 +67,10 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   in seconds per stage and integer order. Assign whole configurations to validate
   and write through the adapter; use `dataclasses.replace()` for field changes. `acquire(duration=None)` returns one pair; positive
   durations return complete regular X/Y records with shared rate selection.
+  Acquire includes private adapter settling: settling_time_constants=None uses
+  the recommendation, positive values override it, and zero skips the wait.
+  Optional synchronous-filter enable/activity states are recorded when supported;
+  configuration is explicit, and active state is read-only.
   Keep full data and settings for offline uncertainty analysis. New acquisition
   and filter modules use the standard library; legacy NumPy/SciPy remain.
 

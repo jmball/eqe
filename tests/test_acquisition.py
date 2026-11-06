@@ -148,7 +148,7 @@ class AcquisitionTests(unittest.TestCase):
                 assert attenuation is not None
                 self.assertGreater(attenuation, 0)
         self.assertEqual(lockin.ranges, 0)
-        self.assertEqual(lockin.settling_requests, [])
+        self.assertEqual(lockin.settling_requests, [None, None, None])
 
     def test_fractional_duration_and_single_sample_modes(self):
         """Round up timed samples and preserve the distinction from snapshots."""

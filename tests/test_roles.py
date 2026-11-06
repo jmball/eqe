@@ -83,7 +83,7 @@ class TestLockIn(LockIn):
         """
         return 16383
 
-    def wait_to_settle(self, time_constants: float | None = None) -> None:
+    def _wait_to_settle(self, time_constants: float | None = None) -> None:
         """Record settling requests without sleeping in the test double.
 
         Parameters
@@ -273,6 +273,8 @@ class RoleTests(unittest.TestCase):
             "input_grounding": (InputGrounding, None),
             "reference_source": (ReferenceSource, None),
             "harmonic": (int, None),
+            "synchronous_filter_enabled": (bool, None),
+            "synchronous_filter_active": (bool, None),
         }
         lockin = TestLockIn()
         for name, (dtype, unit) in expected.items():
@@ -416,7 +418,7 @@ class RoleTests(unittest.TestCase):
         lockin.auto_range()
         self.assertEqual(lockin.ranges, 1)
         self.assertEqual(lockin.acquisitions, 1)
-        self.assertEqual(lockin.settling_requests, [])
+        self.assertEqual(lockin.settling_requests, [None])
         self.assertEqual(lockin.acquire().x, before.x)
         self.assertEqual(lockin.ranges, 1)
         for name in ("sensitivity", "input_range", "reserve_mode"):
@@ -442,11 +444,13 @@ class RoleTests(unittest.TestCase):
     def test_adapter_implements_settling_without_a_recommendation_property(self):
         """Allow an adapter to own settling without exposing a default multiplier."""
         lockin = TestLockIn()
-        lockin.wait_to_settle()
-        lockin.wait_to_settle(time_constants=2)
+        lockin.acquire()
+        lockin.acquire(settling_time_constants=2)
+        lockin.acquire(settling_time_constants=0)
         self.assertEqual(lockin.settling_requests, [None, 2])
+        self.assertFalse(hasattr(lockin, "wait_to_settle"))
         self.assertFalse(hasattr(lockin, "recommended_settling_time_constants"))
-        self.assertEqual(lockin.acquisitions, 0)
+        self.assertEqual(lockin.acquisitions, 3)
         self.assertEqual(lockin.ranges, 0)
 
     def test_acquisition_is_one_independent_reading(self):

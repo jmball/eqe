@@ -8,6 +8,7 @@ from abc import abstractmethod
 from dataclasses import replace
 from enum import Enum
 from math import ceil, isfinite
+from numbers import Real
 from time import time
 
 from .acquisition import LockInAcquisition
@@ -51,10 +52,11 @@ class LockIn(Instrument):
     """Coordinate X/Y sampling while adapters supply hardware operations.
 
     Callers explicitly configure low_pass_filter and other supported properties,
-    optionally auto_range(), wait_to_settle(), then acquire(). A None duration
+    optionally auto_range(), then acquire(). Acquisition settles by default using
+    the adapter recommendation; settling_time_constants=0 skips that wait. A None duration
     selects one fresh filtered X/Y pair. Positive durations select regular
     instrument-timed samples, preserving the full record for offline analysis.
-    Acquisition never automatically ranges, waits for settling, or changes filters.
+    Acquisition never automatically ranges or changes filter settings.
 
     The common acquire() selects the highest supported rate fitting the adapter's
     capacity, and checks the returned count and timing. Streaming adapters expose
@@ -70,7 +72,8 @@ class LockIn(Instrument):
 
     Other setup properties are optional instrument attributes. Unsupported
     declarations are absent on instances. Sensitivity, range, and reserve remain
-    adapter-specific. Synchronous filtering is outside this interface for now.
+    adapter-specific. Optional synchronous-filter controls remain separate from
+    the RC configuration. Acquisition records supported enable and activity states.
 
     Attributes
     ----------
@@ -91,6 +94,12 @@ class LockIn(Instrument):
         Optional internal or external reference selection.
     harmonic : int
         Optional detection harmonic; one selects the fundamental.
+    synchronous_filter_enabled : bool
+        Optional configured enable setting. Hardware may gate actual activity by
+        frequency even when enabled. Assignment is explicit, not automatic.
+    synchronous_filter_active : bool
+        Optional read-only actual activity, including native frequency gating.
+        Adapters exposing enablement must also expose this state for recording.
     """
 
     @instrument_attribute(InputMode, optional=True)
@@ -153,6 +162,32 @@ class LockIn(Instrument):
         """
         ...
 
+    @instrument_attribute(bool, optional=True)
+    @abstractmethod
+    def synchronous_filter_enabled(self) -> bool:
+        """Read the optional configured synchronous or sinc filter enable setting.
+
+        Returns
+        -------
+        bool
+            Native enable request, which does not guarantee activity at every
+            frequency. Concrete adapters add a setter for user configuration.
+        """
+        ...
+
+    @instrument_attribute(bool, optional=True)
+    @abstractmethod
+    def synchronous_filter_active(self) -> bool:
+        """Read whether the optional synchronous or sinc filter is actually active.
+
+        Returns
+        -------
+        bool
+            Actual activity considering frequency, reference mode, and native
+            gating. Implement as read-only; do not infer it from enablement alone.
+        """
+        ...
+
     @instrument_attribute(RCFilter)
     @abstractmethod
     def low_pass_filter(self) -> RCFilter:
@@ -204,8 +239,13 @@ class LockIn(Instrument):
         """
         ...
 
-    def acquire(self, duration: float | None = None) -> LockInAcquisition:
-        """Record one pair or a complete regular record, without settling or ranging.
+    def acquire(
+        self,
+        duration: float | None = None,
+        *,
+        settling_time_constants: float | None = None,
+    ) -> LockInAcquisition:
+        """Settle, then record one pair or a regular record without changing settings.
 
         For timed records choose the highest supported rate fitting capacity.
         Do not change the filter or silently truncate, wrap, or decimate samples.
@@ -219,6 +259,13 @@ class LockIn(Instrument):
             transfer. None takes one filtered X/Y pair. Zero is invalid.
             Count is ceil(duration * rate); nominal time is count / rate,
             while first-to-last sample span is (count - 1) / rate.
+        settling_time_constants : float or None, optional
+            Nonnegative multiplier passed to the adapter's private settling
+            method. None selects its recommendation for the complete active
+            filter chain. Zero skips settling entirely. Positive overrides use
+            the nominal low-pass time constant; the adapter also accounts for
+            additional active filter stages. Every call waits afresh, without
+            tracking earlier changes or elapsed time.
 
         Returns
         -------
@@ -229,13 +276,22 @@ class LockIn(Instrument):
         Raises
         ------
         TypeError
-            If duration is not a real number or is a boolean.
+            If duration or settling_time_constants has an invalid type.
         ValueError
-            If duration is invalid or no supported rate fits capacity.
+            If duration/settling override is invalid or no supported rate fits capacity.
         RuntimeError
             If capabilities are invalid, or data count/rate/settings do not match.
             Adapters also raise for loss, overflow, overload, or incomplete records.
         """
+        if settling_time_constants is not None:
+            if isinstance(settling_time_constants, bool) or not isinstance(
+                settling_time_constants, Real
+            ):
+                raise TypeError("settling_time_constants must be a real number or None")
+            if not isfinite(settling_time_constants) or settling_time_constants < 0:
+                raise ValueError(
+                    "settling_time_constants must be finite and nonnegative"
+                )
         rate = None
         count = 1
         if duration is not None:
@@ -263,14 +319,25 @@ class LockIn(Instrument):
             count = ceil(duration * rate)
             if count > capacity:
                 raise ValueError("Rounded sample count exceeds buffer capacity")
+        if (
+            "synchronous_filter_enabled" in self.attributes
+            and "synchronous_filter_active" not in self.attributes
+        ):
+            raise RuntimeError(
+                "Synchronous filter enablement requires readable active state"
+            )
+        if settling_time_constants != 0:
+            self._wait_to_settle(settling_time_constants)
         low_pass = self.low_pass_filter
-        common_settings = {}
+        common_settings = {"settling_time_constants": settling_time_constants}
         for name in (
             "input_mode",
             "input_coupling",
             "input_grounding",
             "reference_source",
             "harmonic",
+            "synchronous_filter_enabled",
+            "synchronous_filter_active",
         ):
             if name in self.attributes:
                 value = getattr(self, name)
@@ -285,6 +352,11 @@ class LockIn(Instrument):
             )
         if self.low_pass_filter != low_pass:
             raise RuntimeError("Low-pass configuration changed during acquisition")
+        for name in ("synchronous_filter_enabled", "synchronous_filter_active"):
+            if name in common_settings and getattr(self, name) != common_settings[name]:
+                raise RuntimeError(
+                    "Synchronous filter state changed during acquisition"
+                )
         detection_frequency = result.detection_frequency
         if detection_frequency is None and result.reference_frequency is not None:
             harmonic = common_settings.get("harmonic", result.settings.get("harmonic"))
@@ -346,8 +418,8 @@ class LockIn(Instrument):
         Report failure if usable acquisition settings cannot be established.
 
         This command does not enable continuous ranging, change measurement
-        units, acquire a returned reading, or perform the caller's final settling
-        wait. Call wait_to_settle() explicitly before subsequent acquisition.
+        units, acquire a returned reading, or perform final signal settling.
+        Subsequent acquire() performs settling unless explicitly disabled.
         Implementation-specific sampling for range selection is permitted.
 
         Raises
@@ -358,12 +430,15 @@ class LockIn(Instrument):
         """
 
     @abstractmethod
-    def wait_to_settle(self, time_constants: float | None = None) -> None:
-        """Wait a full duration from invocation without checking signal stability.
+    def _wait_to_settle(self, time_constants: float | None = None) -> None:
+        """Wait for the complete active filter chain before sample collection.
 
-        Concrete adapters implement the delay and choose the instrument's
-        recommended multiplier internally when none is supplied. Wait the full
-        duration from invocation without changing settings or acquiring data.
+        Called by acquire() for None or a positive, finite time_constants value.
+        None selects the instrument recommendation using all active stages,
+        including synchronous/sinc filtering. Positive values override the nominal
+        low-pass multiplier; account for additional stages as appropriate. Wait
+        the full delay from invocation without changing settings or acquiring
+        data. Zero is handled by acquire() and does not call this method.
 
         Parameters
         ----------

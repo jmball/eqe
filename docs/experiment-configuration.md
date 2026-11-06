@@ -12,7 +12,10 @@ repository provides role interfaces and hardware-free examples, not a production
 SR830 adapter or a migrated experiment routine. The new acquisition interface
 still automatically chooses the highest advertised rate that fits capacity;
 user-selected sampling and a configured record-size limit have been discussed but
-are not implemented. Sampling-rate examples below describe instrument settings,
+are not implemented. Acquisition now includes the adapter's recommended settling
+wait by default; settling_time_constants overrides that recommendation and zero
+skips waiting. Synchronous-filter enablement is explicit and optional, with its
+actual activity recorded when supported. Sampling-rate examples below describe instrument settings,
 not working TOML options. The legacy scan is a separate workflow. See the
 [instrument interfaces guide](instruments.md) for implementation details.
 

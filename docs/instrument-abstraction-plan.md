@@ -213,11 +213,13 @@ Do not claim that unsupported physical outputs have been disabled.
   order), with seconds per stage and a positive integer number of stages.
   RCFilter is immutable. Whole-value assignment validates and updates the adapter;
   dataclasses.replace() constructs modified values without instrument I/O.
-  Other filter types and synchronous filtering remain follow-up work.
+  Other filter types remain follow-up work. Optional synchronous/sinc enable and
+  read-only active state are separate properties; record supported states.
 - Sensitivity, input range, and reserve mode are not common role properties.
   Concrete adapters handle native ranging controls through one-time auto_range(),
   checking overload and reporting failure without changing measurement units.
-- Acquisition, autoranging, and settling are independent commands.
+- Autoranging is explicit. Acquisition includes settling, through a private
+  concrete-adapter method, before snapshots or timed recording.
 - acquire(duration=None) returns one fresh X/Y pair; positive durations return
   complete regular instrument-timed samples. Shared acquisition code selects the
   highest supported rate fitting the adapter's usable capacity; no public plan
@@ -232,10 +234,11 @@ Do not claim that unsupported physical outputs have been disabled.
   required inputs are unknown. Save diagnostics with units for offline analysis.
 - Ideal RC attenuation at Nyquist is a diagnostic. An acceptable aliasing rejection
   threshold has not been selected; filters are not automatically changed.
-- `wait_to_settle(time_constants=...)` blocks for that multiple of the current
-  time constant. If omitted, use the instrument's recommended multiplier for its
-  current filter configuration, including slope. Always wait the full duration
-  from invocation. Do not detect signal stability, acquire, or change settings.
+- acquire(..., settling_time_constants=None) uses the adapter recommendation for
+  the complete active filter chain. Positive finite values override the nominal
+  low-pass multiplier; zero skips all settling. The private _wait_to_settle()
+  implements the delay, including additional active stages. Wait afresh on every
+  call without tracking elapsed time, detecting stability, or changing settings.
 
 ### Monochromator
 
@@ -291,7 +294,7 @@ The experiment, not a factory or multiplexor adapter, coordinates instruments:
 5. Configure its requested bias and LED settings explicitly.
 6. Enable bias where supported and enable requested LEDs. Without bias-enable
    control, apply requested voltage directly after switching.
-7. Wait for lock-in settling, then acquire.
+7. Acquire; the adapter waits for settling before collecting samples.
 
 Session cleanup remains available independently of measurement sequencing.
 
