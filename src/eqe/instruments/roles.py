@@ -19,7 +19,7 @@ from .filters import RCFilter, positive_number
 
 
 class Coupling(str, Enum):
-    """AC/DC input coupling modes for lock-in and transimpedance amplifiers."""
+    """AC/DC coupling modes for lock-in inputs and current-to-voltage converters."""
 
     AC = "ac"
     DC = "dc"
@@ -49,7 +49,7 @@ class ReferenceSource(str, Enum):
     EXTERNAL = "external"
 
 
-class LockIn(Instrument):
+class LockInAmplifier(Instrument):
     """Coordinate X/Y sampling while adapters supply hardware operations.
 
     Callers explicitly configure low_pass_filter and other supported properties,
@@ -94,7 +94,7 @@ class LockIn(Instrument):
     input_mode : InputMode
         Optional single-ended or differential input selection.
     input_coupling : Coupling
-        Optional AC/DC voltage input coupling, separate from TIA coupling.
+        Optional AC/DC voltage input coupling, separate from current-to-voltage conversion coupling.
     input_grounding : InputGrounding
         Optional grounded or floating shield connection, as documented by adapter.
     reference_source : ReferenceSource
@@ -639,20 +639,22 @@ def wavelength_position(wavelength: float, thresholds: tuple[float, ...]) -> int
     return 1 + sum(value < wavelength for value in thresholds)
 
 
-class TIA(Instrument):
+class CurrentToVoltageConverter(Instrument):
     """Define the interface for converting DUT current to lock-in input voltage.
 
-    A transimpedance amplifier (TIA) receives current from the device under test
-    (DUT) and supplies a voltage signal to the lock-in amplifier. Concrete adapters
-    expose the controls their implementation supports, including fixed read-only
-    values for passive amplifiers. Callers inspect metadata before using optional
-    controls; this base does not create properties for unsupported capabilities.
+    Implementations receive current from the device under test (DUT) and provide
+    a voltage signal to the lock-in amplifier. They can use an active transimpedance
+    amplifier, a passive shunt resistor, or an SMU-based arrangement. Concrete
+    adapters expose supported controls and known fixed read-only conversion gain.
+    Callers inspect metadata before using optional controls; unsupported properties
+    are absent. Passive implementations must document loading and the frequency
+    range over which their stated conversion gain applies.
 
     Subclasses implement the inherited initialization contract and their supported
     properties. Assigning bias must wait for the voltage change to complete.
     Setting bias_enabled to false opens the DUT circuit without changing the
     configured bias value; setting bias to zero is a separate operation. There
-    is no attribute for powering the amplifier electronics on or off.
+    is no separate attribute for powering converter electronics on or off.
 
     The supplied cleanup() attempts zero bias followed by opening the circuit,
     skipping absent or read-only controls and continuing if an operation fails.
@@ -660,7 +662,8 @@ class TIA(Instrument):
     Attributes
     ----------
     gain : float
-        Current-to-voltage conversion gain in volts per ampere, when known.
+        Effective current-to-voltage conversion gain in volts per ampere, when known.
+        For an ideal unloaded shunt, its numerical value equals resistance in ohms.
     coupling : Coupling
         AC or DC coupling selection, when supported.
     bias : float
@@ -679,7 +682,7 @@ class TIA(Instrument):
     bias_enabled: bool
 
     def cleanup(self) -> None:
-        """Disable bias and set its value to zero where those attributes exist."""
+        """Set writable bias to zero, then open the circuit where supported."""
         self._cleanup_values({"bias": 0.0, "bias_enabled": False})
 
 
@@ -710,7 +713,7 @@ class Chopper(Instrument):
         self._cleanup_values({"enabled": False})
 
 
-class LEDOutput(Instrument):
+class LEDDriver(Instrument):
     """Define the interface for one independently controlled LED driver output.
 
     Each adapter represents a single logical output, such as a named bias light,

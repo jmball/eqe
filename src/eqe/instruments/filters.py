@@ -31,7 +31,7 @@ def positive_number(value: float, name: str) -> float:
 class RCFilter:
     """Describe cascaded RC stages independently of an instrument connection.
 
-    Read or assign a complete configuration through LockIn.low_pass_filter.
+    Read or assign a complete configuration through LockInAmplifier.low_pass_filter.
     Use dataclasses.replace() to create a changed value before assignment.
     Values are immutable and can be retained directly in acquisition records.
     The time_constant field metadata declares unit="s" for dataclass inspection.

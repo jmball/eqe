@@ -105,7 +105,7 @@ class InstrumentAttribute(Generic[T]):
     Adapter authors create these objects by putting @instrument_attribute above
     a getter method, in the same place they would normally put @property. They
     can add a write handler with @name.setter. Callers then read or assign the
-    property normally, for example tia.gain or tia.gain = 1e6.
+    property normally, for example converter.gain or converter.gain = 1e6.
 
     This class is a Python descriptor: an object whose __get__ and __set__ methods
     handle reading and assigning an attribute on another object. Those methods

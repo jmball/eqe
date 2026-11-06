@@ -10,11 +10,17 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from eqe.instruments import LockIn, LockInAcquisition, Mode, RCFilter, validate_fields
+from eqe.instruments import (
+    LockInAcquisition,
+    LockInAmplifier,
+    Mode,
+    RCFilter,
+    validate_fields,
+)
 from eqe.instruments.filters import positive_number
 
 
-class DemoLockIn(LockIn):
+class DemoLockInAmplifier(LockInAmplifier):
     """Supply fixed synthetic samples through the shared acquisition interface."""
 
     def __init__(self, *, max_record_samples: int | None = None):
@@ -35,7 +41,7 @@ class DemoLockIn(LockIn):
         self._filter = RCFilter(0.1, 4)
         self._connected = False
 
-    @LockIn.low_pass_filter.getter
+    @LockInAmplifier.low_pass_filter.getter
     def low_pass_filter(self) -> RCFilter:
         """Read an immutable configuration value.
 
@@ -66,7 +72,7 @@ class DemoLockIn(LockIn):
             raise ValueError("Unsupported filter time constant or order")
         self._filter = value
 
-    @LockIn.sample_rate.getter
+    @LockInAmplifier.sample_rate.getter
     def sample_rate(self) -> float:
         """Read the current synthetic sampling rate.
 
@@ -162,7 +168,7 @@ def main() -> None:
     with Path(__file__).with_suffix(".toml").open("rb") as config_file:
         config = tomllib.load(config_file)
     validate_fields(config["properties"], {}, {"max_record_samples": int})
-    lock_in = DemoLockIn(
+    lock_in = DemoLockInAmplifier(
         max_record_samples=config["properties"].get("max_record_samples")
     )
     lock_in.initialize()

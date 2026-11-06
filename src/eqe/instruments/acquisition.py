@@ -231,7 +231,7 @@ class LockInAcquisition:
     ) -> None:
         """Save all samples and metadata as JSON, refusing to overwrite a file.
 
-        The experiment supplies wavelength, DUT, and TIA information through
+        The experiment supplies wavelength, DUT, and CurrentToVoltageConverter information through
         metadata. Instrument acquisition never writes a file automatically.
         The format has a version field to support future offline readers.
 

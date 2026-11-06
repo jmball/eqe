@@ -7,12 +7,12 @@ import unittest
 from pathlib import Path
 from typing import Any, cast
 
-from test_roles import TestLockIn
+from test_roles import TestLockInAmplifier
 
-from eqe.instruments import LockIn, LockInAcquisition
+from eqe.instruments import LockInAcquisition, LockInAmplifier
 
 
-class SynchronousLockIn(TestLockIn):
+class SynchronousLockInAmplifier(TestLockInAmplifier):
     """Fake native gating distinguishes configured enablement from activity."""
 
     def __init__(self):
@@ -24,7 +24,7 @@ class SynchronousLockIn(TestLockIn):
         self.fail_settling = False
         self.change_activity = False
 
-    @LockIn.synchronous_filter_enabled.getter
+    @LockInAmplifier.synchronous_filter_enabled.getter
     def synchronous_filter_enabled(self) -> bool:
         """Read the native configured setting.
 
@@ -47,7 +47,7 @@ class SynchronousLockIn(TestLockIn):
         self.events.append(("configure", value))
         self._sync_enabled = value
 
-    @LockIn.synchronous_filter_active.getter
+    @LockInAmplifier.synchronous_filter_active.getter
     def synchronous_filter_active(self) -> bool:
         """Read native gating without changing the requested setting.
 
@@ -101,7 +101,7 @@ class SettlingTests(unittest.TestCase):
         for duration in (None, 0.01):
             for override in (None, 2.5, 0):
                 with self.subTest(duration=duration, override=override):
-                    lockin = SynchronousLockIn()
+                    lockin = SynchronousLockInAmplifier()
                     result = lockin.acquire(duration, settling_time_constants=override)
                     if override == 0:
                         self.assertEqual(lockin.events, [("read", len(result.x))])
@@ -118,7 +118,7 @@ class SettlingTests(unittest.TestCase):
 
     def test_invalid_override_or_capacity_does_not_wait_or_read(self):
         """Reject invalid requests before hardware preparation or sample collection."""
-        lockin = SynchronousLockIn()
+        lockin = SynchronousLockInAmplifier()
         for value in (-1, math.inf, math.nan):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 lockin.acquire(settling_time_constants=value)
@@ -131,7 +131,7 @@ class SettlingTests(unittest.TestCase):
 
     def test_failed_settling_never_starts_acquisition(self):
         """Propagate settling failure before reading any samples."""
-        lockin = SynchronousLockIn()
+        lockin = SynchronousLockInAmplifier()
         lockin.fail_settling = True
         with self.assertRaisesRegex(RuntimeError, "settling failed"):
             lockin.acquire(0.01)
@@ -139,7 +139,7 @@ class SettlingTests(unittest.TestCase):
 
     def test_enabled_and_active_states_are_recorded_without_automatic_writes(self):
         """Keep enabled-but-inactive state distinct and preserve it in saved data."""
-        lockin = SynchronousLockIn()
+        lockin = SynchronousLockInAmplifier()
         lockin.synchronous_filter_enabled = True
         lockin.events.clear()
         record = lockin.acquire(0.01)
@@ -164,7 +164,7 @@ class SettlingTests(unittest.TestCase):
 
     def test_activity_change_invalidates_the_record(self):
         """Reject a record that cannot be described by its initial filter state."""
-        lockin = SynchronousLockIn()
+        lockin = SynchronousLockInAmplifier()
         lockin.synchronous_filter_enabled = True
         lockin.change_activity = True
         with self.assertRaisesRegex(RuntimeError, "state changed"):
@@ -172,7 +172,7 @@ class SettlingTests(unittest.TestCase):
 
     def test_unsupported_properties_are_not_fabricated(self):
         """Leave absent synchronous controls out of metadata and saved settings."""
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         record = lockin.acquire()
         self.assertNotIn("synchronous_filter_active", lockin.attributes)
         self.assertNotIn("synchronous_filter_active", record.settings)
@@ -180,7 +180,7 @@ class SettlingTests(unittest.TestCase):
 
     def test_enablement_requires_a_readable_active_state(self):
         """Reject incomplete adapter support before settling or recording."""
-        lockin = SynchronousLockIn()
+        lockin = SynchronousLockInAmplifier()
         lockin.omit_attribute("synchronous_filter_active")
         with self.assertRaisesRegex(RuntimeError, "requires readable active state"):
             lockin.acquire()

@@ -282,7 +282,13 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
         )
 
     roles: dict[str, str] = {}
-    allowed_roles = {"lockin", "monochromator", "tia", "chopper", "multiplexor"}
+    allowed_roles = {
+        "lock_in_amplifier",
+        "monochromator",
+        "current_to_voltage_converter",
+        "chopper",
+        "multiplexor",
+    }
     for role, instrument in role_table.items():
         if role not in allowed_roles:
             raise ValueError(

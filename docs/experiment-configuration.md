@@ -24,7 +24,7 @@ corresponding concrete adapter. The legacy scan remains separate. See the
 
 | Setting | Meaning | Increasing it generally does this |
 | --- | --- | --- |
-| Chopper frequency, Hz | Rate of optical modulation at the DUT | Moves detection away from slow noise, but can expose DUT/TIA bandwidth limits |
+| Chopper frequency, Hz | Rate of optical modulation at the DUT | Moves detection away from slow noise, but can expose DUT/converter bandwidth limits |
 | Time constant, s | Response time of each RC filter stage | Reduces white noise and ripple, but lengthens settling |
 | Filter order | Number of cascaded RC stages | Improves high-frequency rejection, but lengthens settling at the same time constant |
 | Sample rate, samples/s | Rate at which filtered X/Y values enter the recorded data | Resolves faster output changes and reduces aliasing, while increasing data volume |
@@ -45,9 +45,9 @@ gain/reserve restrictions can affect the available time constant.
 ## Choose a chopper frequency that the measurement chain can follow
 
 A frequency of a few hundred hertz can be a useful trial point where the chopper,
-DUT, TIA, and reference connection support it. It is a starting point to test, not
+DUT, converter, and reference connection support it. It is a starting point to test, not
 a requirement. Increasing frequency can move detection out of a noisy low-frequency
-region. Eventually the DUT or TIA response may attenuate or phase-shift the signal.
+region. Eventually the DUT or converter response may attenuate or phase-shift the signal.
 A quieter reading at that point may simply be a smaller signal.
 
 At representative wavelengths, change chopper frequency and compare amplitude and
@@ -240,7 +240,7 @@ Where supported by the optical system, try fundamental detection at 288 Hz,
 Allow approximately 3.31 s for settling plus recording, before other overhead.
 This trial's 2 s record is not the 6.180 s equal-noise comparison above.
 
-1. Check optical alignment, DUT bias, TIA gain/bandwidth, reference lock, and input
+1. Check optical alignment, DUT bias, converter gain/bandwidth, reference lock, and input
    configuration. Remove overload before evaluating precision.
 2. At representative bright and weak wavelengths, inspect X/Y histories and
    repeat points. After a large wavelength step, verify that extending the wait
@@ -257,7 +257,7 @@ This trial's 2 s record is not the 6.180 s equal-noise comparison above.
 At every wavelength save the complete X/Y/time record, means, derived magnitude
 and phase, actual sample rate and count, actual reference/detection frequencies,
 filter settings and diagnostics, and timestamp provenance. Also retain wavelength,
-DUT identity, TIA gain/bias, input/ranging settings, chopper settings, and synchronous
+DUT identity, converter gain/bias, input/ranging settings, chopper settings, and synchronous
 filter state. For a one-shot run, save the same available context and its one pair;
 that point alone cannot supply an empirical standard error. Complete records make
 it possible to revisit noise, drift, and uncertainty without repeating the scan.

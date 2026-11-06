@@ -25,7 +25,7 @@ not introduce simulation physics or coupling between virtual devices.
 
 | Component | Responsibility |
 | --- | --- |
-| Role | Instrument function: lock-in, monochromator, TIA, chopper, LED output, or multiplexor |
+| Role | Instrument function: lock-in, monochromator, current-to-voltage converter, chopper, LED output, or multiplexor |
 | Driver | Existing hardware communication code or virtual-device implementation |
 | Adapter | Presents a role's common interface and translates to a concrete driver |
 | Registry | Explicit Python mapping of driver identifiers to construction and validation definitions |
@@ -85,7 +85,7 @@ configuration data, not pending instrument state. Validate instrument support on
 on explicit property assignment; there is no bulk configure() method or separate
 requested-settings validation workflow.
 
-For example, a manually interchangeable passive TIA can take its fixed gain
+For example, a manually interchangeable passive current-to-voltage converter can take its fixed gain
 from installation properties. Validate the value before connection, establish a
 read-only gain attribute during construction. Experiments can compare this value
 explicitly without I/O. It is immutable for that object's lifetime.
@@ -118,15 +118,15 @@ channel = 1
 current = 0.02
 enabled = false
 
-[instruments.passive_tia]
-driver = "example_passive_tia"
+[instruments.passive_converter]
+driver = "example_passive_converter"
 mode = "hardware"
 
-[instruments.passive_tia.properties]
+[instruments.passive_converter.properties]
 fixed_gain_v_per_a = 1e6
 
 [roles]
-tia = "passive_tia"
+current_to_voltage_converter = "passive_converter"
 ```
 
 Validate keys, types, required fields, references, and driver-specific constraints
@@ -176,7 +176,7 @@ pretend to switch among several DUTs.
 Hardware failures never silently select another mode. Mixed hardware and virtual
 setups are permitted only through explicit configuration. Expose each role's mode
 so future measurement output records modes and marks runs containing simulation.
-Do not couple virtual devices: changing virtual TIA gain does not change virtual
+Do not couple virtual devices: changing virtual current-to-voltage converter gain does not change virtual
 lock-in readings. Reuse the user's existing virtual implementations through
 adapters where needed. Production mode implementations remain follow-up work.
 
@@ -199,7 +199,7 @@ Preserve the original error and report cleanup failures alongside it. Exact erro
 aggregation and lifecycle method names beyond the agreed commands are left to
 implementation.
 
-Cleanup behavior is role-specific: disable LED outputs, set controllable TIA bias
+Cleanup behavior is role-specific: disable LED outputs, set controllable current-to-voltage converter bias
 to zero and open its circuit where supported, and stop a controllable chopper.
 Do not claim that unsupported physical outputs have been disabled.
 
@@ -291,9 +291,12 @@ without resetting instrument settings.
   wavelength thresholds. Include their movement in completion handling.
 - Retain explicit grating and filter properties where supported.
 
-### Transimpedance amplifier
+### Current-to-voltage converter
 
 - Converts DUT current to lock-in input voltage; gain is in V/A.
+- Covers active transimpedance amplifiers, passive shunt resistors, and SMU-based
+  conversion. A passive unloaded shunt has gain numerically equal to resistance
+  in ohms. Document loading/frequency limits; do not imply active amplification.
 - Supported attributes include gain, AC/DC coupling, DUT bias, and remote sense.
   Fixed, absent, and adjustable capabilities follow the common attribute model.
 - `bias` assignment blocks until the voltage change completes.
@@ -332,7 +335,7 @@ These inform interfaces but are not a request to rewrite `scan()` in phase one.
 The experiment, not a factory or multiplexor adapter, coordinates instruments:
 
 1. Disable the run's LED outputs.
-2. Set TIA bias explicitly to zero and wait for assignment to complete.
+2. Set current-to-voltage converter bias explicitly to zero and wait for assignment to complete.
 3. Open the bias circuit if `bias_enabled` is writable.
 4. Select the next DUT and wait for switching completion.
 5. Configure its requested bias and LED settings explicitly.

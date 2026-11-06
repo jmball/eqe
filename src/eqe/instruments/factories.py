@@ -11,7 +11,14 @@ from typing import Any, Generic, TypeVar
 
 from .base import Instrument, Resource
 from .config import InstrumentConfig, Mode, ResourceConfig
-from .roles import TIA, Chopper, LEDOutput, LockIn, Monochromator, Multiplexor
+from .roles import (
+    Chopper,
+    CurrentToVoltageConverter,
+    LEDDriver,
+    LockInAmplifier,
+    Monochromator,
+    Multiplexor,
+)
 
 AdapterT = TypeVar("AdapterT", bound=Instrument)
 C = TypeVar("C")
@@ -130,7 +137,7 @@ class Registry(Generic[AdapterT]):
         if not isinstance(mode, Mode):
             raise TypeError("Driver mode must be a Mode enum")
         if (
-            issubclass(self.instrument_type, LEDOutput)
+            issubclass(self.instrument_type, LEDDriver)
             and resource_type
             and channel is None
         ):
@@ -389,39 +396,45 @@ class Registries:
     ----------
     resources : ResourceRegistry, optional
         Registry for shared resources.
-    lockin : Registry, optional
+    lock_in_amplifier : Registry, optional
         Lock-in adapter registry.
     monochromator : Registry, optional
         Monochromator adapter registry.
-    tia : Registry, optional
-        Transimpedance amplifier adapter registry.
+    current_to_voltage_converter : Registry, optional
+        Current-to-voltage converter adapter registry.
     chopper : Registry, optional
         Chopper adapter registry.
     multiplexor : Registry, optional
         Multiplexor adapter registry.
-    leds : Registry, optional
+    led_drivers : Registry, optional
         LED output adapter registry.
     """
 
     resources: ResourceRegistry = field(default_factory=ResourceRegistry)
-    lockin: Registry[LockIn] = field(default_factory=lambda: Registry(LockIn))
+    lock_in_amplifier: Registry[LockInAmplifier] = field(
+        default_factory=lambda: Registry(LockInAmplifier)
+    )
     monochromator: Registry[Monochromator] = field(
         default_factory=lambda: Registry(Monochromator)
     )
-    tia: Registry[TIA] = field(default_factory=lambda: Registry(TIA))
+    current_to_voltage_converter: Registry[CurrentToVoltageConverter] = field(
+        default_factory=lambda: Registry(CurrentToVoltageConverter)
+    )
     chopper: Registry[Chopper] = field(default_factory=lambda: Registry(Chopper))
     multiplexor: Registry[Multiplexor] = field(
         default_factory=lambda: Registry(Multiplexor)
     )
-    leds: Registry[LEDOutput] = field(default_factory=lambda: Registry(LEDOutput))
+    led_drivers: Registry[LEDDriver] = field(
+        default_factory=lambda: Registry(LEDDriver)
+    )
 
 
-def create_lockin(
+def create_lock_in_amplifier(
     name: str,
     config: InstrumentConfig,
-    registry: Registry[LockIn],
+    registry: Registry[LockInAmplifier],
     resource: Resource | None = None,
-) -> LockIn:
+) -> LockInAmplifier:
     """Create a lock-in adapter through its role registry.
 
     Parameters
@@ -430,14 +443,14 @@ def create_lockin(
         Logical instrument name.
     config : InstrumentConfig
         Instrument driver configuration.
-    registry : Registry[LockIn]
+    registry : Registry[LockInAmplifier]
         Registry containing the configured driver.
     resource : Resource or None, optional
         Borrowed resource required by the driver, if any.
 
     Returns
     -------
-    LockIn
+    LockInAmplifier
         Disconnected adapter with validated installation properties; defaults are unapplied inputs.
     """
     return registry.create(name, config, resource)
@@ -470,13 +483,13 @@ def create_monochromator(
     return registry.create(name, config, resource)
 
 
-def create_tia(
+def create_current_to_voltage_converter(
     name: str,
     config: InstrumentConfig,
-    registry: Registry[TIA],
+    registry: Registry[CurrentToVoltageConverter],
     resource: Resource | None = None,
-) -> TIA:
-    """Create a transimpedance amplifier adapter through its role registry.
+) -> CurrentToVoltageConverter:
+    """Create a current-to-voltage converter adapter through its role registry.
 
     Parameters
     ----------
@@ -484,14 +497,14 @@ def create_tia(
         Logical instrument name.
     config : InstrumentConfig
         Instrument driver configuration.
-    registry : Registry[TIA]
+    registry : Registry[CurrentToVoltageConverter]
         Registry containing the configured driver.
     resource : Resource or None, optional
         Borrowed resource required by the driver, if any.
 
     Returns
     -------
-    TIA
+    CurrentToVoltageConverter
         Disconnected adapter with validated installation properties; defaults are unapplied inputs.
     """
     return registry.create(name, config, resource)
@@ -524,12 +537,12 @@ def create_chopper(
     return registry.create(name, config, resource)
 
 
-def create_led_output(
+def create_led_driver(
     name: str,
     config: InstrumentConfig,
-    registry: Registry[LEDOutput],
+    registry: Registry[LEDDriver],
     resource: Resource | None = None,
-) -> LEDOutput:
+) -> LEDDriver:
     """Create an LED output adapter through its role registry.
 
     Parameters
@@ -538,14 +551,14 @@ def create_led_output(
         Logical instrument name.
     config : InstrumentConfig
         Instrument driver configuration.
-    registry : Registry[LEDOutput]
+    registry : Registry[LEDDriver]
         Registry containing the configured driver.
     resource : Resource or None, optional
         Borrowed resource required by the driver, if any.
 
     Returns
     -------
-    LEDOutput
+    LEDDriver
         Disconnected adapter with validated installation properties; defaults are unapplied inputs.
     """
     return registry.create(name, config, resource)

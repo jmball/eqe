@@ -18,6 +18,34 @@ hardware:
 python examples/instrument_setup.py
 ```
 
+## Role naming
+
+The public roles are LockInAmplifier, CurrentToVoltageConverter, LEDDriver,
+Monochromator, Chopper, and Multiplexor. CurrentToVoltageConverter covers active
+TIAs, passive shunts, and SMU-based conversion; gain remains in V/A and unsupported
+controls remain absent. Each LEDDriver represents one independently controlled
+logical channel, even when several channels share a physical power supply.
+
+The role API and configuration vocabulary have been renamed together:
+
+| Previous name | Current name |
+| --- | --- |
+| TIA | CurrentToVoltageConverter |
+| LockIn | LockInAmplifier |
+| LEDOutput | LEDDriver |
+| create_tia | create_current_to_voltage_converter |
+| create_lockin | create_lock_in_amplifier |
+| create_led_output | create_led_driver |
+| registries.tia / instruments.tia / roles.tia | current_to_voltage_converter field/key |
+| registries.lockin / instruments.lockin / roles.lockin | lock_in_amplifier field/key |
+| registries.leds / instruments.leds | led_drivers collection |
+| build_instruments(..., led_names=...) | build_instruments(..., led_driver_names=...) |
+
+Update imports, registry access, and role keys together. Logical instrument names
+remain arbitrary; for example, current_to_voltage_converter may select an
+instrument named passive_converter. LockInAcquisition retains its name because
+it represents acquired data. The legacy scan interface is unchanged.
+
 ## Configuration and selection
 
 Load a file with `load_config(path)`, or pass a decoded mapping to `parse_config()`.
@@ -43,15 +71,15 @@ channel = 1
 current = 0.02
 enabled = false
 
-[instruments.tia_a]
-driver = "my_passive_tia"
+[instruments.converter_a]
+driver = "my_passive_converter"
 mode = "hardware"
 
-[instruments.tia_a.properties]
+[instruments.converter_a.properties]
 fixed_gain_v_per_a = 1e6
 
 [roles]
-tia = "tia_a"
+current_to_voltage_converter = "converter_a"
 ```
 
 This is a schema illustration; the driver names require your registrations.
@@ -68,11 +96,11 @@ This is a schema illustration; the driver names require your registrations.
 - `resource` optionally refers to a named shared controller. Register each physical
   connection once; reuse that name across its logical adapters. A passive adapter
   need not reference a resource.
-- Singular roles are `lockin`, `monochromator`, `tia`, `chopper`, and `multiplexor`.
+- Singular roles are `lock_in_amplifier`, `monochromator`, `current_to_voltage_converter`, `chopper`, and `multiplexor`.
   A role maps to one named adapter. Missing roles remain `None` in the collection;
   measurement code must require the roles it needs. A disabled role is an actual
   explicitly registered adapter, rather than `None`.
-- LEDs are selected separately through `led_names`, a list of logical names.
+- LEDs are selected separately through `led_driver_names`, a list of logical names.
   Assembly rejects two selected LED adapters targeting the same channel on the
   same named resource, even if they use different registered drivers. Each LED
   driver supplies a canonical channel identity for that check. Unselected outputs
@@ -88,10 +116,10 @@ provides the dispatch and contracts, not implementations of these modes.
 Use `@instrument_attribute` on a getter and `@name.setter` for adjustable values:
 
 ```python
-from eqe.instruments import TIA, Mode, instrument_attribute
+from eqe.instruments import CurrentToVoltageConverter, Mode, instrument_attribute
 
 
-class PassiveTIA(TIA):
+class PassiveConverter(CurrentToVoltageConverter):
     def __init__(self, name: str, mode: Mode, config):
         super().__init__(name, mode)
         self._gain = config.fixed_gain_v_per_a
@@ -106,7 +134,7 @@ class PassiveTIA(TIA):
 
 Declare optional attributes only if the adapter can provide them. An absent
 attribute is absent from `adapter.attributes`; a known fixed value is read-only.
-The LockIn role declares its common optional settings as real instrument
+The LockInAmplifier role declares its common optional settings as real instrument
 properties with types and units, rather than just annotations. Its declarations
 combine optional=True with an abstract getter: unlike mandatory abstract
 properties, leaving them unimplemented does not prevent construction. They are
@@ -117,7 +145,7 @@ currently document optional names with annotations.
 An adapter can reuse a role declaration's metadata instead of repeating it:
 
 ```python
-@LockIn.input_coupling.getter
+@LockInAmplifier.input_coupling.getter
 def input_coupling(self) -> Coupling:
     return Coupling(self._driver.input_coupling)
 
@@ -148,7 +176,7 @@ silently rounded to an instrument's supported setting.
 
 An adapter can call `update_attribute("bias", minimum=-1.0, maximum=1.0)` for
 instance-specific constraints. Access and dtype cannot be overridden this way.
-Installation-fixed values such as passive TIA gain remain readable without a
+Installation-fixed values such as passive current-to-voltage converter gain remain readable without a
 connection. Constructor validators check those installation parameters. Every
 assignment to a read-only property fails, even if it requests the current value.
 Experiments can compare fixed properties explicitly when they have requirements.
@@ -167,19 +195,19 @@ metadata or impose one connection-state representation on all drivers.
 ## Registries and per-role factories
 
 Create a `Registries()` collection with separate registries for resources, lock-in,
-monochromator, TIA, chopper, multiplexor, and LEDs. Registration is explicit Python;
+monochromator, current-to-voltage converter, chopper, multiplexor, and LEDs. Registration is explicit Python;
 configuration cannot import arbitrary classes.
 
 ```python
-registries.tia.register(
-    "my_passive_tia",
+registries.current_to_voltage_converter.register(
+    "my_passive_converter",
     mode=Mode.HARDWARE,
-    validate=validate_tia_properties,
-    create=lambda name, mode, config, resource: PassiveTIA(name, mode, config),
+    validate=validate_converter_properties,
+    create=lambda name, mode, config, resource: PassiveConverter(name, mode, config),
 )
 ```
 
-`validate_tia_properties` receives a property mapping and returns a frozen
+`validate_converter_properties` receives a property mapping and returns a frozen
 configuration dataclass. The public `validate_fields()` helper checks required
 and optional field names/types; driver validators add domain constraints such as
 finite positive gain. A missing selected dependency raises an error naming the
@@ -191,7 +219,7 @@ borrowing resources additionally declare `resource_type`; LED drivers declare a
 `channel` callback returning a hashable, canonical physical channel identifier:
 
 ```python
-registries.leds.register(
+registries.led_drivers.register(
     "my_led_channel",
     mode=Mode.HARDWARE,
     validate=validate_channel_properties,
@@ -209,11 +237,15 @@ identity, mode, and resource compatibility. Defaults are not checked against har
 Standalone role factories return the adapter directly, for example:
 
 ```python
-tia = create_tia("tia_a", config.instruments["tia_a"], registries.tia)
+converter = create_current_to_voltage_converter(
+    "converter_a",
+    config.instruments["converter_a"],
+    registries.current_to_voltage_converter,
+)
 ```
 
-The other entry points are `create_lockin`, `create_monochromator`, `create_chopper`,
-`create_led_output`, and `create_multiplexor`. Standalone callers own resource
+The other entry points are `create_lock_in_amplifier`, `create_monochromator`, `create_chopper`,
+`create_led_driver`, and `create_multiplexor`. Standalone callers own resource
 connection and adapter initialization/cleanup themselves.
 
 ## Assembly, settings, and sessions
@@ -224,12 +256,12 @@ from typing import cast
 instruments = build_instruments(
     config,
     registries,
-    led_names=["red"],
+    led_driver_names=["red"],
     overrides={"red": {"current": 0.03}},
 )
 
 with InstrumentSession(instruments):
-    for name, led in instruments.leds.items():
+    for name, led in instruments.led_drivers.items():
         settings = instruments.settings[name]
         # Explicit assignments in the order chosen by the experiment.
         led.current = cast(float, settings["current"])
@@ -243,7 +275,7 @@ hint: each property assignment performs runtime validation. Construct enums and
 filter values explicitly from configuration data. Fixed read-only values belong
 in installation properties, not defaults for assignment.
 
-The collection exposes role properties, `leds`, named `adapters`, `resources`,
+The collection exposes role properties, `led_drivers`, named `adapters`, `resources`,
 unapplied input `settings`, `modes`, and `contains_simulation`. Use the last two in future
 measurement provenance; they distinguish disabled adapters from simulated ones.
 
@@ -256,7 +288,7 @@ Cleanup attempts all initialized/partially initialized adapters in reverse order
 then all connected/partially connected resources in reverse order. Adapter
 `cleanup()` must tolerate partial initialization and repeated calls. Resource
 `disconnect()` has the corresponding requirement. Adapters never disconnect a
-borrowed resource. Base TIA cleanup attempts zero bias then open circuit when
+borrowed resource. Base current-to-voltage converter cleanup attempts zero bias then open circuit when
 writable; base LED/chopper cleanup disables their writable outputs. Concrete
 adapters override cleanup when they need additional steps.
 
@@ -307,7 +339,7 @@ sampling configuration.
 | --- | --- | --- |
 | Lock-in | `low_pass_filter` (RC configuration), `sample_rate` (samples/s), read-only `buffer_capacity`, `input_mode`, `input_coupling`, `input_grounding`, `reference_source`, `harmonic`, optional `synchronous_filter_enabled` / read-only `synchronous_filter_active` | `acquire(duration=None)` returns a snapshot or complete `LockInAcquisition`; `auto_range()` adjusts acquisition ranges once; `acquire(..., settling_time_constants=None)` includes the adapter-recommended wait; zero skips it |
 | Monochromator | `wavelength` (nm), `grating`, `filter` | Wavelength assignment selects configured grating/filter and blocks for all movement |
-| TIA | `gain` (V/A), `coupling`, `bias` (V), `bias_enabled`, `remote_sense` | Bias assignment blocks; disabling bias opens the circuit without changing the stored voltage |
+| current-to-voltage converter | `gain` (V/A), `coupling`, `bias` (V), `bias_enabled`, `remote_sense` | Bias assignment blocks; disabling bias opens the circuit without changing the stored voltage |
 | Chopper | `frequency` (Hz), `enabled` | Driver-specific completion; lock-in reference source remains independent |
 | LED output | `current` (A), `voltage_limit` (V), `enabled` | Independent output; disable blocks without resetting siblings |
 | Multiplexor | `selection` (named DUT) | Selection assignment blocks; relay mapping/interlocks belong to the adapter |
@@ -321,7 +353,7 @@ Lock-in configuration properties use the existing optional-attribute strategy:
 concrete adapters declare the supported properties and their limits or choices.
 Grounding describes the input shield connection; each adapter documents its
 electrical meaning, and floating does not imply galvanic isolation. Lock-in
-input coupling is independent of coupling on the external TIA.
+input coupling is independent of coupling on the external current-to-voltage converter.
 
 The common lock-in interface does not expose `sensitivity`, `input_range`, or
 `reserve_mode`. Its one-time `auto_range()` command handles acquisition ranging
@@ -386,7 +418,7 @@ All response calculations include only the modeled RC cascade; additional
 synchronous or advanced filtering is excluded.
 
 Adapters implement the low_pass_filter getter and setter directly. Reuse the
-role metadata with @LockIn.low_pass_filter.getter followed by
+role metadata with @LockInAmplifier.low_pass_filter.getter followed by
 @low_pass_filter.setter, or declare an instrument_attribute(RCFilter) property.
 The getter returns an immutable configuration. The setter checks connection
 state and supported time constants/orders before writing hardware. Acquisition
@@ -395,18 +427,18 @@ reads this same public property; there are no separate filter read/write hooks.
 TOML defaults can contain ordinary input tables:
 
 ```toml
-[instruments.lockin.defaults.low_pass_filter]
+[instruments.lock_in_amplifier.defaults.low_pass_filter]
 type = "rc"
 time_constant = 0.1
 order = 4
 ```
 
-These are not automatically parsed or applied by the LockIn role. Callers
+These are not automatically parsed or applied by the LockInAmplifier role. Callers
 explicitly interpret their expected configuration and assign a value after
 connection, for example:
 
 ```python
-values = instruments.settings["lockin"]["low_pass_filter"]
+values = instruments.settings["lock_in_amplifier"]["low_pass_filter"]
 if values["type"] != "rc":
     raise ValueError("This experiment expects an RC filter")
 lock_in.low_pass_filter = RCFilter(
@@ -434,7 +466,7 @@ recording rate and return sample_rate=None in their result.
 
 Concrete lock-in constructors pass hardware_buffer_capacity (a positive native
 pair capacity, or None for streaming) and optional max_record_samples into
-LockIn.__init__(). The effective buffer_capacity is the minimum supplied ceiling.
+LockInAmplifier.__init__(). The effective buffer_capacity is the minimum supplied ceiling.
 A configured ceiling cannot increase the native capacity. Streaming adapters
 must receive max_record_samples because their complete retained record has no
 fixed onboard limit. Both limits and the effective capacity are read-only and
@@ -446,10 +478,10 @@ For a registered adapter, the configured ceiling belongs to installation
 properties, while sample rate remains an explicitly applied default/input:
 
 ```toml
-[instruments.lockin.properties]
+[instruments.lock_in_amplifier.properties]
 max_record_samples = 4096
 
-[instruments.lockin.defaults]
+[instruments.lock_in_amplifier.defaults]
 sample_rate = 128.0
 ```
 
@@ -521,7 +553,7 @@ assumed simultaneous with each X/Y pair.
 `record.save(path, metadata=...)` explicitly saves versioned JSON containing all
 samples, times, timing provenance, units, filter/settings snapshots, and derived
 means, magnitude, and phase. Undefined phase is stored as JSON null. The
-experiment supplies wavelength, DUT, TIA gain, chopper settings, and other context
+experiment supplies wavelength, DUT, current-to-voltage converter gain, chopper settings, and other context
 through metadata. Existing files are never overwritten. Acquisition itself does
 not write files. Uncertainty estimation and correlation correction remain offline;
 no uncertainty fields are invented from single readings.

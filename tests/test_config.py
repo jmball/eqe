@@ -24,20 +24,23 @@ class ParseConfigTests(unittest.TestCase):
                         "mode": "hardware",
                         "resource": "controller",
                     },
-                    "tia_a": {
+                    "converter_a": {
                         "driver": "passive",
                         "mode": "virtual",
                         "defaults": {"gain": 1e6},
                     },
                 },
-                "roles": {"lockin": "lockin_a", "tia": "tia_a"},
+                "roles": {
+                    "lock_in_amplifier": "lockin_a",
+                    "current_to_voltage_converter": "converter_a",
+                },
             }
         )
         self.assertEqual(config.instruments["lockin_a"].mode, Mode.HARDWARE)
-        self.assertEqual(config.instruments["tia_a"].mode, Mode.VIRTUAL)
+        self.assertEqual(config.instruments["converter_a"].mode, Mode.VIRTUAL)
         self.assertEqual(config.resources["controller"].properties["port"], 2)
         with self.assertRaises(TypeError):
-            cast(Any, config.roles)["tia"] = "other"
+            cast(Any, config.roles)["current_to_voltage_converter"] = "other"
 
     def test_requires_explicit_instrument_mode(self):
         """Require each configured instrument to specify its mode."""
@@ -66,7 +69,7 @@ class ParseConfigTests(unittest.TestCase):
                 }
             )
         with self.assertRaisesRegex(ValueError, "unknown instrument"):
-            parse_config({"roles": {"tia": "missing"}})
+            parse_config({"roles": {"current_to_voltage_converter": "missing"}})
 
     def test_rejects_bad_types_and_modes(self):
         """Reject invalid field types, modes, and defaults."""

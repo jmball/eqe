@@ -4,14 +4,14 @@ import unittest
 from dataclasses import replace
 
 from eqe.instruments import (
-    TIA,
     Chopper,
     Coupling,
+    CurrentToVoltageConverter,
     InputGrounding,
     InputMode,
-    LEDOutput,
-    LockIn,
+    LEDDriver,
     LockInAcquisition,
+    LockInAmplifier,
     Mode,
     RCFilter,
     ReferenceSource,
@@ -21,7 +21,7 @@ from eqe.instruments import (
 from eqe.instruments.attributes import InstrumentAttribute
 
 
-class TestLockIn(LockIn):
+class TestLockInAmplifier(LockInAmplifier):
     """Lock-in fake that records acquisition and autorange calls."""
 
     def __init__(self, *, hardware_buffer_capacity=16383, max_record_samples=None):
@@ -35,7 +35,7 @@ class TestLockIn(LockIn):
             Optional configured ceiling; required for streaming.
         """
         super().__init__(
-            "lockin",
+            "lock_in_amplifier",
             Mode.VIRTUAL,
             hardware_buffer_capacity=hardware_buffer_capacity,
             max_record_samples=max_record_samples,
@@ -46,7 +46,7 @@ class TestLockIn(LockIn):
         self.ranges = 0
         self.settling_requests: list[float | None] = []
 
-    @LockIn.low_pass_filter.getter
+    @LockInAmplifier.low_pass_filter.getter
     def low_pass_filter(self) -> RCFilter:
         """Read an immutable value of the fake filter.
 
@@ -159,12 +159,12 @@ class TestLockIn(LockIn):
         )
 
 
-class TestTIA(TIA):
+class TestConverter(CurrentToVoltageConverter):
     """Transimpedance amplifier fake that records bias changes."""
 
     def __init__(self):
         """Initialize the fake instrument state used by these tests."""
-        super().__init__("tia", Mode.VIRTUAL)
+        super().__init__("current_to_voltage_converter", Mode.VIRTUAL)
         self.events: list[tuple[str, object]] = []
         self._bias = 0.5
         self._enabled = True
@@ -172,7 +172,7 @@ class TestTIA(TIA):
 
     @instrument_attribute(float, unit="V")
     def bias(self) -> float:
-        """Read the fake TIA bias.
+        """Read the fake converter bias.
 
         Returns
         -------
@@ -197,7 +197,7 @@ class TestTIA(TIA):
 
     @instrument_attribute(bool)
     def bias_enabled(self) -> bool:
-        """Read whether the fake TIA bias circuit is enabled.
+        """Read whether the fake converter bias circuit is enabled.
 
         Returns
         -------
@@ -223,8 +223,8 @@ class TestTIA(TIA):
         pass
 
 
-class PassiveTIA(TIA):
-    """TIA fake exposing a fixed gain and no bias controls."""
+class PassiveConverter(CurrentToVoltageConverter):
+    """Converter fake exposing a fixed gain and no bias controls."""
 
     @instrument_attribute(float, unit="V/A")
     def gain(self) -> float:
@@ -242,7 +242,7 @@ class PassiveTIA(TIA):
         pass
 
 
-class TestLED(LEDOutput):
+class TestLED(LEDDriver):
     """LED output fake with a mutable enabled state."""
 
     def __init__(self):
@@ -303,14 +303,14 @@ class RoleTests(unittest.TestCase):
             "synchronous_filter_enabled": (bool, None),
             "synchronous_filter_active": (bool, None),
         }
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         for name, (dtype, unit) in expected.items():
             with self.subTest(name=name):
-                declaration = vars(LockIn)[name]
+                declaration = vars(LockInAmplifier)[name]
                 self.assertIsInstance(declaration, InstrumentAttribute)
                 self.assertIs(declaration.info.dtype, dtype)
                 self.assertEqual(declaration.info.unit, unit)
-                self.assertNotIn(name, LockIn.__abstractmethods__)
+                self.assertNotIn(name, LockInAmplifier.__abstractmethods__)
         self.assertIs(lockin.attributes["low_pass_filter"].dtype, RCFilter)
         self.assertTrue(lockin.attributes["low_pass_filter"].writable)
         for name in expected:
@@ -319,15 +319,15 @@ class RoleTests(unittest.TestCase):
                 self.assertFalse(hasattr(lockin, name))
                 with self.assertRaisesRegex(AttributeError, "unsupported"):
                     setattr(lockin, name, 1)
-        self.assertIn("low_pass_filter", LockIn.__abstractmethods__)
+        self.assertIn("low_pass_filter", LockInAmplifier.__abstractmethods__)
 
     def test_inherited_optional_property_can_have_a_fixed_value(self):
         """Implement a read-only capability without duplicating role metadata."""
 
-        class FundamentalLockIn(TestLockIn):
+        class FundamentalLockInAmplifier(TestLockInAmplifier):
             """Lock-in fake supporting only fundamental-frequency detection."""
 
-            @LockIn.harmonic.getter
+            @LockInAmplifier.harmonic.getter
             def harmonic(self) -> int:
                 """Read the fixed detection harmonic.
 
@@ -338,7 +338,7 @@ class RoleTests(unittest.TestCase):
                 """
                 return 1
 
-        lockin = FundamentalLockIn()
+        lockin = FundamentalLockInAmplifier()
         self.assertTrue(lockin.attributes["harmonic"].readable)
         self.assertFalse(lockin.attributes["harmonic"].writable)
         with self.assertRaisesRegex(AttributeError, "read-only"):
@@ -347,7 +347,7 @@ class RoleTests(unittest.TestCase):
     def test_lockin_configuration_uses_optional_property_metadata(self):
         """Validate setup property values and reject unsupported assignments."""
 
-        class ConfiguredLockIn(TestLockIn):
+        class ConfiguredLockInAmplifier(TestLockInAmplifier):
             """Lock-in fake with a supported subset of common setup properties."""
 
             def __init__(self):
@@ -423,7 +423,7 @@ class RoleTests(unittest.TestCase):
                 """
                 self._harmonic = value
 
-        lockin = ConfiguredLockIn()
+        lockin = ConfiguredLockInAmplifier()
         # Construction does not write settings or initiate ranging/acquisition.
         self.assertIs(lockin.input_coupling, Coupling.DC)
         self.assertEqual(lockin.harmonic, 1)
@@ -440,7 +440,7 @@ class RoleTests(unittest.TestCase):
 
     def test_lockin_ranging_is_an_explicit_one_time_command(self):
         """Use ranging without common sensitivity, input-range, or reserve settings."""
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         before = lockin.acquire()
         lockin.auto_range()
         self.assertEqual(lockin.ranges, 1)
@@ -450,13 +450,13 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(lockin.ranges, 1)
         for name in ("sensitivity", "input_range", "reserve_mode"):
             with self.subTest(name=name):
-                self.assertNotIn(name, LockIn.__annotations__)
+                self.assertNotIn(name, LockInAmplifier.__annotations__)
                 self.assertNotIn(name, lockin.attributes)
                 self.assertFalse(hasattr(lockin, name))
 
     def test_concrete_lockin_validates_whole_filter_writes(self):
         """Validate hardware choices when assigning replaced or new configurations."""
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         retained = lockin.low_pass_filter
         lockin.low_pass_filter = replace(retained, time_constant=0.3)
         self.assertEqual(retained, RCFilter(0.1, 4))
@@ -470,7 +470,7 @@ class RoleTests(unittest.TestCase):
 
     def test_adapter_implements_settling_without_a_recommendation_property(self):
         """Allow an adapter to own settling without exposing a default multiplier."""
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         lockin.acquire()
         lockin.acquire(settling_time_constants=2)
         lockin.acquire(settling_time_constants=0)
@@ -482,7 +482,7 @@ class RoleTests(unittest.TestCase):
 
     def test_acquisition_is_one_independent_reading(self):
         """Return one reading without triggering autorange or extra acquisition."""
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         reading = lockin.acquire()
         self.assertEqual(reading.magnitude, 5.0)
         self.assertEqual(lockin.acquisitions, 1)
@@ -502,26 +502,28 @@ class RoleTests(unittest.TestCase):
 
     def test_open_circuit_is_separate_from_zero_bias(self):
         """Keep open-circuit state distinct from setting bias to zero."""
-        tia = TestTIA()
-        tia.bias_enabled = False
-        self.assertEqual(tia.bias, 0.5)
-        tia.cleanup()
-        self.assertEqual(tia.events[-2:], [("bias", 0.0), ("bias_enabled", False)])
-        tia.cleanup()
-        self.assertEqual(tia.bias, 0.0)
-        self.assertFalse(tia.bias_enabled)
+        converter = TestConverter()
+        converter.bias_enabled = False
+        self.assertEqual(converter.bias, 0.5)
+        converter.cleanup()
+        self.assertEqual(
+            converter.events[-2:], [("bias", 0.0), ("bias_enabled", False)]
+        )
+        converter.cleanup()
+        self.assertEqual(converter.bias, 0.0)
+        self.assertFalse(converter.bias_enabled)
 
     def test_cleanup_attempts_open_even_if_zero_bias_fails(self):
         """Attempt to open the bias circuit even when zeroing bias fails."""
-        tia = TestTIA()
-        tia.fail_zero = True
+        converter = TestConverter()
+        converter.fail_zero = True
         with self.assertRaises(ExceptionGroup):
-            tia.cleanup()
-        self.assertFalse(tia.bias_enabled)
+            converter.cleanup()
+        self.assertFalse(converter.bias_enabled)
 
     def test_cleanup_skips_absent_controls_and_disables_led(self):
-        """Skip absent TIA controls and disable LED output during cleanup."""
-        passive = PassiveTIA("passive", Mode.HARDWARE)
+        """Skip absent CurrentToVoltageConverter controls and disable LED output during cleanup."""
+        passive = PassiveConverter("passive", Mode.HARDWARE)
         passive.initialize()
         passive.cleanup()
         passive.cleanup()

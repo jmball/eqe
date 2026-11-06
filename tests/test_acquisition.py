@@ -9,7 +9,7 @@ from dataclasses import FrozenInstanceError, asdict, fields, is_dataclass, repla
 from pathlib import Path
 from typing import Any, cast
 
-from test_roles import TestLockIn
+from test_roles import TestLockInAmplifier
 
 from eqe.instruments import LockInAcquisition, RCFilter
 
@@ -67,7 +67,7 @@ class FilterTests(unittest.TestCase):
 
     def test_filter_validation_happens_only_on_assignment(self):
         """Keep generic construction separate from instrument-specific validation."""
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         unsupported = RCFilter(0.2, 2)
         self.assertEqual(lockin.low_pass_filter, RCFilter(0.1, 4))
         with self.assertRaisesRegex(ValueError, "Unsupported RC"):
@@ -85,7 +85,7 @@ class FilterTests(unittest.TestCase):
 
     def test_immutable_values_and_replace_do_not_write_until_assigned(self):
         """Keep retained values stable and reject nested assignment explicitly."""
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         original = lockin.low_pass_filter
         changed = replace(original, time_constant=0.3)
         self.assertEqual(lockin.low_pass_filter, original)
@@ -101,10 +101,10 @@ class FilterTests(unittest.TestCase):
     def test_failed_write_does_not_update_cached_configuration(self):
         """Propagate hardware failures without reporting the requested value as applied."""
 
-        class FailingLockIn(TestLockIn):
+        class FailingLockInAmplifier(TestLockInAmplifier):
             """Fake instrument rejecting all filter writes at the transport layer."""
 
-            @TestLockIn.low_pass_filter.setter
+            @TestLockInAmplifier.low_pass_filter.setter
             def low_pass_filter(self, value: RCFilter) -> None:
                 """Simulate an I/O failure before applying the requested settings.
 
@@ -115,7 +115,7 @@ class FilterTests(unittest.TestCase):
                 """
                 raise OSError("write failed")
 
-        lockin = FailingLockIn()
+        lockin = FailingLockInAmplifier()
         with self.assertRaises(OSError):
             lockin.low_pass_filter = RCFilter(0.3, 2)
         self.assertEqual(lockin.low_pass_filter, RCFilter(0.1, 4))
@@ -126,7 +126,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_acquisition_uses_explicitly_selected_rate(self):
         """Preserve the selected rate for every timed record without automatic changes."""
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         for duration, rate, count in (
             (2, 512, 1024),
             (30, 512, 15360),
@@ -153,7 +153,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_unsupported_sample_rate_does_not_change_current_setting(self):
         """Reject invalid rates on assignment and preserve the actual selected value."""
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         lockin.sample_rate = 128
         for value in (0, -1, 100, math.inf, math.nan):
             with self.subTest(rate=value), self.assertRaises(ValueError):
@@ -175,7 +175,7 @@ class AcquisitionTests(unittest.TestCase):
             (None, 1000, 1000),
         ):
             with self.subTest(hardware=hardware, configured=configured):
-                lockin = TestLockIn(
+                lockin = TestLockInAmplifier(
                     hardware_buffer_capacity=hardware, max_record_samples=configured
                 )
                 self.assertEqual(lockin.hardware_buffer_capacity, hardware)
@@ -189,24 +189,26 @@ class AcquisitionTests(unittest.TestCase):
                     with self.assertRaises(AttributeError):
                         setattr(lockin, name, 2000)
         with self.assertRaisesRegex(ValueError, "Streaming adapters require"):
-            TestLockIn(hardware_buffer_capacity=None)
+            TestLockInAmplifier(hardware_buffer_capacity=None)
         for field in ("hardware_buffer_capacity", "max_record_samples"):
             for value in (0, -1):
                 with (
                     self.subTest(field=field, value=value),
                     self.assertRaises(ValueError),
                 ):
-                    TestLockIn(**{field: value})
+                    TestLockInAmplifier(**{field: value})
             for value in (True, 1.5, "1000"):
                 with (
                     self.subTest(field=field, value=value),
                     self.assertRaises(TypeError),
                 ):
-                    TestLockIn(**{field: value})
+                    TestLockInAmplifier(**{field: value})
 
     def test_streaming_ceiling_is_a_full_record_limit_not_an_intermediate_buffer(self):
         """Allow finite streaming records without inventing hardware capacity."""
-        lockin = TestLockIn(hardware_buffer_capacity=None, max_record_samples=256)
+        lockin = TestLockInAmplifier(
+            hardware_buffer_capacity=None, max_record_samples=256
+        )
         lockin.sample_rate = 128
         record = lockin.acquire(2)
         self.assertEqual(len(record.x), 256)
@@ -222,7 +224,7 @@ class AcquisitionTests(unittest.TestCase):
     def test_rate_changes_during_settling_or_sampling_are_rejected(self):
         """Do not return a record labeled with a superseded selected rate."""
 
-        class ChangingRateDuringSettling(TestLockIn):
+        class ChangingRateDuringSettling(TestLockInAmplifier):
             """Fake front-panel rate change while waiting for settling."""
 
             def _wait_to_settle(self, time_constants=None):
@@ -240,7 +242,7 @@ class AcquisitionTests(unittest.TestCase):
             lockin.acquire(0.01)
         self.assertEqual(lockin.acquisitions, 0)
 
-        class ChangingRateDuringRead(TestLockIn):
+        class ChangingRateDuringRead(TestLockInAmplifier):
             """Fake external rate change while the record is being collected."""
 
             def _read_samples(self, sample_count, sample_rate):
@@ -267,7 +269,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_fractional_duration_and_single_sample_modes(self):
         """Round up timed samples and preserve the distinction from snapshots."""
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         timed = lockin.acquire(duration=0.002)
         self.assertEqual(len(timed.x), 2)
         self.assertEqual(timed.duration, 2 / 512)
@@ -283,7 +285,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_invalid_duration_and_capacity_fail_before_sampling(self):
         """Reject invalid requests rather than truncating or switching modes."""
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         for value in (0, -1, math.nan, math.inf, 300000):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 lockin.acquire(value)
@@ -294,7 +296,7 @@ class AcquisitionTests(unittest.TestCase):
 
     def test_exact_capacity_and_overflow_boundary(self):
         """Accept a full one-shot buffer without wrapping or losing oldest data."""
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         duration = lockin.buffer_capacity / 512
         self.assertEqual(len(lockin.acquire(duration).x), 16383)
         with self.assertRaisesRegex(ValueError, "exceeds capacity"):
@@ -306,7 +308,7 @@ class AcquisitionTests(unittest.TestCase):
     def test_incomplete_or_wrong_rate_record_is_rejected(self):
         """Do not treat a partial hardware record as a successful acquisition."""
 
-        class IncompleteLockIn(TestLockIn):
+        class IncompleteLockInAmplifier(TestLockInAmplifier):
             """Fake driver returning only a snapshot for every request."""
 
             def _read_samples(self, sample_count, sample_rate):
@@ -327,12 +329,12 @@ class AcquisitionTests(unittest.TestCase):
                 return LockInAcquisition([3], [4], [0])
 
         with self.assertRaisesRegex(RuntimeError, "incomplete"):
-            IncompleteLockIn().acquire(1)
+            IncompleteLockInAmplifier().acquire(1)
 
     def test_configuration_change_during_recording_is_rejected(self):
         """Do not label samples with a filter that changed partway through."""
 
-        class ChangingLockIn(TestLockIn):
+        class ChangingLockInAmplifier(TestLockInAmplifier):
             """Fake instrument whose filter changes during sample collection."""
 
             def _read_samples(self, sample_count, sample_rate):
@@ -355,7 +357,7 @@ class AcquisitionTests(unittest.TestCase):
                 return result
 
         with self.assertRaisesRegex(RuntimeError, "changed during"):
-            ChangingLockIn().acquire(0.01)
+            ChangingLockInAmplifier().acquire(0.01)
 
     def test_vector_average_and_owned_samples(self):
         """Calculate R after averaging X/Y, with independent input storage."""
@@ -436,10 +438,10 @@ class AcquisitionTests(unittest.TestCase):
     def test_acquire_uses_known_harmonic_for_detection_frequency(self):
         """Use measured reference times harmonic, or retain an explicit native value."""
 
-        class HarmonicLockIn(TestLockIn):
+        class HarmonicLockInAmplifier(TestLockInAmplifier):
             """Fake using third-harmonic detection of its 80 Hz reference."""
 
-            @TestLockIn.harmonic.getter
+            @TestLockInAmplifier.harmonic.getter
             def harmonic(self) -> int:
                 """Read the known detection harmonic.
 
@@ -450,13 +452,13 @@ class AcquisitionTests(unittest.TestCase):
                 """
                 return 3
 
-        record = HarmonicLockIn().acquire(0.01)
+        record = HarmonicLockInAmplifier().acquire(0.01)
         self.assertEqual(record.reference_frequency, 80)
         self.assertEqual(record.detection_frequency, 240)
         self.assertEqual(record.twice_detection_alias_frequency, 32)
-        self.assertIsNone(TestLockIn().acquire(0.01).detection_frequency)
+        self.assertIsNone(TestLockInAmplifier().acquire(0.01).detection_frequency)
 
-        class NativeDetectionLockIn(HarmonicLockIn):
+        class NativeDetectionLockInAmplifier(HarmonicLockInAmplifier):
             """Fake supplying an explicit native demodulation frequency."""
 
             def _read_samples(self, sample_count, sample_rate):
@@ -479,13 +481,13 @@ class AcquisitionTests(unittest.TestCase):
                     detection_frequency=250,
                 )
 
-        native = NativeDetectionLockIn().acquire(0.01)
+        native = NativeDetectionLockInAmplifier().acquire(0.01)
         self.assertEqual(native.detection_frequency, 250)
         self.assertEqual(native.twice_detection_alias_frequency, 12)
 
     def test_json_retains_full_samples_and_experiment_context(self):
         """Keep raw samples and settings available for independent offline analysis."""
-        lockin = TestLockIn()
+        lockin = TestLockInAmplifier()
         result = lockin.acquire(0.01)
         lockin.low_pass_filter = replace(lockin.low_pass_filter, time_constant=0.3)
         with tempfile.TemporaryDirectory() as directory:

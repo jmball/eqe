@@ -28,12 +28,12 @@ channel = 2
 current = 0.01
 enabled = false
 
-[instruments.passive_tia]
-driver = "demo_passive_tia"
+[instruments.passive_converter]
+driver = "demo_passive_converter"
 mode = "virtual"
 
-[instruments.passive_tia.properties]
+[instruments.passive_converter.properties]
 fixed_gain_v_per_a = 1000000.0
 
 [roles]
-tia = "passive_tia"
+current_to_voltage_converter = "passive_converter"

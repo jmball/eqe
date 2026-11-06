@@ -69,11 +69,16 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   through the concrete adapter without resetting instrument settings.
   Prefer Python properties for settings and methods for actions. Unsupported
   optional attributes are absent, and fixed attributes are read-only.
-- LockIn exposes an immutable `low_pass_filter` RC configuration with time constant
+- Public roles use LockInAmplifier, CurrentToVoltageConverter, and LEDDriver.
+  Their singular configuration/registry names are lock_in_amplifier and
+  current_to_voltage_converter; selected LED channels are in led_drivers, with
+  led_driver_names used for selection. A current-to-voltage converter may be an
+  active TIA, a passive shunt, or an SMU-based arrangement; gain stays in V/A.
+- LockInAmplifier exposes an immutable `low_pass_filter` RC configuration with time constant
   in seconds per stage and integer order. Assign whole configurations to validate
   and write through the adapter; use `dataclasses.replace()` for field changes. `acquire(duration=None)` returns one pair; positive
   durations return complete regular X/Y records at the explicitly selected
-  sample_rate. Oversized records raise without changing rate. LockIn constructors
+  sample_rate. Oversized records raise without changing rate. LockInAmplifier constructors
   take hardware_buffer_capacity (None for streaming) and optional max_record_samples;
   streaming requires the latter. The effective capacity is their minimum and read-only.
   Acquire includes private adapter settling: settling_time_constants=None uses

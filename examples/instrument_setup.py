@@ -11,9 +11,9 @@ from pathlib import Path
 from typing import cast
 
 from eqe.instruments import (
-    TIA,
+    CurrentToVoltageConverter,
     InstrumentSession,
-    LEDOutput,
+    LEDDriver,
     Mode,
     Registries,
     Resource,
@@ -47,13 +47,13 @@ class DemoLEDConfig:
 
 
 @dataclass(frozen=True)
-class DemoTIAConfig:
-    """Fixed gain installed on the demonstration passive TIA.
+class DemoConverterConfig:
+    """Fixed gain installed on the demonstration passive converter.
 
     Parameters
     ----------
     fixed_gain_v_per_a : float
-        Fixed transimpedance gain in volts per ampere.
+        Fixed current-to-voltage conversion gain in volts per ampere.
     """
 
     fixed_gain_v_per_a: float
@@ -81,7 +81,7 @@ class DemoResource(Resource):
         self.connected = False
 
 
-class DemoLED(LEDOutput):
+class DemoLED(LEDDriver):
     """Independent in-memory channel borrowing a shared DemoResource."""
 
     def __init__(
@@ -166,11 +166,11 @@ class DemoLED(LEDOutput):
             raise RuntimeError("Demo resource was not connected")
 
 
-class PassiveTIA(TIA):
+class PassiveConverter(CurrentToVoltageConverter):
     """Fixed-gain installation example; it neither measures nor models current."""
 
-    def __init__(self, name: str, mode: Mode, config: DemoTIAConfig):
-        """Create a passive demo TIA with its installation gain.
+    def __init__(self, name: str, mode: Mode, config: DemoConverterConfig):
+        """Create a passive demo converter with its installation gain.
 
         Parameters
         ----------
@@ -178,7 +178,7 @@ class PassiveTIA(TIA):
             Instrument name.
         mode : Mode
             Operating mode assigned by the registry.
-        config : DemoTIAConfig
+        config : DemoConverterConfig
             Validated fixed-gain configuration.
         """
         self._gain = config.fixed_gain_v_per_a
@@ -186,7 +186,7 @@ class PassiveTIA(TIA):
 
     @instrument_attribute(float, unit="V/A", minimum=0.0)
     def gain(self) -> float:
-        """Return the fixed transimpedance gain.
+        """Return the fixed current-to-voltage conversion gain.
 
         Returns
         -------
@@ -247,17 +247,17 @@ def validate_demo_led(properties: Mapping[str, object]) -> DemoLEDConfig:
     return DemoLEDConfig(channel)
 
 
-def validate_demo_tia(properties: Mapping[str, object]) -> DemoTIAConfig:
+def validate_demo_converter(properties: Mapping[str, object]) -> DemoConverterConfig:
     """Validate finite, positive fixed gain installation data.
 
     Parameters
     ----------
     properties : Mapping[str, object]
-        TIA properties parsed from configuration.
+        Converter properties parsed from configuration.
 
     Returns
     -------
-    DemoTIAConfig
+    DemoConverterConfig
         Validated gain configuration in V/A.
 
     Raises
@@ -270,7 +270,7 @@ def validate_demo_tia(properties: Mapping[str, object]) -> DemoTIAConfig:
     gain = cast(float, properties["fixed_gain_v_per_a"])
     if not isfinite(gain) or gain <= 0.0:
         raise ValueError("fixed_gain_v_per_a must be finite and positive")
-    return DemoTIAConfig(gain)
+    return DemoConverterConfig(gain)
 
 
 def make_registries() -> Registries:
@@ -279,7 +279,7 @@ def make_registries() -> Registries:
     Returns
     -------
     Registries
-        Registry collection containing the demo resource, LED, and passive TIA
+        Registry collection containing the demo resource, LED, and passive converter
         factories.
     """
     registries = Registries(resources=ResourceRegistry())
@@ -288,7 +288,7 @@ def make_registries() -> Registries:
         validate=validate_demo_resource,
         create=DemoResource,
     )
-    registries.leds.register(
+    registries.led_drivers.register(
         "demo_led",
         mode=Mode.VIRTUAL,
         validate=validate_demo_led,
@@ -298,11 +298,13 @@ def make_registries() -> Registries:
         resource_type=DemoResource,
         channel=lambda config: config.channel,
     )
-    registries.tia.register(
-        "demo_passive_tia",
+    registries.current_to_voltage_converter.register(
+        "demo_passive_converter",
         mode=Mode.VIRTUAL,
-        validate=validate_demo_tia,
-        create=lambda name, mode, config, resource: PassiveTIA(name, mode, config),
+        validate=validate_demo_converter,
+        create=lambda name, mode, config, resource: PassiveConverter(
+            name, mode, config
+        ),
     )
     return registries
 
@@ -313,23 +315,23 @@ def main() -> None:
     instruments = build_instruments(
         config,
         make_registries(),
-        led_names=("blue", "white"),
+        led_driver_names=("blue", "white"),
         overrides={"blue": {"current": 0.02}},
     )
 
     with InstrumentSession(instruments):
         # Apply ordinary input values explicitly; setters validate and write them.
-        for name, led in instruments.leds.items():
+        for name, led in instruments.led_drivers.items():
             settings = instruments.settings[name]
             demo_led = cast(DemoLED, led)
             demo_led.current = cast(float, settings["current"])
             demo_led.enabled = cast(bool, settings["enabled"])
             print(f"{name}: channel={demo_led.channel}, current={demo_led.current} A")
 
-        tia = instruments.tia
-        if tia is not None:
-            demo_tia = cast(PassiveTIA, tia)
-            print(f"Installed TIA gain: {demo_tia.gain} V/A")
+        converter = instruments.current_to_voltage_converter
+        if converter is not None:
+            demo_converter = cast(PassiveConverter, converter)
+            print(f"Installed converter gain: {demo_converter.gain} V/A")
 
 
 if __name__ == "__main__":
