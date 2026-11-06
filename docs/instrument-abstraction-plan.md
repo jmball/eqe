@@ -274,12 +274,15 @@ ideal vector magnitude. No common phase-setting or auto-phase command is require
 for the magnitude-based EQE workflow. Line-notch filters remain adapter-specific;
 the reviewed instruments do not all expose the SR830's input line-notch controls.
 
-Establishing a known state after connection is a separate lifecycle decision.
-A physical reset affects every role sharing that resource, and instrument defaults
-may require further initialization. Recommended ownership is one reset per physical
-Resource, before per-adapter initialize(), rather than reset on every role/channel.
-The semantics and whether reset is automatic remain to be agreed before adding
-this operation. Existing sessions connect and initialize without a new reset step.
+Whole-instrument reset is an explicit Resource.reset() method, never an automatic
+session step or per-role/channel action. Supporting resources require connection,
+wait for native completion, document effects on all shared roles, and propagate
+failures. The base method raises NotImplementedError for unsupported resources.
+Disable native reset-on-connect behaviour. Call reset before initializing and
+configuring borrowing adapters; a later explicit reset may require repeating
+initialization and settings. It is distinct from acquisition preparation:
+_read_samples() clears buffers or discards stale streamed samples after settling,
+without resetting instrument settings.
 
 ### Monochromator
 

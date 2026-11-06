@@ -53,6 +53,18 @@ class FakeResource(Resource):
         if self.disconnect_error:
             raise self.disconnect_error
 
+    def reset(self) -> None:
+        """Record an explicitly requested whole-instrument reset while connected.
+
+        Raises
+        ------
+        RuntimeError
+            If the fake resource is disconnected.
+        """
+        if not self.connected:
+            raise RuntimeError("Resource is disconnected")
+        self.events.append(f"reset:{self.name}")
+
 
 class FakeInstrument(Instrument):
     """Instrument fake that records lifecycle events and optional failures."""
@@ -188,6 +200,59 @@ class InstrumentSessionTests(unittest.TestCase):
         self.assertEqual(
             events, ["connect:r", "initialize:a", "write", "cleanup:a", "disconnect:r"]
         )
+
+    def test_resource_reset_is_explicit_and_preserves_connection(self):
+        """Never reset during session lifecycle; reset only on an explicit call."""
+        events: list[str] = []
+        resource = FakeResource("shared", events)
+        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+            resource.reset()
+        with InstrumentSession(make_instruments(resources=[("r", resource)])):
+            self.assertEqual(events, ["connect:shared"])
+            resource.reset()
+            self.assertTrue(resource.connected)
+            self.assertEqual(events, ["connect:shared", "reset:shared"])
+        self.assertEqual(
+            events, ["connect:shared", "reset:shared", "disconnect:shared"]
+        )
+        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+            resource.reset()
+
+    def test_reset_failure_propagates_and_session_still_cleans_up(self):
+        """Treat reset failures as explicit body errors, preserving normal cleanup."""
+        events: list[str] = []
+        failure = OSError("native reset failed")
+
+        class FailingResetResource(FakeResource):
+            """Resource whose native reset fails after connection."""
+
+            def reset(self) -> None:
+                """Report a native failure without retrying or reconnecting."""
+                raise failure
+
+        resource = FailingResetResource("r", events)
+        with self.assertRaises(OSError) as caught:
+            with InstrumentSession(make_instruments(resources=[("r", resource)])):
+                resource.reset()
+        self.assertIs(caught.exception, failure)
+        self.assertEqual(events, ["connect:r", "disconnect:r"])
+
+    def test_unsupported_reset_is_not_a_silent_noop(self):
+        """Keep existing resources constructible while explicitly rejecting reset."""
+
+        class UnsupportedResource(Resource):
+            """Minimal resource implementing no native reset operation."""
+
+            def connect(self) -> None:
+                """Provide a no-I/O connection for the unsupported-reset test."""
+
+            def disconnect(self) -> None:
+                """Provide a no-I/O disconnection for the unsupported-reset test."""
+
+        with self.assertRaisesRegex(
+            NotImplementedError, "does not support instrument reset"
+        ):
+            UnsupportedResource().reset()
 
     def test_startup_failure_preserves_primary_and_all_cleanup_failures(self):
         """Preserve startup and cleanup failures together, then make close idempotent."""

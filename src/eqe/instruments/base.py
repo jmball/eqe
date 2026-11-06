@@ -10,7 +10,7 @@ from .config import Mode
 
 
 class Resource(ABC):
-    """Define how to connect and disconnect a physical instrument or controller.
+    """Define connection, explicit reset, and disconnection of a physical controller.
 
     A concrete resource can hold a complete driver instance and its connection
     arguments. Its connect() and disconnect() methods delegate to that driver;
@@ -25,17 +25,51 @@ class Resource(ABC):
 
     Subclasses implement both lifecycle methods. Construction must not perform
     I/O, and disconnect() must tolerate partial connection and repeated calls.
+    Override reset() when supported; its default raises NotImplementedError.
+    Sessions never call reset automatically. A reset affects all logical adapters
+    sharing this physical resource and may invalidate their initialized state.
     """
 
     @abstractmethod
     def connect(self) -> None:
-        """Open communication without enabling outputs or applying settings."""
+        """Open communication without enabling outputs, settings writes, or reset.
+
+        Disable a native driver's reset-on-connect option where one exists.
+        Whole-instrument reset is a separate explicit operation.
+        """
         ...
 
     @abstractmethod
     def disconnect(self) -> None:
         """Release communication, tolerating partial connection and repeated calls."""
         ...
+
+    def reset(self) -> None:
+        """Explicitly restore documented native defaults on the connected instrument.
+
+        Concrete implementations delegate to the driver's whole-instrument reset,
+        reject disconnected requests, and wait for completion before returning.
+        Document the defaults and effects on outputs, settings, and stored data.
+        Keep the resource connected or report a failure; never silently reconnect.
+        Restore any required adapter initialization and experiment configuration
+        explicitly afterward. All logical channels sharing the resource are affected.
+
+        This is not acquisition-buffer clearing. Acquisition may clear or discard
+        stale samples internally without changing the instrument configuration.
+        There is no automatic reset during connection, initialization, acquisition,
+        or cleanup. Unsupported resources must fail rather than imply success.
+
+        Raises
+        ------
+        NotImplementedError
+            If this resource does not implement native instrument reset.
+        RuntimeError
+            If a supporting implementation is called while disconnected.
+            Native driver and communication failures propagate.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not support instrument reset"
+        )
 
 
 class Instrument(ABC):

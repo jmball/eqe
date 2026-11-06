@@ -486,13 +486,17 @@ class LockIn(Instrument):
     ) -> LockInAcquisition:
         """Collect fresh, instrument-timed samples and stop recording on all exits.
 
-        Clear stale buffers before recording. Use one-shot storage or bounded
+        Clear acquisition buffers or discard stale streamed data before recording,
+        after the settling wait. This belongs to the concrete acquisition method,
+        not Resource.reset(): never reset instrument settings to prepare a record.
+        Snapshots must also return fresh data. Use one-shot storage or bounded
         streaming; allow no wraparound, data loss, interpolation, or stale samples.
         Configure X/Y traces without ratios, offsets, or expansion affecting their
         units. Configure native immediate/free-running acquisition and disable
         external trigger/gate dependencies. Use finite native waits or no-progress
         checks where needed; successful status queries do not prove sampling is
-        advancing. Keep transport timeouts in the resource/driver. Detect overload and reference loss where the hardware supports it.
+        advancing. Keep transport timeouts in the resource/driver. Detect overload
+        and reference loss where the hardware supports it.
         Timing must come from hardware or actual regular rate, never Python sleeps
         between queries. Snapshot X/Y should be read simultaneously if supported.
 

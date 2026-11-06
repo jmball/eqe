@@ -64,6 +64,9 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   hardware-backed setters reject disconnected writes without queuing values.
   Fixed passive properties can be read without a connection. Sessions connect shared resources once,
   initialize adapters, then call idempotent `cleanup()` before disconnecting.
+  Resource.reset() is explicit and never called automatically; unsupported native
+  resets raise NotImplementedError. Acquisition clears/discards stale sample data
+  through the concrete adapter without resetting instrument settings.
   Prefer Python properties for settings and methods for actions. Unsupported
   optional attributes are absent, and fixed attributes are read-only.
 - LockIn exposes an immutable `low_pass_filter` RC configuration with time constant

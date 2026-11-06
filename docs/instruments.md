@@ -267,6 +267,40 @@ the failing adapter/resource. Unsupported controls are skipped, not reported as
 physically disabled. Lifecycle code cannot guarantee an output is off after a
 hardware failure or when no disable control exists.
 
+### Explicit resource reset and acquisition buffers
+
+Resource.reset() is a whole-physical-instrument action, separate from connect()
+and disconnect(). Sessions never invoke it automatically, including on startup,
+cleanup, or error recovery. Concrete resource wrappers must also disable native
+reset-on-connect defaults where available. The base reset() raises
+NotImplementedError so an unsupported operation cannot silently appear successful.
+A supporting wrapper delegates to the driver's native reset, requires connection,
+waits for completion, and propagates failures without reconnecting implicitly.
+
+```python
+resource.connect()
+try:
+    resource.reset()  # Explicit choice, before adapter initialization and settings.
+    # Initialize all borrowing adapters, then apply experiment settings explicitly.
+finally:
+    resource.disconnect()
+```
+
+This illustrates resource lifecycle only. Measurement code must also clean up
+adapter outputs before disconnecting, as the session normally does. Reset affects
+all logical channels sharing a controller, can invalidate previous settings and
+adapter initialization, and may discard stored data. A resource documents those
+native defaults and effects. If reset is called within an already initialized
+session, reinitialize affected adapters and reapply settings explicitly before
+continuing. No forwarding reset method is added to each role.
+
+Acquisition preparation is different: acquire() delegates buffer clearing or
+stale-stream-data rejection to the concrete _read_samples() implementation after
+settling, so every returned record contains fresh samples. It must not call
+Resource.reset() or restore instrument defaults. This applies to snapshots as
+well as timed records, and preserves the caller's filter, range, input, and
+sampling configuration.
+
 ## Role attribute and command vocabulary
 
 | Role | Attributes (when supported) | Commands and completion |
