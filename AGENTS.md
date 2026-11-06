@@ -22,6 +22,8 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   unittest and fake instruments/resources; no live devices are needed.
 - `examples/lock_in_acquisition.py` demonstrates immutable RC filter settings,
   snapshot and timed acquisition, and full-record JSON storage without hardware.
+- `docs/experiment-configuration.md` guides experiment operators through SR830
+  settings, settling, aliasing, and one-shot versus sampled measurements.
 - `README.md` documents installation and builds. The license is GPL-3.0-only.
 
 ## Development conventions

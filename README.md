@@ -2,6 +2,9 @@
 
 EQE measurement functions for laboratory instruments.
 
+For measurement setup and operating trade-offs, see the
+[SR830 experiment configuration guide](docs/experiment-configuration.md).
+
 The [instrument interfaces guide](docs/instruments.md) covers configuration-driven
 factories, attributes, shared resources, and sessions. These interfaces coexist
 with the original `scan()` API; production adapters and scan migration are future work.

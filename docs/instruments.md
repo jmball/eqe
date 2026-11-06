@@ -1,5 +1,8 @@
 # Instrument interfaces and configuration
 
+For choosing measurement settings and assessing data, see the
+[SR830 experiment configuration guide](experiment-configuration.md).
+
 The `eqe.instruments` package provides disconnected factories, role interfaces,
 Tango-like attributes, shared-resource assembly, and session lifecycle management.
 It coexists with the original `eqe.scan()` API; that function has not migrated to
