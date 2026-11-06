@@ -9,8 +9,9 @@ It coexists with the original `eqe.scan()` API; that function has not migrated t
 these interfaces. Python 3.11+ is required.
 
 The [concrete adapters](concrete-adapters.md) support five hardware drivers from
-GitHub through explicit register_drivers() registration. You can also register
-existing virtual interfaces or defined disabled/bypass implementations.
+GitHub through explicit per-role factory dispatch. Virtual SR830, SP-2150, and
+DP800 adapters are available through the same factories. There is no runtime
+registration or plugin discovery.
 The runnable [demonstration](../examples/instrument_setup.py) uses in-memory test
 adapters and [TOML configuration](../examples/instruments.toml), without connecting
 hardware:
@@ -37,12 +38,11 @@ The role API and configuration vocabulary have been renamed together:
 | create_tia | create_current_to_voltage_converter |
 | create_lockin | create_lock_in_amplifier |
 | create_led_output | create_led_driver |
-| registries.tia / instruments.tia / roles.tia | current_to_voltage_converter field/key |
-| registries.lockin / instruments.lockin / roles.lockin | lock_in_amplifier field/key |
-| registries.leds / instruments.leds | led_drivers collection |
+| instruments.tia / roles.tia | current_to_voltage_converter field/key |
+| instruments.lockin / roles.lockin | lock_in_amplifier field/key |
 | build_instruments(..., led_names=...) | build_instruments(..., led_driver_names=...) |
 
-Update imports, registry access, and role keys together. Logical instrument names
+Update imports and role keys together. Logical instrument names
 remain arbitrary; for example, current_to_voltage_converter may select an
 instrument named passive_converter. LockInAcquisition retains its name because
 it represents acquired data. The legacy scan interface is unchanged.
@@ -83,7 +83,8 @@ fixed_gain_v_per_a = 1e6
 current_to_voltage_converter = "converter_a"
 ```
 
-This is a schema illustration; the driver names require your registrations.
+This is a schema illustration; driver identifiers are handled by the built-in
+factories.
 
 - `properties` contains installation parameters consumed by the selected driver's
   validator and constructor, such as channel number or fixed gain. Validators
@@ -92,25 +93,27 @@ This is a schema illustration; the driver names require your registrations.
   keyed by logical instrument name and take precedence. Values remain ordinary
   configuration input: assembly and session entry neither validate them against
   the instrument nor apply them. Explicit property assignments validate and write.
-- `mode` is required for each instrument and must match its registered driver:
-  `hardware`, `virtual`, or `disabled`. There is no fallback on hardware failure.
+- `mode` is required for each instrument and must be supported by its selected
+  factory branch: `hardware`, `virtual`, or `disabled`. There is no fallback on
+  hardware failure.
 - `resource` optionally refers to a named shared controller. Register each physical
   connection once; reuse that name across its logical adapters. A passive adapter
   need not reference a resource.
 - Singular roles are `lock_in_amplifier`, `monochromator`, `current_to_voltage_converter`, `chopper`, and `multiplexor`.
   A role maps to one named adapter. Missing roles remain `None` in the collection;
   measurement code must require the roles it needs. A disabled role is an actual
-  explicitly registered adapter, rather than `None`.
+  selected adapter, rather than `None`.
 - LEDs are selected separately through `led_driver_names`, a list of logical names.
   Assembly rejects two selected LED adapters targeting the same channel on the
-  same named resource, even if they use different registered drivers. Each LED
+  same named resource, even if they use different drivers. Each LED
   driver supplies a canonical channel identity for that check. Unselected outputs
   and their unused resources are not constructed or connected.
 
-A virtual adapter's behavior is independent of other virtual adapters. A disabled
-adapter represents a defined absence or bypass and rejects operations incompatible
-with it; it must not fabricate successful measurements or switching. The library
-provides the dispatch and contracts, not implementations of these modes.
+The virtual identifiers `virtual_sr830`, `virtual_sp2150`, and `virtual_dp800`
+select virtual lock-in, monochromator, and LED supply adapters through the same
+role factories and resource assembly path as hardware. Virtual devices are
+independent; there is no coupled simulation. A disabled adapter represents a
+defined absence or bypass and rejects incompatible operations.
 
 ## Properties and metadata
 
@@ -193,61 +196,37 @@ rejected write as applied. Passive adapters can expose installation-fixed values
 without a connection. The framework does not add a connection flag to attribute
 metadata or impose one connection-state representation on all drivers.
 
-## Registries and per-role factories
+## Explicit factories
 
-Create a `Registries()` collection with separate registries for resources, lock-in,
-monochromator, current-to-voltage converter, chopper, multiplexor, and LEDs. Registration is explicit Python;
-configuration cannot import arbitrary classes.
+Built-in factory functions use ordinary `if`/`elif` dispatch on the configured
+driver identifier. `build_instruments(config, *, led_driver_names=(),
+overrides=None)` assembles selected roles and outputs without a registry
+argument. The public standalone constructors are
+`create_lock_in_amplifier(name, config, resource=None)`,
+`create_current_to_voltage_converter(name, config, resource=None)`,
+`create_monochromator(name, config, resource=None)`, `create_chopper(...)`,
+`create_led_driver(...)`, and `create_multiplexor(...)`.
+
+Resources use `create_resource(name, ResourceConfig)` and the same explicit
+dispatch pattern. To add a supported identifier, add a branch to its role
+factory that imports the selected adapter module; the adapter module imports
+the installed native class inside its lazy driver constructor, during
+`connect()`. No module paths or classes are loaded from configuration.
+
+For example:
 
 ```python
-registries.current_to_voltage_converter.register(
-    "my_passive_converter",
-    mode=Mode.HARDWARE,
-    validate=validate_converter_properties,
-    create=lambda name, mode, config, resource: PassiveConverter(name, mode, config),
+from eqe.instruments import build_instruments, load_config
+
+instruments = build_instruments(
+    load_config("examples/hardware-instruments.toml"),
+    led_driver_names=("bias_light",),
 )
 ```
 
-`validate_converter_properties` receives a property mapping and returns a frozen
-configuration dataclass. The public `validate_fields()` helper checks required
-and optional field names/types; driver validators add domain constraints such as
-finite positive gain. A missing selected dependency raises an error naming the
-registered driver and missing import. Import optional packages inside validation
-or construction callbacks, never when merely registering them.
-
-Resource registration takes `validate` and `create` callbacks. Logical drivers
-borrowing resources additionally declare `resource_type`; LED drivers declare a
-`channel` callback returning a hashable, canonical physical channel identifier:
-
-```python
-registries.led_drivers.register(
-    "my_led_channel",
-    mode=Mode.HARDWARE,
-    validate=validate_channel_properties,
-    create=create_led_adapter,
-    resource_type=MyController,
-    channel=lambda config: config.channel,
-)
-```
-
-Each logical constructor receives `(name, mode, validated_properties, resource)`.
-A resource constructor receives just its validated properties. Neither performs
-connection, settings writes, or output enabling. Factories check adapter role,
-identity, mode, and resource compatibility. Defaults are not checked against hardware.
-
-Standalone role factories return the adapter directly, for example:
-
-```python
-converter = create_current_to_voltage_converter(
-    "converter_a",
-    config.instruments["converter_a"],
-    registries.current_to_voltage_converter,
-)
-```
-
-The other entry points are `create_lock_in_amplifier`, `create_monochromator`, `create_chopper`,
-`create_led_driver`, and `create_multiplexor`. Standalone callers own resource
-connection and adapter initialization/cleanup themselves.
+Factories construct disconnected adapters. Resources remain shared by name
+and are explicitly connected, reset, cleaned up, and disconnected through the
+resource/session lifecycle; reset is never implicit.
 
 ## Assembly, settings, and sessions
 
@@ -256,7 +235,6 @@ from typing import cast
 
 instruments = build_instruments(
     config,
-    registries,
     led_driver_names=["red"],
     overrides={"red": {"current": 0.03}},
 )
@@ -475,7 +453,7 @@ validated during construction without I/O. This is installation configuration,
 not a queued hardware setting. Intermediate streaming buffers must still be
 drained regularly; their size is not the complete-record limit.
 
-For a registered adapter, the configured ceiling belongs to installation
+For a selected adapter, the configured ceiling belongs to installation
 properties, while sample rate remains an explicitly applied default/input:
 
 ```toml

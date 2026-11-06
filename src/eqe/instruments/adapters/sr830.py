@@ -1,7 +1,9 @@
 """SR830 voltage-input configuration and fresh, instrument-clocked X/Y records."""
 
+from collections.abc import Mapping
 from math import isfinite
 from time import monotonic, sleep
+from typing import Any
 
 from ..acquisition import LockInAcquisition
 from ..config import Mode
@@ -407,3 +409,75 @@ class SR830LockInAmplifier(LockInAmplifier):
         """Stop storage without resetting settings or disconnecting the resource."""
         if self.resource.connected:
             self.resource.driver.pause()
+
+
+def _create_driver() -> Any:
+    """Import the installed SR830 driver and construct it without connecting.
+
+    Returns
+    -------
+    object
+        Disconnected native driver; its resource owns the connection lifecycle.
+    """
+    from sr830 import SR830  # ty: ignore[unresolved-import]
+
+    return SR830()
+
+
+class SR830Resource(DriverResource):
+    """Own the native SR830 driver connection used by this module's adapter.
+
+    Parameters
+    ----------
+    resource_name : str
+        VISA resource address or alias.
+    connect_options : mapping, optional
+        Native connection keyword arguments; no settings are applied here.
+    """
+
+    def __init__(
+        self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
+    ):
+        super().__init__(
+            resource_name,
+            driver_factory=_create_driver,
+            connect_options=connect_options,
+            reset_method="reset",
+            completion_method="wait_until_ready",
+        )
+
+
+def _create_virtual_driver() -> Any:
+    """Import the existing virtual SR830 driver without opening hardware.
+
+    Returns
+    -------
+    object
+        Disconnected virtual driver from the same installed driver distribution.
+    """
+    from virtual_sr830 import VirtualSR830  # ty: ignore[unresolved-import]
+
+    return VirtualSR830()
+
+
+class VirtualSR830Resource(DriverResource):
+    """Own an existing virtual SR830 driver without coupling it to other devices.
+
+    Parameters
+    ----------
+    resource_name : str
+        Resource name passed to the virtual driver's connection interface.
+    connect_options : mapping, optional
+        Keyword arguments accepted by that virtual driver.
+    """
+
+    def __init__(
+        self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
+    ):
+        super().__init__(
+            resource_name,
+            driver_factory=_create_virtual_driver,
+            connect_options=connect_options,
+            reset_method="reset",
+            completion_method="wait_until_ready",
+        )

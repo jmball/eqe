@@ -7,10 +7,9 @@ resource names and ordinary installation values; it does not depend on local
 Python module paths.
 
 Install the optional vendor drivers with `python -m pip install '.[hardware]'`.
-The adapter registry imports each driver only when its resource connects, so
-software configuration and hardware-free checks do not require those packages.
-Import `register_drivers` from `eqe.instruments.adapters` to register the
-resources and adapters before constructing the system.
+The factories dispatch explicitly on these identifiers. Each adapter module
+imports its native driver class inside its resource connection method, so
+hardware-free configuration does not require the vendor packages.
 
 | Resource / adapter identifier | Role | Adapter | Main configuration |
 | --- | --- | --- | --- |
@@ -50,17 +49,12 @@ For example, after editing the template for your installation:
 from eqe.instruments import (
     InstrumentSession,
     RCFilter,
-    Registries,
     build_instruments,
     load_config,
 )
-from eqe.instruments.adapters import register_drivers
 
-registries = Registries()
-register_drivers(registries)
 instruments = build_instruments(
     load_config("examples/hardware-instruments.toml"),
-    registries,
     led_driver_names=("bias_light",),
 )
 with InstrumentSession(instruments):

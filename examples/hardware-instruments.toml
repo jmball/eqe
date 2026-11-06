@@ -1,6 +1,6 @@
 # Installation template, not a runnable measurement. Replace addresses and
 # verify all wiring, thresholds, shunt resistance, limits, and chopper mapping.
-# Register adapters with eqe.instruments.adapters.register_drivers(registries).
+# Built-in factories dispatch on the driver identifiers below.
 
 [resources.monochromator]
 driver = "acton_sp2150"

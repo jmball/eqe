@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from math import isfinite
 from numbers import Real
-from typing import TYPE_CHECKING
+from typing import Any
 
 from ..attributes import instrument_attribute
 from ..config import Mode
 from ..roles import Monochromator, wavelength_position
-
-if TYPE_CHECKING:
-    from .common import DriverResource
+from .common import DriverResource
 
 
 def _validated_thresholds(
@@ -204,4 +203,76 @@ class SP2150Monochromator(Monochromator):
         self._driver().filter = position
 
 
-__all__ = ["SP2150Monochromator"]
+__all__ = ["SP2150Monochromator", "SP2150Resource", "VirtualSP2150Resource"]
+
+
+def _create_driver() -> Any:
+    """Import the installed SP-2150 driver and construct it without connecting.
+
+    Returns
+    -------
+    object
+        Disconnected native driver; its resource owns the connection lifecycle.
+    """
+    from sp2150 import sp2150  # ty: ignore[unresolved-import]
+
+    return sp2150()
+
+
+class SP2150Resource(DriverResource):
+    """Own the native SP-2150 driver connection used by this module's adapter.
+
+    Parameters
+    ----------
+    resource_name : str
+        VISA resource address or alias.
+    connect_options : mapping, optional
+        Native connection keyword arguments; no settings are applied here.
+    """
+
+    def __init__(
+        self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
+    ):
+        super().__init__(
+            resource_name,
+            driver_factory=_create_driver,
+            connect_options=connect_options,
+            reset_method=None,
+            completion_method=None,
+        )
+
+
+def _create_virtual_driver() -> Any:
+    """Import the existing virtual SP-2150 driver without opening hardware.
+
+    Returns
+    -------
+    object
+        Disconnected virtual driver from the same installed driver distribution.
+    """
+    from virtual_sp2150 import sp2150  # ty: ignore[unresolved-import]
+
+    return sp2150()
+
+
+class VirtualSP2150Resource(DriverResource):
+    """Own an existing virtual SP-2150 driver without coupling it to other devices.
+
+    Parameters
+    ----------
+    resource_name : str
+        Resource name passed to the virtual driver's connection interface.
+    connect_options : mapping, optional
+        Keyword arguments accepted by that virtual driver.
+    """
+
+    def __init__(
+        self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
+    ):
+        super().__init__(
+            resource_name,
+            driver_factory=_create_virtual_driver,
+            connect_options=connect_options,
+            reset_method=None,
+            completion_method=None,
+        )

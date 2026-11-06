@@ -5,11 +5,12 @@ EQE measurement functions for laboratory instruments.
 For measurement setup and operating trade-offs, see the
 [SR830 experiment configuration guide](docs/experiment-configuration.md).
 
-The [instrument interfaces guide](docs/instruments.md) covers configuration-driven
-factories, attributes, shared resources, and sessions. The main electrical roles
-are `LockInAmplifier`, `CurrentToVoltageConverter`, and per-channel `LEDDriver`. These interfaces coexist
-with the original `scan()` API. The [concrete hardware adapters guide](docs/concrete-adapters.md)
-covers the five optional device adapters and their installation requirements.
+The [instrument interfaces guide](docs/instruments.md) covers explicit
+configuration-driven factories, attributes, shared resources, and sessions. The
+main electrical roles are `LockInAmplifier`, `CurrentToVoltageConverter`, and
+per-channel `LEDDriver`. These interfaces coexist with the original `scan()` API.
+The [concrete hardware adapters guide](docs/concrete-adapters.md) covers the five
+optional device adapters and their installation requirements.
 
 ## Installation
 

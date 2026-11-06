@@ -8,12 +8,12 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 - `src/eqe/eqe.py` contains the numerical helper `integrated_jsc` and instrument
   operations `set_wavelength`, `wait_for_lia_to_settle`, `measure`, and `scan`.
 - `src/eqe/instruments/` contains the new configuration, role interfaces,
-  attribute descriptors, explicit driver registries/factories, assembly, and
+  attribute descriptors, explicit per-role factories, assembly, and
   session lifecycle. It coexists with the legacy scan; native driver packages
   are optional external dependencies. See `docs/instruments.md` and the recorded design plan.
 - `src/eqe/instruments/adapters/` contains optional concrete adapters for the
   Acton SP-2150, SRS SR830, Rigol DP800, Keithley 2400 with external shunt, and
-  Thorlabs MC2000B, plus explicit registration. See
+  Thorlabs MC2000B. See
   `docs/concrete-adapters.md` and `examples/hardware-instruments.toml`; install
   their driver packages with the `hardware` extra.
 - `src/eqe/__init__.py` re-exports the module and obtains the installed version
@@ -76,7 +76,7 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   Prefer Python properties for settings and methods for actions. Unsupported
   optional attributes are absent, and fixed attributes are read-only.
 - Public roles use LockInAmplifier, CurrentToVoltageConverter, and LEDDriver.
-  Their singular configuration/registry names are lock_in_amplifier and
+  Their singular configuration names are lock_in_amplifier and
   current_to_voltage_converter; selected LED channels are in led_drivers, with
   led_driver_names used for selection. A current-to-voltage converter may be an
   active TIA, a passive shunt, or an SMU-based arrangement; gain stays in V/A.

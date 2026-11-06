@@ -14,15 +14,13 @@ from .config import (
     validate_fields,
 )
 from .factories import (
-    Registries,
-    Registry,
-    ResourceRegistry,
     create_chopper,
     create_current_to_voltage_converter,
     create_led_driver,
     create_lock_in_amplifier,
     create_monochromator,
     create_multiplexor,
+    create_resource,
 )
 from .filters import RCFilter
 from .roles import (
@@ -52,14 +50,12 @@ __all__ = [
     "load_config",
     "parse_config",
     "validate_fields",
-    "Registries",
-    "Registry",
-    "ResourceRegistry",
     "create_chopper",
     "create_led_driver",
     "create_lock_in_amplifier",
     "create_monochromator",
     "create_multiplexor",
+    "create_resource",
     "create_current_to_voltage_converter",
     "LEDDriver",
     "Chopper",

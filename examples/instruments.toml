@@ -1,5 +1,6 @@
-# Hardware-free adapter demonstration. These drivers are defined only in
-# instrument_setup.py and do not model real devices or production simulation.
+# Hardware-free configuration consumed by the manual custom-adapter assembly in
+# instrument_setup.py. These IDs are descriptive data, not production factory
+# identifiers. See docs/concrete-adapters.md for production factory dispatch.
 
 [resources.demo_controller]
 driver = "demo_resource"

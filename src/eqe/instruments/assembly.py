@@ -2,11 +2,19 @@
 
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType
-from typing import Any, cast
+from typing import cast
 
 from .base import Instrument, Resource
 from .config import InstrumentConfig, Mode, SystemConfig
-from .factories import Driver, Registries, Registry
+from .factories import (
+    create_chopper,
+    create_current_to_voltage_converter,
+    create_led_driver,
+    create_lock_in_amplifier,
+    create_monochromator,
+    create_multiplexor,
+    create_resource,
+)
 from .roles import (
     Chopper,
     CurrentToVoltageConverter,
@@ -21,7 +29,7 @@ class Instruments:
     """Collect the adapters, shared resources, and settings selected for a run.
 
     build_instruments() normally creates this collection from configuration and
-    registered drivers. Callers access singular roles through properties such
+    explicit driver dispatch. Callers access singular roles through properties such
     as lock_in_amplifier and monochromator, and iterate over the named outputs in led_drivers.
     Unassigned singular roles return None.
 
@@ -179,48 +187,41 @@ class Instruments:
 
 def build_instruments(
     config: SystemConfig,
-    registries: Registries,
     *,
     led_driver_names: Iterable[str] = (),
     overrides: Mapping[str, Mapping[str, object]] | None = None,
 ) -> Instruments:
-    """Assemble selected roles/LEDs, sharing only their required resources.
+    """Assemble selected roles and LEDs using the explicit per-role factories.
 
-    Overrides are keyed by logical instrument name, not role or controller name.
-    Unselected entries need not have installed driver dependencies. No settings
-    are applied, even when a setting is writable or enables an output.
+    Only resources referenced by selected adapters are constructed, once per
+    resource name. Construction validates installation properties without I/O.
+    Defaults and overrides remain ordinary inputs for explicit later assignment.
 
     Parameters
     ----------
     config : SystemConfig
-        Parsed configuration containing resources, instruments, and role map.
-    registries : Registries
-        Driver registries used for the selected instruments and resources.
-    led_driver_names : Iterable[str], optional
-        Logical names of LED outputs to include in addition to singular roles.
-    overrides : Mapping[str, Mapping[str, object]] or None, optional
-        Per-instrument input overrides, keyed by logical instrument name.
-        Values are checked only when callers assign instrument properties.
+        Parsed resources, instruments, and singular role selections.
+    led_driver_names : iterable of str, optional
+        Logical LED output names selected in addition to the singular roles.
+    overrides : mapping, optional
+        Per-instrument settings merged over defaults without being applied.
 
     Returns
     -------
     Instruments
-        Disconnected adapters/resources and unapplied configuration inputs.
+        Disconnected adapters, shared resources, and unapplied setting inputs.
 
     Raises
     ------
     ValueError
-        If selections conflict, a selected name is unknown, resource/channel
-        constraints fail, or settings/configuration are invalid.
+        If selections, drivers, modes, or installation values are invalid.
     TypeError
-        If a driver callback returns an object or value of an invalid type.
-    ImportError
-        If a selected driver requires an unavailable optional dependency.
+        If resource types or construction properties are incompatible.
     """
     names = list(led_driver_names)
     if len(names) != len(set(names)):
         raise ValueError("Duplicate LED selections")
-    selected: dict[str, Registry[Any]] = {}
+    selected: dict[str, str] = {}
     for role, name in config.roles.items():
         if role not in {
             "lock_in_amplifier",
@@ -232,56 +233,58 @@ def build_instruments(
             raise ValueError(f"Unknown role: {role}")
         if name in selected:
             raise ValueError(f"Instrument {name!r} assigned to multiple roles")
-        selected[name] = getattr(registries, role)
+        selected[name] = role
     for name in names:
         if name in selected:
             raise ValueError(f"LED {name!r} also assigned to a singular role")
-        selected[name] = registries.led_drivers
+        selected[name] = "led_driver"
     if unknown := (overrides or {}).keys() - selected.keys():
         raise ValueError(
             f"Overrides reference unselected instruments: {sorted(unknown)}"
         )
 
-    prepared: dict[str, tuple[Driver[Any], Any]] = {}
     configs: dict[str, InstrumentConfig] = {}
-    channels: set[tuple[str, object]] = set()
-    for name, registry in selected.items():
+    for name in selected:
         if name not in config.instruments:
             raise ValueError(f"Unknown selected instrument: {name}")
-        item = config.instruments[name]
-        configs[name] = item
-        driver, properties = registry.prepare(name, item)
-        prepared[name] = driver, properties
-        if name in names and item.resource is not None:
-            if driver.channel is None:
-                raise ValueError(f"{name}: LED resource driver lacks channel identity")
-            key = item.resource, driver.channel(properties)
-            if key in channels:
-                raise ValueError(f"{name}: duplicate LED channel on {item.resource!r}")
-            channels.add(key)
+        configs[name] = config.instruments[name]
 
     resources: dict[str, Resource] = {}
-    for name in selected:
-        resource_name = configs[name].resource
-        if resource_name is not None and resource_name not in resources:
-            if resource_name not in config.resources:
-                raise ValueError(f"{name}: unknown resource {resource_name!r}")
-            resources[resource_name] = registries.resources.create(
-                resource_name, config.resources[resource_name]
-            )
-
     adapters: dict[str, Instrument] = {}
     requested: dict[str, Mapping[str, object]] = {}
-    for name, registry in selected.items():
+    channels: set[tuple[str, object]] = set()
+    for name, role in selected.items():
         item = configs[name]
-        driver, properties = prepared[name]
-        adapter = registry.construct(
-            name,
-            item,
-            driver,
-            properties,
-            resources[item.resource] if item.resource is not None else None,
-        )
+        resource: Resource | None = None
+        if item.resource is not None:
+            if item.resource not in resources:
+                if item.resource not in config.resources:
+                    raise ValueError(f"{name}: unknown resource {item.resource!r}")
+                resources[item.resource] = create_resource(
+                    item.resource, config.resources[item.resource]
+                )
+            resource = resources[item.resource]
+
+        if role == "lock_in_amplifier":
+            adapter = create_lock_in_amplifier(name, item, resource)
+        elif role == "monochromator":
+            adapter = create_monochromator(name, item, resource)
+        elif role == "current_to_voltage_converter":
+            adapter = create_current_to_voltage_converter(name, item, resource)
+        elif role == "chopper":
+            adapter = create_chopper(name, item, resource)
+        elif role == "multiplexor":
+            adapter = create_multiplexor(name, item, resource)
+        else:
+            adapter = create_led_driver(name, item, resource)
+            # The LED factory validates the channel before duplicate detection.
+            if item.resource is not None:
+                key = item.resource, item.properties["channel"]
+                if key in channels:
+                    raise ValueError(
+                        f"{name}: duplicate LED channel on {item.resource!r}"
+                    )
+                channels.add(key)
         adapters[name] = adapter
         requested[name] = {**item.defaults, **(overrides or {}).get(name, {})}
 

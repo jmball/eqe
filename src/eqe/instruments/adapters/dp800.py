@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Mapping
+from typing import Any
 
 from ..attributes import instrument_attribute
 from ..config import Mode
 from ..roles import LEDDriver
-
-if TYPE_CHECKING:
-    from .common import DriverResource
+from .common import DriverResource
 
 
 class DP800LEDDriver(LEDDriver):
@@ -153,3 +152,75 @@ class DP800LEDDriver(LEDDriver):
         """
         self._channel_view().output_enabled = value
         self._resource.driver.wait()
+
+
+def _create_driver() -> Any:
+    """Import the installed DP800 driver and construct it without connecting.
+
+    Returns
+    -------
+    object
+        Disconnected native driver; its resource owns the connection lifecycle.
+    """
+    from dp800 import DP800  # ty: ignore[unresolved-import]
+
+    return DP800()
+
+
+class DP800Resource(DriverResource):
+    """Own the native DP800 driver connection used by this module's adapter.
+
+    Parameters
+    ----------
+    resource_name : str
+        VISA resource address or alias.
+    connect_options : mapping, optional
+        Native connection keyword arguments; no settings are applied here.
+    """
+
+    def __init__(
+        self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
+    ):
+        super().__init__(
+            resource_name,
+            driver_factory=_create_driver,
+            connect_options=connect_options,
+            reset_method="reset",
+            completion_method="get_opc",
+        )
+
+
+def _create_virtual_driver() -> Any:
+    """Import the existing virtual DP800 driver without opening hardware.
+
+    Returns
+    -------
+    object
+        Disconnected virtual driver from the same installed driver distribution.
+    """
+    from virtual_dp800 import DP800  # ty: ignore[unresolved-import]
+
+    return DP800()
+
+
+class VirtualDP800Resource(DriverResource):
+    """Own an existing virtual DP800 driver without coupling it to other devices.
+
+    Parameters
+    ----------
+    resource_name : str
+        Resource name passed to the virtual driver's connection interface.
+    connect_options : mapping, optional
+        Keyword arguments accepted by that virtual driver.
+    """
+
+    def __init__(
+        self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
+    ):
+        super().__init__(
+            resource_name,
+            driver_factory=_create_virtual_driver,
+            connect_options=connect_options,
+            reset_method="reset",
+            completion_method="get_opc",
+        )

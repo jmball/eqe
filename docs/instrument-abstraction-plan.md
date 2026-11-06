@@ -2,14 +2,16 @@
 
 Status: first implementation complete. The package now requires Python 3.11 and
 provides the new API alongside the unchanged legacy measurement code. This
-document records the agreed design interview and scope; see
+document records the agreed design interview and initial implementation scope;
+the construction design was later simplified to explicit factory dispatch as
+described in the implementation guide. See
 [the implementation guide](instruments.md) for public names, usage, and examples.
 Production adapters and migration of `scan()` remain separate follow-up work.
 
 ## Scope of the first implementation
 
 Introduce configuration-driven instrument construction alongside the existing
-API. Include role interfaces, attribute metadata, driver registration, factories,
+API. Include role interfaces, attribute metadata, driver dispatch, factories,
 assembly, and session connection and cleanup. Leave `scan()` and existing
 measurement behavior unchanged.
 
@@ -28,8 +30,7 @@ not introduce simulation physics or coupling between virtual devices.
 | Role | Instrument function: lock-in, monochromator, current-to-voltage converter, chopper, LED output, or multiplexor |
 | Driver | Existing hardware communication code or virtual-device implementation |
 | Adapter | Presents a role's common interface and translates to a concrete driver |
-| Registry | Explicit Python mapping of driver identifiers to construction and validation definitions |
-| Role factory | Selects a registered driver and constructs one disconnected adapter |
+| Role factory | Explicitly dispatches driver identifiers and constructs one disconnected adapter |
 | Physical resource | Shared controller or connection used by logical adapters |
 | Assembly function | Resolves selected instruments and resources, invokes factories, and returns a collection |
 | Session | Connects resources, initializes adapters, and owns cleanup and disconnection |
@@ -130,19 +131,20 @@ current_to_voltage_converter = "passive_converter"
 ```
 
 Validate keys, types, required fields, references, and driver-specific constraints
-before connection whenever possible. Reject unknown keys. Each registered driver
-validates its properties into a driver-specific configuration dataclass.
+before connection whenever possible. Reject unknown keys. Each selected driver
+validates its installation properties in the selected adapter constructor.
 Construction establishes fixed attributes and declared capabilities. Adjustable
 settings are checked on assignment after connection; discovered constraints can
 update metadata during initialization. There is no deferred-validation pass.
 
-## Registries, factories, and assembly
+## Factories and assembly
 
-Use one factory and registry per role, with explicit Python registration rather
-than arbitrary import paths from configuration. Support caller registration of
-external constructors. Keep initial factories and adapters in this repository;
-import optional driver dependencies only when selected. Missing dependencies
-produce an actionable error identifying the driver and package.
+Use explicit `if`/`elif` dispatch in per-role factories rather than registries
+or caller registration. Configuration selects only known driver identifiers;
+it cannot provide arbitrary import paths. Each selected factory branch imports
+its adapter module, while that module defers importing the native driver class
+until its lazy driver constructor runs during resource connection. Missing
+dependencies produce an actionable error identifying the driver and package.
 
 Factories return adapters directly. Expose identity, mode, and attribute metadata
 through the common base; retain configuration bookkeeping in the assembled setup.
@@ -160,7 +162,8 @@ and manage instruments themselves.
 
 ## Implementation modes
 
-All modes use the same role factory dispatch and explicitly registered drivers:
+All modes use the same role factory dispatch. No disabled implementations are
+currently bundled; unknown identifiers and unsupported modes are rejected:
 
 | Mode | Meaning |
 | --- | --- |
@@ -352,7 +355,7 @@ Session cleanup remains available independently of measurement sequencing.
 2. Implement the attribute descriptor, metadata, shared base, and role bases.
    Test read-only/absent/read-write behavior, per-instance metadata, numeric and
    enum validation, and rejection before setter side effects.
-3. Add explicit registries and per-role factories. Test dispatch, invalid driver
+3. Add per-role factories with explicit dispatch. Test dispatch, invalid driver
    names, driver-specific validation, lazy optional imports, and disconnected
    construction. Verify all modes use the same dispatch mechanism with test fakes.
 4. Add assembly and shared-resource ownership. Test role references, selected LED
@@ -376,7 +379,11 @@ migration are outside the first implementation.
 ## Concrete adapter implementation
 
 The subsequent hardware phase adds SP-2150, SR830, DP800 channel, MC2000B,
-and Keithley 2400 with external-shunt adapters. Driver dependencies come from
-GitHub through the hardware extra and import lazily at connection. See
+and Keithley 2400 with external-shunt adapters. Factory dispatch is explicit
+per role; there is no registry or registration API. The virtual identifiers
+`virtual_sr830`, `virtual_sp2150`, and `virtual_dp800` use those same factories
+and shared resource lifecycle, without coupling simulated devices. Driver
+dependencies come from GitHub through the hardware extra and native classes
+import lazily during resource connection. See
 [concrete adapters](concrete-adapters.md) for configuration and native limits.
 Tests use unittest and fake devices; the legacy scan remains unchanged.

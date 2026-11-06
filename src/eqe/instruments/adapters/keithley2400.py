@@ -1,5 +1,8 @@
 """DUT voltage bias with a Keithley 2400 and an external current-sensing shunt."""
 
+from collections.abc import Mapping
+from typing import Any
+
 from ..attributes import instrument_attribute
 from ..config import Mode
 from ..filters import positive_number
@@ -167,3 +170,39 @@ class Keithley2400Converter(CurrentToVoltageConverter):
         """Attempt zero bias followed by high-impedance output-off while connected."""
         if self.resource.connected:
             super().cleanup()
+
+
+def _create_driver() -> Any:
+    """Import the installed Keithley 2400 driver and construct it without connecting.
+
+    Returns
+    -------
+    object
+        Disconnected native driver; its resource owns the connection lifecycle.
+    """
+    from keithley2400 import keithley2400  # ty: ignore[unresolved-import]
+
+    return keithley2400()
+
+
+class Keithley2400Resource(DriverResource):
+    """Own the native Keithley 2400 driver connection used by this module's adapter.
+
+    Parameters
+    ----------
+    resource_name : str
+        VISA resource address or alias.
+    connect_options : mapping, optional
+        Native connection keyword arguments; no settings are applied here.
+    """
+
+    def __init__(
+        self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
+    ):
+        super().__init__(
+            resource_name,
+            driver_factory=_create_driver,
+            connect_options=connect_options,
+            reset_method="reset",
+            completion_method="wait_complete",
+        )

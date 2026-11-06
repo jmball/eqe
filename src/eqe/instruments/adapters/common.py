@@ -72,7 +72,13 @@ class DriverResource(Resource):
         """Construct and connect the driver once, cleaning up partial failures."""
         if self.connected:
             raise RuntimeError("Instrument resource is already connected")
-        driver = self._factory()
+        try:
+            driver = self._factory()
+        except ImportError as error:
+            raise ImportError(
+                f"{type(self).__name__} requires an unavailable driver dependency "
+                f"({error.name or error}); install eqe[hardware]"
+            ) from error
         try:
             driver.connect(self.resource_name, **self._options)
         except BaseException as error:
