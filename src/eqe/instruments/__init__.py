@@ -20,7 +20,6 @@ from .factories import (
     create_lock_in_amplifier,
     create_monochromator,
     create_multiplexor,
-    create_resource,
 )
 from .filters import RCFilter
 from .roles import (
@@ -55,7 +54,6 @@ __all__ = [
     "create_lock_in_amplifier",
     "create_monochromator",
     "create_multiplexor",
-    "create_resource",
     "create_current_to_voltage_converter",
     "LEDDriver",
     "Chopper",

@@ -17,8 +17,20 @@ from eqe.instruments.adapters.mc2000b import MC2000BResource
 from eqe.instruments.adapters.sp2150 import SP2150Resource
 from eqe.instruments.adapters.sr830 import SR830Resource
 from eqe.instruments.assembly import build_instruments
-from eqe.instruments.config import ResourceConfig, load_config, parse_config
-from eqe.instruments.factories import create_resource
+from eqe.instruments.config import (
+    InstrumentConfig,
+    Mode,
+    ResourceConfig,
+    load_config,
+    parse_config,
+)
+from eqe.instruments.factories import (
+    create_chopper,
+    create_current_to_voltage_converter,
+    create_led_driver,
+    create_lock_in_amplifier,
+    create_monochromator,
+)
 from eqe.instruments.roles import (
     Chopper,
     CurrentToVoltageConverter,
@@ -214,9 +226,7 @@ class AdapterDispatchTests(unittest.TestCase):
             self.build(missing, leds=())
         with self.assertRaisesRegex(ValueError, "Unknown selected instrument"):
             build_instruments(self.config, led_driver_names=("absent",))
-        with self.assertRaisesRegex(
-            TypeError, "expected resource Keithley2400Resource"
-        ):
+        with self.assertRaisesRegex(ValueError, "configured resource driver"):
             self.build(self.replace_instrument("converter", resource="led_supply"))
         bad_led = self.replace_instrument("bias_light", properties={"channel": "one"})
         with self.assertRaisesRegex(TypeError, "channel"):
@@ -269,34 +279,64 @@ class AdapterDispatchTests(unittest.TestCase):
             )
 
     def test_resources_import_native_classes_and_delegate_connection(self):
-        """Every resource imports its installed driver and forwards connection options."""
+        """Role-selected resources import drivers and forward connection options."""
         cases = (
-            ("srs_sr830", "sr830", "SR830"),
-            ("acton_sp2150", "sp2150", "sp2150"),
-            ("rigol_dp800", "dp800", "DP800"),
-            ("thorlabs_mc2000b", "thorlabs_mc2000b", "MC2000B"),
-            ("keithley_2400", "keithley2400", "keithley2400"),
-            ("virtual_sr830", "virtual_sr830", "VirtualSR830"),
-            ("virtual_sp2150", "virtual_sp2150", "sp2150"),
-            ("virtual_dp800", "virtual_dp800", "DP800"),
+            ("srs_sr830", "sr830", "SR830", create_lock_in_amplifier, {}),
+            ("acton_sp2150", "sp2150", "sp2150", create_monochromator, {}),
+            ("rigol_dp800", "dp800", "DP800", create_led_driver, {"channel": 1}),
+            (
+                "thorlabs_mc2000b",
+                "thorlabs_mc2000b",
+                "MC2000B",
+                create_chopper,
+                {"optical_frequency_ratio": 1},
+            ),
+            (
+                "keithley_2400",
+                "keithley2400",
+                "keithley2400",
+                create_current_to_voltage_converter,
+                {"shunt_resistance": 1000, "current_compliance": 1},
+            ),
+            (
+                "virtual_sr830",
+                "virtual_sr830",
+                "VirtualSR830",
+                create_lock_in_amplifier,
+                {},
+            ),
+            ("virtual_sp2150", "virtual_sp2150", "sp2150", create_monochromator, {}),
+            (
+                "virtual_dp800",
+                "virtual_dp800",
+                "DP800",
+                create_led_driver,
+                {"channel": 1},
+            ),
         )
-        for identifier, module, symbol in cases:
+        for identifier, module, symbol, factory, properties in cases:
             with self.subTest(driver=identifier):
                 native = Mock()
                 constructor = Mock(return_value=native)
+                mode = (
+                    Mode.VIRTUAL if identifier.startswith("virtual_") else Mode.HARDWARE
+                )
+                instrument = InstrumentConfig(
+                    identifier, mode, properties, {}, "device"
+                )
+                resource_config = ResourceConfig(
+                    identifier,
+                    {
+                        "resource_name": "fake",
+                        "connect_options": {"timeout": 1500},
+                    },
+                )
+                resources = {}
                 with patch.dict(
                     sys.modules, {module: SimpleNamespace(**{symbol: constructor})}
                 ):
-                    resource = create_resource(
-                        "device",
-                        ResourceConfig(
-                            identifier,
-                            {
-                                "resource_name": "fake",
-                                "connect_options": {"timeout": 1500},
-                            },
-                        ),
-                    )
+                    factory("device", instrument, resource_config, resources=resources)
+                    resource = resources["device"]
                     constructor.assert_not_called()
                     resource.connect()
                     constructor.assert_called_once_with()

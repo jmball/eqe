@@ -30,7 +30,7 @@ not introduce simulation physics or coupling between virtual devices.
 | Role | Instrument function: lock-in, monochromator, current-to-voltage converter, chopper, LED output, or multiplexor |
 | Driver | Existing hardware communication code or virtual-device implementation |
 | Adapter | Presents a role's common interface and translates to a concrete driver |
-| Role factory | Explicitly dispatches driver identifiers and constructs one disconnected adapter |
+| Role factory | Explicitly dispatches adapter identifiers, selects the matching resource implementation, and constructs one disconnected adapter |
 | Physical resource | Shared controller or connection used by logical adapters |
 | Assembly function | Resolves selected instruments and resources, invokes factories, and returns a collection |
 | Session | Connects resources, initializes adapters, and owns cleanup and disconnection |
@@ -140,11 +140,13 @@ update metadata during initialization. There is no deferred-validation pass.
 ## Factories and assembly
 
 Use explicit `if`/`elif` dispatch in per-role factories rather than registries
-or caller registration. Configuration selects only known driver identifiers;
-it cannot provide arbitrary import paths. Each selected factory branch imports
-its adapter module, while that module defers importing the native driver class
-until its lazy driver constructor runs during resource connection. Missing
-dependencies produce an actionable error identifying the driver and package.
+or caller registration. Configuration selects only known adapter and resource
+identifiers; it cannot provide arbitrary import paths. Each selected factory
+branch requires the resource identifier to match the adapter identifier,
+selects both implementations, and imports their adapter module. That module
+defers importing the native driver class until its lazy driver constructor runs
+during resource connection. Missing dependencies produce an actionable error
+identifying the driver and package.
 
 Factories return adapters directly. Expose identity, mode, and attribute metadata
 through the common base; retain configuration bookkeeping in the assembled setup.
@@ -152,9 +154,12 @@ Constructors do not connect, apply measurement settings, or enable outputs.
 
 Provide an assembly convenience function as well as individual factories.
 Assembly resolves role mappings and selected LED names, validates resource and
-channel assignments, constructs each required physical resource once, and passes
-shared resources to logical adapters. It constructs only resources needed by
-selected adapters. Passive adapters require no connection resource.
+channel assignments, and passes a shared resource cache to all role factories.
+Factories create or borrow each required resource by its configuration name;
+only resources needed by selected adapters are created. A cached object must be
+an instance of the resource class expected by that factory branch. Passive
+adapters require no connection resource. Standalone factory callers can provide
+their own mutable cache to share resources across adapters.
 
 The returned collection holds named role adapters and a mapping of selected LED
 outputs. It does not run an experiment. Individual factory callers can assemble

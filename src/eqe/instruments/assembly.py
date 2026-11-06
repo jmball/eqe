@@ -13,7 +13,6 @@ from .factories import (
     create_lock_in_amplifier,
     create_monochromator,
     create_multiplexor,
-    create_resource,
 )
 from .roles import (
     Chopper,
@@ -255,28 +254,34 @@ def build_instruments(
     channels: set[tuple[str, object]] = set()
     for name, role in selected.items():
         item = configs[name]
-        resource: Resource | None = None
+        resource_config = None
         if item.resource is not None:
-            if item.resource not in resources:
-                if item.resource not in config.resources:
-                    raise ValueError(f"{name}: unknown resource {item.resource!r}")
-                resources[item.resource] = create_resource(
-                    item.resource, config.resources[item.resource]
-                )
-            resource = resources[item.resource]
+            if item.resource not in config.resources:
+                raise ValueError(f"{name}: unknown resource {item.resource!r}")
+            resource_config = config.resources[item.resource]
 
         if role == "lock_in_amplifier":
-            adapter = create_lock_in_amplifier(name, item, resource)
+            adapter = create_lock_in_amplifier(
+                name, item, resource_config, resources=resources
+            )
         elif role == "monochromator":
-            adapter = create_monochromator(name, item, resource)
+            adapter = create_monochromator(
+                name, item, resource_config, resources=resources
+            )
         elif role == "current_to_voltage_converter":
-            adapter = create_current_to_voltage_converter(name, item, resource)
+            adapter = create_current_to_voltage_converter(
+                name, item, resource_config, resources=resources
+            )
         elif role == "chopper":
-            adapter = create_chopper(name, item, resource)
+            adapter = create_chopper(name, item, resource_config, resources=resources)
         elif role == "multiplexor":
-            adapter = create_multiplexor(name, item, resource)
+            adapter = create_multiplexor(
+                name, item, resource_config, resources=resources
+            )
         else:
-            adapter = create_led_driver(name, item, resource)
+            adapter = create_led_driver(
+                name, item, resource_config, resources=resources
+            )
             # The LED factory validates the channel before duplicate detection.
             if item.resource is not None:
                 key = item.resource, item.properties["channel"]

@@ -7,9 +7,13 @@ resource names and ordinary installation values; it does not depend on local
 Python module paths.
 
 Install the optional vendor drivers with `python -m pip install '.[hardware]'`.
-The factories dispatch explicitly on these identifiers. Each adapter module
-imports its native driver class inside its resource connection method, so
-hardware-free configuration does not require the vendor packages.
+Each per-role factory dispatches explicitly on the adapter identifier and
+selects the matching adapter and resource implementation in that branch. The
+resource driver and adapter identifiers must match; mismatches are rejected.
+Each adapter module imports its native driver class inside its resource
+connection method, so hardware-free configuration does not require the vendor
+packages. Shared resource instances are cached by resource name, and a cached
+resource must have the class expected by the selected factory branch.
 
 | Resource / adapter identifier | Role | Adapter | Main configuration |
 | --- | --- | --- | --- |

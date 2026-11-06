@@ -9,8 +9,9 @@ It coexists with the original `eqe.scan()` API; that function has not migrated t
 these interfaces. Python 3.11+ is required.
 
 The [concrete adapters](concrete-adapters.md) support five hardware drivers from
-GitHub through explicit per-role factory dispatch. Virtual SR830, SP-2150, and
-DP800 adapters are available through the same factories. There is no runtime
+GitHub through explicit per-role factory dispatch. Each selected role factory
+chooses both its adapter and its resource implementation. Virtual SR830, SP-2150,
+and DP800 adapters are available through the same factories. There is no runtime
 registration or plugin discovery.
 The runnable [demonstration](../examples/instrument_setup.py) uses in-memory test
 adapters and [TOML configuration](../examples/instruments.toml), without connecting
@@ -198,20 +199,37 @@ metadata or impose one connection-state representation on all drivers.
 
 ## Explicit factories
 
-Built-in factory functions use ordinary `if`/`elif` dispatch on the configured
-driver identifier. `build_instruments(config, *, led_driver_names=(),
-overrides=None)` assembles selected roles and outputs without a registry
-argument. The public standalone constructors are
-`create_lock_in_amplifier(name, config, resource=None)`,
-`create_current_to_voltage_converter(name, config, resource=None)`,
-`create_monochromator(name, config, resource=None)`, `create_chopper(...)`,
-`create_led_driver(...)`, and `create_multiplexor(...)`.
+Built-in role factories use ordinary `if`/`elif` dispatch on the configured
+adapter identifier. Each factory selects its adapter and matching resource
+implementation in the same branch. Its public signature follows this form:
+`create_lock_in_amplifier(name, config, resource_config=None, *,
+resources=None)`. The other role factories use the same arguments. `resource_config`
+is the configuration for the named resource referenced by the instrument, or
+`None` for an adapter without a resource. `resources` is an optional mutable
+cache keyed by resource name. A factory borrows a compatible cached resource or
+creates and stores one; this lets callers share a connection across adapters.
+`build_instruments(config, *, led_driver_names=(), overrides=None)` keeps its
+existing API and supplies one cache to all selected factories.
 
-Resources use `create_resource(name, ResourceConfig)` and the same explicit
-dispatch pattern. To add a supported identifier, add a branch to its role
-factory that imports the selected adapter module; the adapter module imports
-the installed native class inside its lazy driver constructor, during
-`connect()`. No module paths or classes are loaded from configuration.
+For standalone construction, the caller can own the cache directly:
+
+```python
+from eqe.instruments import create_led_driver, load_config
+
+config = load_config("examples/hardware-instruments.toml")
+resource_cache = {}
+led = create_led_driver(
+    "bias_light",
+    config.instruments["bias_light"],
+    config.resources["led_supply"],
+    resources=resource_cache,
+)
+```
+
+To add a supported identifier, add a branch to its role factory that imports
+the selected adapter and resource implementations. Adapter modules import the
+installed native class inside their lazy driver constructor, during `connect()`.
+No module paths or classes are loaded from configuration.
 
 For example:
 
