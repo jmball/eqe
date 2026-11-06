@@ -1,0 +1,8 @@
+# Fixed installation limit, validated during construction without I/O.
+# Omit max_record_samples to use the native fixed-buffer capacity alone.
+[properties]
+max_record_samples = 4096
+
+# Explicit runtime assignment after connection; not applied by construction.
+[settings]
+sample_rate = 128.0

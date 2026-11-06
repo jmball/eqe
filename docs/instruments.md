@@ -271,7 +271,7 @@ hardware failure or when no disable control exists.
 
 | Role | Attributes (when supported) | Commands and completion |
 | --- | --- | --- |
-| Lock-in | `low_pass_filter` (RC configuration), `input_mode`, `input_coupling`, `input_grounding`, `reference_source`, `harmonic`, optional `synchronous_filter_enabled` / read-only `synchronous_filter_active` | `acquire(duration=None)` returns a snapshot or complete `LockInAcquisition`; `auto_range()` adjusts acquisition ranges once; `acquire(..., settling_time_constants=None)` includes the adapter-recommended wait; zero skips it |
+| Lock-in | `low_pass_filter` (RC configuration), `sample_rate` (samples/s), read-only `buffer_capacity`, `input_mode`, `input_coupling`, `input_grounding`, `reference_source`, `harmonic`, optional `synchronous_filter_enabled` / read-only `synchronous_filter_active` | `acquire(duration=None)` returns a snapshot or complete `LockInAcquisition`; `auto_range()` adjusts acquisition ranges once; `acquire(..., settling_time_constants=None)` includes the adapter-recommended wait; zero skips it |
 | Monochromator | `wavelength` (nm), `grating`, `filter` | Wavelength assignment selects configured grating/filter and blocks for all movement |
 | TIA | `gain` (V/A), `coupling`, `bias` (V), `bias_enabled`, `remote_sense` | Bias assignment blocks; disabling bias opens the circuit without changing the stored voltage |
 | Chopper | `frequency` (Hz), `enabled` | Driver-specific completion; lock-in reference source remains independent |
@@ -391,19 +391,53 @@ an explicit command. Acquisition waits for settling before sampling unless
 settling_time_constants=0 is supplied. The sample sequence comes from the
 instrument's clock, not sleeps between Python queries.
 
-The shared role implementation selects the highest supported rate for which
-`ceil(duration * rate)` fits the per-channel pair capacity. It rejects requests
-that fit no supported rate before recording. Both the rate and the capacity come
-from the adapter: streamed acquisitions advertise sustainable rates and bounded
-retained record sizes. Overflow, reference loss, overload, missing samples, and
-incomplete recording must raise rather than silently truncate or interpolate.
-There is no separate public acquisition-plan abstraction.
+Assign sample_rate explicitly after connection. Concrete adapters expose the
+actual selected rate through the getter, advertise supported values in sample_rates,
+and reject unsupported settings on assignment. acquire() uses that rate and
+requires ceil(duration * rate) pairs. Oversized requests raise before settling
+or recording and never cause automatic rate changes. Snapshots ignore the timed
+recording rate and return sample_rate=None in their result.
 
-A timed record's nominal duration is `len(record.x) / record.sample_rate`; its
-first-to-last sample span is one sample interval shorter. The selected rate and
-requested/actual duration are retained. For an SR830-like adapter with 16,383
-pairs and rates including 256 and 512 samples/s, a 2 s record uses 1,024 pairs at
-512 samples/s; a 60 s record uses 15,360 pairs at 256 samples/s.
+Concrete lock-in constructors pass hardware_buffer_capacity (a positive native
+pair capacity, or None for streaming) and optional max_record_samples into
+LockIn.__init__(). The effective buffer_capacity is the minimum supplied ceiling.
+A configured ceiling cannot increase the native capacity. Streaming adapters
+must receive max_record_samples because their complete retained record has no
+fixed onboard limit. Both limits and the effective capacity are read-only and
+validated during construction without I/O. This is installation configuration,
+not a queued hardware setting. Intermediate streaming buffers must still be
+drained regularly; their size is not the complete-record limit.
+
+For a registered adapter, the configured ceiling belongs to installation
+properties, while sample rate remains an explicitly applied default/input:
+
+```toml
+[instruments.lockin.properties]
+max_record_samples = 4096
+
+[instruments.lockin.defaults]
+sample_rate = 128.0
+```
+
+Each concrete driver's properties validator accepts the appropriate schema and
+passes the ceiling to the role constructor. Other required connection/channel
+properties depend on that driver. The hardware-free lock-in example loads its
+own companion lock_in_acquisition.toml and demonstrates the same separation.
+
+A timed record's nominal duration is len(record.x) / record.sample_rate; its
+first-to-last span is one interval shorter. Selected rate, requested/actual
+duration, and the capacity limits are recorded. At 128 samples/s, 2 s produces
+256 pairs; at 512 samples/s it produces 1,024. A 60 s record at 512 samples/s
+exceeds 16,383 pairs and fails; explicitly choosing 256 samples/s permits 15,360
+pairs if no tighter configured ceiling applies.
+
+Adapters configure immediate/free-running acquisition with no external trigger
+or gate dependency and unscaled X/Y traces. Overflow, reference loss, overload,
+missing samples, and incomplete recording raise rather than silently truncate
+or interpolate. There is no role timeout argument. Driver/resource communication
+timeouts handle failed I/O. Adapters also avoid endless progress polling if valid
+status replies show no sample production; configure correctly and check native
+errors, using bounded native waits where needed.
 
 Acquisition results expose equivalent_noise_bandwidth, nyquist_frequency,
 nyquist_attenuation_db, twice_detection_alias_frequency, and

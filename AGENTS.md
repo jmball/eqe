@@ -22,6 +22,9 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   unittest and fake instruments/resources; no live devices are needed.
 - `examples/lock_in_acquisition.py` demonstrates immutable RC filter settings,
   snapshot and timed acquisition, and full-record JSON storage without hardware.
+- `ref/` is an ignored cache of SR830, SR860, and MFLI manuals and extracted text.
+  Read those local copies before downloading manuals again. Source URLs, revisions,
+  and hashes are listed in `docs/reference-manuals.md`.
 - `docs/experiment-configuration.md` guides experiment operators through SR830
   settings, settling, aliasing, and one-shot versus sampled measurements.
 - `README.md` documents installation and builds. The license is GPL-3.0-only.
@@ -66,7 +69,10 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 - LockIn exposes an immutable `low_pass_filter` RC configuration with time constant
   in seconds per stage and integer order. Assign whole configurations to validate
   and write through the adapter; use `dataclasses.replace()` for field changes. `acquire(duration=None)` returns one pair; positive
-  durations return complete regular X/Y records with shared rate selection.
+  durations return complete regular X/Y records at the explicitly selected
+  sample_rate. Oversized records raise without changing rate. LockIn constructors
+  take hardware_buffer_capacity (None for streaming) and optional max_record_samples;
+  streaming requires the latter. The effective capacity is their minimum and read-only.
   Acquire includes private adapter settling: settling_time_constants=None uses
   the recommendation, positive values override it, and zero skips the wait.
   Optional synchronous-filter enable/activity states are recorded when supported;

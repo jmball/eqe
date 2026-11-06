@@ -124,8 +124,8 @@ class FilterTests(unittest.TestCase):
 class AcquisitionTests(unittest.TestCase):
     """Check shared rate selection, vector averaging, and portable full records."""
 
-    def test_rate_selection_uses_highest_fitting_rate(self):
-        """Use native maximum for short records and lower rates for longer ones."""
+    def test_acquisition_uses_explicitly_selected_rate(self):
+        """Preserve the selected rate for every timed record without automatic changes."""
         lockin = TestLockIn()
         for duration, rate, count in (
             (2, 512, 1024),
@@ -133,6 +133,7 @@ class AcquisitionTests(unittest.TestCase):
             (60, 256, 15360),
         ):
             with self.subTest(duration=duration):
+                lockin.sample_rate = rate
                 result = lockin.acquire(duration=duration)
                 self.assertEqual(result.sample_rate, rate)
                 self.assertEqual(len(result.x), count)
@@ -149,6 +150,120 @@ class AcquisitionTests(unittest.TestCase):
                 self.assertGreater(attenuation, 0)
         self.assertEqual(lockin.ranges, 0)
         self.assertEqual(lockin.settling_requests, [None, None, None])
+
+    def test_unsupported_sample_rate_does_not_change_current_setting(self):
+        """Reject invalid rates on assignment and preserve the actual selected value."""
+        lockin = TestLockIn()
+        lockin.sample_rate = 128
+        for value in (0, -1, 100, math.inf, math.nan):
+            with self.subTest(rate=value), self.assertRaises(ValueError):
+                lockin.sample_rate = value
+        with self.assertRaises(TypeError):
+            setattr(lockin, "sample_rate", True)
+        self.assertEqual(lockin.sample_rate, 128)
+        record = lockin.acquire(2)
+        self.assertEqual(record.sample_rate, 128)
+        self.assertEqual(len(record.x), 256)
+        self.assertEqual(lockin.sample_rate, 128)
+
+    def test_hardware_and_configured_capacities_are_fixed_construction_values(self):
+        """Apply the tighter ceiling and require configuration for streaming."""
+        for hardware, configured, expected in (
+            (16383, None, 16383),
+            (16383, 1000, 1000),
+            (16383, 20000, 16383),
+            (None, 1000, 1000),
+        ):
+            with self.subTest(hardware=hardware, configured=configured):
+                lockin = TestLockIn(
+                    hardware_buffer_capacity=hardware, max_record_samples=configured
+                )
+                self.assertEqual(lockin.hardware_buffer_capacity, hardware)
+                self.assertEqual(lockin.max_record_samples, configured)
+                self.assertEqual(lockin.buffer_capacity, expected)
+                for name in (
+                    "hardware_buffer_capacity",
+                    "max_record_samples",
+                    "buffer_capacity",
+                ):
+                    with self.assertRaises(AttributeError):
+                        setattr(lockin, name, 2000)
+        with self.assertRaisesRegex(ValueError, "Streaming adapters require"):
+            TestLockIn(hardware_buffer_capacity=None)
+        for field in ("hardware_buffer_capacity", "max_record_samples"):
+            for value in (0, -1):
+                with (
+                    self.subTest(field=field, value=value),
+                    self.assertRaises(ValueError),
+                ):
+                    TestLockIn(**{field: value})
+            for value in (True, 1.5, "1000"):
+                with (
+                    self.subTest(field=field, value=value),
+                    self.assertRaises(TypeError),
+                ):
+                    TestLockIn(**{field: value})
+
+    def test_streaming_ceiling_is_a_full_record_limit_not_an_intermediate_buffer(self):
+        """Allow finite streaming records without inventing hardware capacity."""
+        lockin = TestLockIn(hardware_buffer_capacity=None, max_record_samples=256)
+        lockin.sample_rate = 128
+        record = lockin.acquire(2)
+        self.assertEqual(len(record.x), 256)
+        self.assertIsNone(record.settings["hardware_buffer_capacity"])
+        self.assertEqual(record.settings["max_record_samples"], 256)
+        self.assertEqual(record.settings["buffer_capacity"], 256)
+        with self.assertRaisesRegex(ValueError, "exceeds capacity"):
+            lockin.acquire(2 + 1 / 128)
+        self.assertEqual(lockin.sample_rate, 128)
+        self.assertEqual(lockin.acquisitions, 1)
+        self.assertEqual(lockin.settling_requests, [None])
+
+    def test_rate_changes_during_settling_or_sampling_are_rejected(self):
+        """Do not return a record labeled with a superseded selected rate."""
+
+        class ChangingRateDuringSettling(TestLockIn):
+            """Fake front-panel rate change while waiting for settling."""
+
+            def _wait_to_settle(self, time_constants=None):
+                """Simulate an external rate change instead of waiting.
+
+                Parameters
+                ----------
+                time_constants : float or None, optional
+                    Requested settling override, unused by the fake.
+                """
+                self._sample_rate = 128
+
+        lockin = ChangingRateDuringSettling()
+        with self.assertRaisesRegex(RuntimeError, "while settling"):
+            lockin.acquire(0.01)
+        self.assertEqual(lockin.acquisitions, 0)
+
+        class ChangingRateDuringRead(TestLockIn):
+            """Fake external rate change while the record is being collected."""
+
+            def _read_samples(self, sample_count, sample_rate):
+                """Collect fake samples then change the native rate.
+
+                Parameters
+                ----------
+                sample_count : int
+                    Requested pairs.
+                sample_rate : float or None
+                    Selected rate or None for a snapshot.
+
+                Returns
+                -------
+                LockInAcquisition
+                    Fake record collected at the old rate.
+                """
+                record = super()._read_samples(sample_count, sample_rate)
+                self._sample_rate = 128
+                return record
+
+        with self.assertRaisesRegex(RuntimeError, "during acquisition"):
+            ChangingRateDuringRead().acquire(0.01)
 
     def test_fractional_duration_and_single_sample_modes(self):
         """Round up timed samples and preserve the distinction from snapshots."""
@@ -182,6 +297,10 @@ class AcquisitionTests(unittest.TestCase):
         lockin = TestLockIn()
         duration = lockin.buffer_capacity / 512
         self.assertEqual(len(lockin.acquire(duration).x), 16383)
+        with self.assertRaisesRegex(ValueError, "exceeds capacity"):
+            lockin.acquire(duration + 1 / 512)
+        self.assertEqual(lockin.sample_rate, 512)
+        lockin.sample_rate = 256
         self.assertEqual(lockin.acquire(duration + 1 / 512).sample_rate, 256)
 
     def test_incomplete_or_wrong_rate_record_is_rejected(self):

@@ -24,9 +24,23 @@ from eqe.instruments.attributes import InstrumentAttribute
 class TestLockIn(LockIn):
     """Lock-in fake that records acquisition and autorange calls."""
 
-    def __init__(self):
-        """Initialize the fake instrument state used by these tests."""
-        super().__init__("lockin", Mode.VIRTUAL)
+    def __init__(self, *, hardware_buffer_capacity=16383, max_record_samples=None):
+        """Initialize fake state with construction-time recording limits.
+
+        Parameters
+        ----------
+        hardware_buffer_capacity : int or None, optional
+            Native pair capacity, or None for streaming.
+        max_record_samples : int or None, optional
+            Optional configured ceiling; required for streaming.
+        """
+        super().__init__(
+            "lockin",
+            Mode.VIRTUAL,
+            hardware_buffer_capacity=hardware_buffer_capacity,
+            max_record_samples=max_record_samples,
+        )
+        self._sample_rate = 512.0
         self._filter = RCFilter(0.1, 4)
         self.acquisitions = 0
         self.ranges = 0
@@ -61,6 +75,30 @@ class TestLockIn(LockIn):
             raise ValueError("Unsupported RC configuration")
         self._filter = value
 
+    @instrument_attribute(
+        float, unit="Hz", choices=(0.0625, 1.0, 16.0, 128.0, 256.0, 512.0)
+    )
+    def sample_rate(self) -> float:
+        """Read the explicitly selected fake recording rate.
+
+        Returns
+        -------
+        float
+            Actual samples per second.
+        """
+        return self._sample_rate
+
+    @sample_rate.setter
+    def sample_rate(self, value: float) -> None:
+        """Apply a supported fake recording rate.
+
+        Parameters
+        ----------
+        value : float
+            Supported samples per second after descriptor validation.
+        """
+        self._sample_rate = value
+
     @property
     def sample_rates(self) -> tuple[float, ...]:
         """Return SR830-like sampling rates.
@@ -70,18 +108,7 @@ class TestLockIn(LockIn):
         tuple of float
             Rates in samples/s.
         """
-        return (0.0625, 1.0, 16.0, 256.0, 512.0)
-
-    @property
-    def buffer_capacity(self) -> int:
-        """Return SR830-like per-channel capacity.
-
-        Returns
-        -------
-        int
-            Maximum stored pairs.
-        """
-        return 16383
+        return (0.0625, 1.0, 16.0, 128.0, 256.0, 512.0)
 
     def _wait_to_settle(self, time_constants: float | None = None) -> None:
         """Record settling requests without sleeping in the test double.

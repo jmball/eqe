@@ -14,6 +14,7 @@ from time import time
 from .acquisition import LockInAcquisition
 from .attributes import instrument_attribute
 from .base import Instrument
+from .config import Mode
 from .filters import RCFilter, positive_number
 
 
@@ -58,9 +59,9 @@ class LockIn(Instrument):
     instrument-timed samples, preserving the full record for offline analysis.
     Acquisition never automatically ranges or changes filter settings.
 
-    The common acquire() selects the highest supported rate fitting the adapter's
-    capacity, and checks the returned count and timing. Streaming adapters expose
-    sustainable, deliberately bounded rates and a maximum retained record size.
+    The common acquire() uses the explicitly selected sample_rate and rejects
+    records exceeding buffer_capacity without changing that rate. Streaming
+    adapters advertise sustainable rates and require a configured retention limit.
     Adapters must detect overflow, data loss, and incomplete acquisition rather
     than silently returning shortened or interpolated data.
 
@@ -80,10 +81,16 @@ class LockIn(Instrument):
     low_pass_filter : RCFilter
         Immutable low-pass configuration; order counts stages and time_constant is
         the per-stage value in seconds. Only RC filters are currently modeled.
+    sample_rate : float
+        User-selected regular acquisition rate in samples/s; getter reads actual rate.
     sample_rates : tuple of float
         Supported regular acquisition rates in samples/s, including transfer limits.
+    hardware_buffer_capacity : int or None
+        Fixed instrument capacity per X/Y channel; None for streaming acquisition.
+    max_record_samples : int or None
+        Configured read-only retention ceiling, required for streaming instruments.
     buffer_capacity : int
-        Usable samples per X/Y channel in one acquisition, including memory limits.
+        Smaller of hardware capacity and configured ceiling, omitting absent limits.
     input_mode : InputMode
         Optional single-ended or differential input selection.
     input_coupling : Coupling
@@ -101,6 +108,56 @@ class LockIn(Instrument):
         Optional read-only actual activity, including native frequency gating.
         Adapters exposing enablement must also expose this state for recording.
     """
+
+    def __init__(
+        self,
+        name: str,
+        mode: Mode,
+        *,
+        hardware_buffer_capacity: int | None,
+        max_record_samples: int | None = None,
+    ):
+        """Validate fixed recording limits without connecting or applying settings.
+
+        Parameters
+        ----------
+        name : str
+            Logical instrument name.
+        mode : Mode
+            Hardware, virtual, or disabled implementation mode.
+        hardware_buffer_capacity : int or None
+            Positive native capacity per X/Y channel, supplied by the concrete
+            adapter from its model specifications. None indicates streaming.
+        max_record_samples : int or None, optional
+            Positive installation-configured maximum retained pairs. Optional
+            for fixed hardware buffers; required for streaming. Larger ceilings
+            cannot increase hardware capacity. This value is not a runtime setting.
+
+        Raises
+        ------
+        TypeError
+            If a supplied limit is not an integer or is a boolean.
+        ValueError
+            If a supplied limit is nonpositive or both limits are absent.
+        """
+        limits = {
+            "hardware_buffer_capacity": hardware_buffer_capacity,
+            "max_record_samples": max_record_samples,
+        }
+        for field, value in limits.items():
+            if value is not None:
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise TypeError(f"{field} must be an integer or None")
+                if value < 1:
+                    raise ValueError(f"{field} must be positive")
+        if hardware_buffer_capacity is None and max_record_samples is None:
+            raise ValueError("Streaming adapters require max_record_samples")
+        self._hardware_buffer_capacity = hardware_buffer_capacity
+        self._max_record_samples = max_record_samples
+        self._buffer_capacity = min(
+            value for value in limits.values() if value is not None
+        )
+        super().__init__(name, mode)
 
     @instrument_attribute(InputMode, optional=True)
     @abstractmethod
@@ -215,6 +272,32 @@ class LockIn(Instrument):
         """
         ...
 
+    @instrument_attribute(float, unit="Hz")
+    @abstractmethod
+    def sample_rate(self) -> float:
+        """Read the actual selected regular recording rate.
+
+        Returns
+        -------
+        float
+            Samples per second, including native rate quantization/readback.
+        """
+        ...
+
+    @sample_rate.setter
+    @abstractmethod
+    def sample_rate(self, value: float) -> None:
+        """Validate a supported rate and configure regular instrument-timed sampling.
+
+        Parameters
+        ----------
+        value : float
+            Positive finite samples/s supported by the concrete adapter. Check
+            connection and native/transfer limits before writing. Reject unsupported
+            settings rather than silently choosing a different acquisition rate.
+        """
+        ...
+
     @property
     @abstractmethod
     def sample_rates(self) -> tuple[float, ...]:
@@ -228,16 +311,37 @@ class LockIn(Instrument):
         ...
 
     @property
-    @abstractmethod
+    def hardware_buffer_capacity(self) -> int | None:
+        """Read the fixed native capacity supplied at construction.
+
+        Returns
+        -------
+        int or None
+            Samples per channel, or None for streaming without a fixed record limit.
+        """
+        return self._hardware_buffer_capacity
+
+    @property
+    def max_record_samples(self) -> int | None:
+        """Read the optional configured retention ceiling without hardware access.
+
+        Returns
+        -------
+        int or None
+            Configured maximum pairs per record, or None when hardware alone limits it.
+        """
+        return self._max_record_samples
+
+    @property
     def buffer_capacity(self) -> int:
-        """Return usable record capacity per channel, not bytes across channels.
+        """Read the effective limit; never larger than either supplied ceiling.
 
         Returns
         -------
         int
-            Positive maximum number of X/Y sample pairs retained per acquisition.
+            Maximum retained sample pairs, valid before connecting and read-only.
         """
-        ...
+        return self._buffer_capacity
 
     def acquire(
         self,
@@ -247,7 +351,8 @@ class LockIn(Instrument):
     ) -> LockInAcquisition:
         """Settle, then record one pair or a regular record without changing settings.
 
-        For timed records choose the highest supported rate fitting capacity.
+        Timed records use the selected sample_rate. Overflow raises without
+        reducing the rate or modifying any settings.
         Do not change the filter or silently truncate, wrap, or decimate samples.
         RC attenuation at Nyquist is returned as a diagnostic, not an aliasing
         guarantee. No universal rejection threshold has been selected.
@@ -278,7 +383,8 @@ class LockIn(Instrument):
         TypeError
             If duration or settling_time_constants has an invalid type.
         ValueError
-            If duration/settling override is invalid or no supported rate fits capacity.
+            If duration/settling override is invalid or the selected rate would
+            exceed recording capacity.
         RuntimeError
             If capabilities are invalid, or data count/rate/settings do not match.
             Adapters also raise for loss, overflow, overload, or incomplete records.
@@ -297,28 +403,18 @@ class LockIn(Instrument):
         if duration is not None:
             duration = positive_number(duration, "duration")
             capacity = self.buffer_capacity
-            rates = self.sample_rates
-            if (
-                isinstance(capacity, bool)
-                or not isinstance(capacity, int)
-                or capacity < 1
-            ):
-                raise RuntimeError("buffer_capacity must be a positive integer")
             try:
-                rates = tuple(positive_number(value, "sample rate") for value in rates)
+                rate = positive_number(self.sample_rate, "sample_rate")
             except (TypeError, ValueError) as error:
-                raise RuntimeError("Invalid supported sample rates") from error
-            fitting = [value for value in rates if value <= capacity / duration]
-            if not fitting:
-                maximum = capacity / min(rates) if rates else 0.0
+                raise RuntimeError("Adapter returned an invalid sample_rate") from error
+            required = duration * rate
+            if not isfinite(required) or required > capacity:
                 raise ValueError(
-                    f"No sample rate fits duration {duration:g} s in {capacity} pairs; "
-                    f"maximum duration is {maximum:g} s"
+                    f"Duration {duration:g} s at {rate:g} samples/s exceeds capacity "
+                    f"{capacity} pairs; maximum duration is {capacity / rate:g} s. "
+                    "Shorten duration or explicitly choose another supported rate."
                 )
-            rate = max(fitting)
-            count = ceil(duration * rate)
-            if count > capacity:
-                raise ValueError("Rounded sample count exceeds buffer capacity")
+            count = max(1, ceil(required))
         if (
             "synchronous_filter_enabled" in self.attributes
             and "synchronous_filter_active" not in self.attributes
@@ -328,8 +424,15 @@ class LockIn(Instrument):
             )
         if settling_time_constants != 0:
             self._wait_to_settle(settling_time_constants)
+        if rate is not None and self.sample_rate != rate:
+            raise RuntimeError("Sample rate changed while settling")
         low_pass = self.low_pass_filter
-        common_settings = {"settling_time_constants": settling_time_constants}
+        common_settings = {
+            "settling_time_constants": settling_time_constants,
+            "hardware_buffer_capacity": self.hardware_buffer_capacity,
+            "max_record_samples": self.max_record_samples,
+            "buffer_capacity": self.buffer_capacity,
+        }
         for name in (
             "input_mode",
             "input_coupling",
@@ -350,6 +453,8 @@ class LockIn(Instrument):
             raise RuntimeError(
                 "Adapter returned an incomplete record or a different rate"
             )
+        if rate is not None and self.sample_rate != rate:
+            raise RuntimeError("Sample rate changed during acquisition")
         if self.low_pass_filter != low_pass:
             raise RuntimeError("Low-pass configuration changed during acquisition")
         for name in ("synchronous_filter_enabled", "synchronous_filter_active"):
@@ -384,7 +489,10 @@ class LockIn(Instrument):
         Clear stale buffers before recording. Use one-shot storage or bounded
         streaming; allow no wraparound, data loss, interpolation, or stale samples.
         Configure X/Y traces without ratios, offsets, or expansion affecting their
-        units. Detect overload and reference loss where the hardware supports it.
+        units. Configure native immediate/free-running acquisition and disable
+        external trigger/gate dependencies. Use finite native waits or no-progress
+        checks where needed; successful status queries do not prove sampling is
+        advancing. Keep transport timeouts in the resource/driver. Detect overload and reference loss where the hardware supports it.
         Timing must come from hardware or actual regular rate, never Python sleeps
         between queries. Snapshot X/Y should be read simultaneously if supported.
 

@@ -221,9 +221,16 @@ Do not claim that unsupported physical outputs have been disabled.
 - Autoranging is explicit. Acquisition includes settling, through a private
   concrete-adapter method, before snapshots or timed recording.
 - acquire(duration=None) returns one fresh X/Y pair; positive durations return
-  complete regular instrument-timed samples. Shared acquisition code selects the
-  highest supported rate fitting the adapter's usable capacity; no public plan
-  object is required. Zero is invalid. Overflow and incomplete data raise.
+  complete regular instrument-timed samples. sample_rate is a user-settable
+  property; shared acquisition code uses its actual value without automatic rate
+  selection or fallback. Zero duration is invalid. Oversized or incomplete records
+  raise. No public acquisition-plan object is required.
+- Concrete constructors pass a known hardware_buffer_capacity or None for streaming,
+  and an optional installation max_record_samples ceiling. Both must be positive
+  integers when supplied. A configured ceiling is required for streaming and
+  optional for fixed-buffer instruments. Effective buffer_capacity is the smaller
+  supplied limit, read-only for the adapter lifetime. Intermediate stream buffers
+  are drained by the adapter and do not define complete-record capacity.
 - LockInAcquisition retains owned standard-library sample arrays, actual timing,
   filter/settings snapshots, and adapter-defined auxiliary readings. It exposes
   mean X/Y and derives magnitude/phase from those means. Explicit JSON saving
@@ -239,6 +246,40 @@ Do not claim that unsupported physical outputs have been disabled.
   low-pass multiplier; zero skips all settling. The private _wait_to_settle()
   implements the delay, including additional active stages. Wait afresh on every
   call without tracking elapsed time, detecting stability, or changing settings.
+
+### Lock-in adapter work and operating policy
+
+The role now implements explicit rate/capacity policy, acquisition/settling,
+vector averages, provenance, diagnostics, and saving. Production adapter work remains:
+
+1. Connect the selected driver/resource and expose actual rate/filter values.
+2. Implement assignment validation against native and sustainable transfer limits.
+   Parse max_record_samples in each adapter's installation-property schema and
+   pass it to the role constructor. Do not queue runtime assignments.
+3. Configure immediate/free-running native recording and disable stale external
+   trigger/gate modes before collecting samples. Preserve native sample timing,
+   stop on all exits, and detect overflow, reference loss, and missing data.
+4. Implement native autoranging and settling for the active filter chain, including
+   synchronous/sinc state and any instrument-specific range/scale interactions.
+5. Check native completion/progress. Regular acquisition takes a predictable N/fs
+   under normal conditions, but successful communications can still return an empty
+   stream or nonadvancing count. Keep communication timeouts at the resource/driver;
+   use native error/progress checks or bounded waits inside adapters as needed.
+   Do not add a generic role acquisition-timeout argument at this stage.
+
+The current experiment uses external reference only; no common internal-frequency
+control is needed. Keep phase fixed at a documented baseline and record it where
+available. Constant phase rotation changes X/Y and reported phase, while preserving
+ideal vector magnitude. No common phase-setting or auto-phase command is required
+for the magnitude-based EQE workflow. Line-notch filters remain adapter-specific;
+the reviewed instruments do not all expose the SR830's input line-notch controls.
+
+Establishing a known state after connection is a separate lifecycle decision.
+A physical reset affects every role sharing that resource, and instrument defaults
+may require further initialization. Recommended ownership is one reset per physical
+Resource, before per-adapter initialize(), rather than reset on every role/channel.
+The semantics and whether reset is automatic remain to be agreed before adding
+this operation. Existing sessions connect and initialize without a new reset step.
 
 ### Monochromator
 

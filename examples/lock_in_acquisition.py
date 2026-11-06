@@ -5,20 +5,33 @@ instrument dynamics, wait for real recording durations, or couple to other devic
 Production adapters supply native buffered or timestamped streamed samples.
 """
 
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from eqe.instruments import LockIn, LockInAcquisition, Mode, RCFilter
+from eqe.instruments import LockIn, LockInAcquisition, Mode, RCFilter, validate_fields
 from eqe.instruments.filters import positive_number
 
 
 class DemoLockIn(LockIn):
     """Supply fixed synthetic samples through the shared acquisition interface."""
 
-    def __init__(self):
-        """Create disconnected, in-memory filter state without I/O."""
-        super().__init__("demo_lockin", Mode.VIRTUAL)
+    def __init__(self, *, max_record_samples: int | None = None):
+        """Create disconnected state with an optional configured recording ceiling.
+
+        Parameters
+        ----------
+        max_record_samples : int or None, optional
+            Positive retained-pair ceiling, capped by the fake hardware capacity.
+        """
+        super().__init__(
+            "demo_lockin",
+            Mode.VIRTUAL,
+            hardware_buffer_capacity=16383,
+            max_record_samples=max_record_samples,
+        )
+        self._sample_rate = 512.0
         self._filter = RCFilter(0.1, 4)
         self._connected = False
 
@@ -53,6 +66,32 @@ class DemoLockIn(LockIn):
             raise ValueError("Unsupported filter time constant or order")
         self._filter = value
 
+    @LockIn.sample_rate.getter
+    def sample_rate(self) -> float:
+        """Read the current synthetic sampling rate.
+
+        Returns
+        -------
+        float
+            Samples per second.
+        """
+        return self._sample_rate
+
+    @sample_rate.setter
+    def sample_rate(self, value: float) -> None:
+        """Require connection and apply an explicitly supported rate.
+
+        Parameters
+        ----------
+        value : float
+            Positive supported samples per second; no automatic rounding.
+        """
+        if not self._connected:
+            raise RuntimeError("Demo lock-in is disconnected")
+        if value not in self.sample_rates:
+            raise ValueError(f"sample_rate must be one of {self.sample_rates}")
+        self._sample_rate = value
+
     @property
     def sample_rates(self) -> tuple[float, ...]:
         """Read synthetic supported sampling rates.
@@ -62,18 +101,7 @@ class DemoLockIn(LockIn):
         tuple of float
             Supported samples/s, including this adapter's transfer limits.
         """
-        return (1.0, 16.0, 256.0, 512.0)
-
-    @property
-    def buffer_capacity(self) -> int:
-        """Read available pair capacity.
-
-        Returns
-        -------
-        int
-            Maximum samples retained per X/Y channel.
-        """
-        return 16383
+        return (1.0, 16.0, 128.0, 256.0, 512.0)
 
     def initialize(self) -> None:
         """Mark the fake connected without applying settings or performing I/O."""
@@ -131,9 +159,15 @@ class DemoLockIn(LockIn):
 
 def main() -> None:
     """Assign immutable filters, acquire both modes, and save a complete record."""
-    lock_in = DemoLockIn()
+    with Path(__file__).with_suffix(".toml").open("rb") as config_file:
+        config = tomllib.load(config_file)
+    validate_fields(config["properties"], {}, {"max_record_samples": int})
+    lock_in = DemoLockIn(
+        max_record_samples=config["properties"].get("max_record_samples")
+    )
     lock_in.initialize()
     try:
+        lock_in.sample_rate = config["settings"]["sample_rate"]
         lock_in.low_pass_filter = RCFilter(time_constant=0.1, order=4)
         lock_in.low_pass_filter = replace(
             lock_in.low_pass_filter, time_constant=0.3, order=2

@@ -9,15 +9,16 @@ or alias bias.
 
 The operating procedure below is independent of the library API. Currently the
 repository provides role interfaces and hardware-free examples, not a production
-SR830 adapter or a migrated experiment routine. The new acquisition interface
-still automatically chooses the highest advertised rate that fits capacity;
-user-selected sampling and a configured record-size limit have been discussed but
-are not implemented. Acquisition now includes the adapter's recommended settling
-wait by default; settling_time_constants overrides that recommendation and zero
-skips waiting. Synchronous-filter enablement is explicit and optional, with its
-actual activity recorded when supported. Sampling-rate examples below describe instrument settings,
-not working TOML options. The legacy scan is a separate workflow. See the
-[instrument interfaces guide](instruments.md) for implementation details.
+SR830 adapter or a migrated experiment routine. The new interface has explicit
+sample_rate assignment and a read-only effective record capacity: the smaller of
+hardware capacity and an optional configured max_record_samples. Streaming
+adapters require the configured limit. Acquisition includes recommended settling;
+settling_time_constants overrides that recommendation and zero skips waiting.
+Synchronous-filter enablement is explicit and its actual activity is recorded
+when supported. The standalone lock-in example demonstrates sample-rate and
+capacity inputs using its companion TOML file; a production setup needs the
+corresponding concrete adapter. The legacy scan remains separate. See the
+[instrument interfaces guide](instruments.md) and [cached manual index](reference-manuals.md).
 
 ## What the settings control
 
