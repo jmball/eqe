@@ -75,6 +75,26 @@ class RCFilter:
         """
         return sqrt(expm1(log(2) / self.order)) / (2 * pi * self.time_constant)
 
+    @property
+    def equivalent_noise_bandwidth(self) -> float:
+        """Calculate one-sided equivalent noise bandwidth of the RC cascade.
+
+        Integrate the squared, DC-normalized response over positive frequencies.
+        This predicts transmitted white-noise power, not an uncertainty estimate.
+        Only the modeled RC stages are included; synchronous and other filters
+        are excluded. Orders 1 through 4 give 1/(4T), 1/(8T), 3/(32T), and
+        5/(64T), respectively, with per-stage time constant T in seconds.
+
+        Returns
+        -------
+        float
+            One-sided equivalent noise bandwidth in hertz.
+        """
+        factor = 1.0
+        for stage in range(1, self.order):
+            factor *= (2 * stage - 1) / (2 * stage)
+        return factor / (4 * self.time_constant)
+
     def attenuation(self, frequency: float) -> float:
         """Calculate ideal RC attenuation; this is not an aliasing guarantee.
 

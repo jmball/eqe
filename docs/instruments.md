@@ -340,6 +340,14 @@ configuration types when concrete instrument support is added. Advanced and
 synchronous filtering are not approximated as RC filters and are not implemented
 here. The RC attenuation diagnostic applies only to the modeled RC cascade.
 
+RCFilter exposes bandwidth_3db and equivalent_noise_bandwidth in hertz, and
+attenuation(frequency) in decibels. Equivalent noise bandwidth is the one-sided
+integral of the squared DC-normalized response: it describes transmitted white
+noise, rather than uncertainty of the sample mean. For orders 1–4 it is 1/(4T),
+1/(8T), 3/(32T), and 5/(64T), respectively, where T is the per-stage time constant.
+All response calculations include only the modeled RC cascade; additional
+synchronous or advanced filtering is excluded.
+
 Adapters implement the low_pass_filter getter and setter directly. Reuse the
 role metadata with @LockIn.low_pass_filter.getter followed by
 @low_pass_filter.setter, or declare an instrument_attribute(RCFilter) property.
@@ -393,8 +401,26 @@ requested/actual duration are retained. For an SR830-like adapter with 16,383
 pairs and rates including 256 and 512 samples/s, a 2 s record uses 1,024 pairs at
 512 samples/s; a 60 s record uses 15,360 pairs at 256 samples/s.
 
-The result's `nyquist_attenuation_db` reports ideal RC attenuation at half the
-actual rate. This is a diagnostic, not a universal aliasing check: no acceptable
+Acquisition results expose equivalent_noise_bandwidth, nyquist_frequency,
+nyquist_attenuation_db, twice_detection_alias_frequency, and
+twice_detection_attenuation_db (the last two refer to residual 2f ripple).
+Frequency quantities are in hertz; attenuation quantities are in decibels.
+The alias frequency is abs(remainder(2 * detection_frequency, sample_rate)),
+folded from DC through Nyquist. It predicts where a component would appear if
+present, not its amplitude. A DC alias could be a constant offset that averaging
+cannot remove. Frequency drift can move that offset into a slow fluctuation.
+
+Detection frequency includes the detection harmonic. Adapters may provide
+LockInAcquisition.detection_frequency directly. Otherwise acquire() derives it
+from an actual reference_frequency and a known positive integer harmonic,
+obtained from the common property or the adapter's saved settings. Unknown
+harmonics are not assumed to be one. Snapshot alias/Nyquist frequencies and
+unavailable filter/detection diagnostics are None. RC noise bandwidth and 2f
+attenuation remain meaningful for snapshots when their inputs are known.
+
+These diagnostics and their units are included in saved JSON alongside the
+reference and detection frequencies. The result's nyquist_attenuation_db reports
+ideal RC attenuation at half the actual rate. This is a diagnostic, not a universal aliasing check: no acceptable
 rejection threshold has been agreed, and unknown interference amplitudes cannot
 be inferred from filter settings. Rate selection does not automatically change
 the low-pass filter or chopper frequency.

@@ -48,6 +48,23 @@ class FilterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             replace(settings, order=0)
 
+    def test_rc_noise_bandwidth_matches_known_stage_values(self):
+        """Match one-sided RC integrals independently of the 3 dB bandwidth."""
+        for order, coefficient in (
+            (1, 1 / 4),
+            (2, 1 / 8),
+            (3, 3 / 32),
+            (4, 5 / 64),
+            (5, 35 / 512),
+        ):
+            with self.subTest(order=order):
+                self.assertAlmostEqual(
+                    RCFilter(0.1, order).equivalent_noise_bandwidth, coefficient / 0.1
+                )
+                self.assertAlmostEqual(
+                    RCFilter(0.2, order).equivalent_noise_bandwidth, coefficient / 0.2
+                )
+
     def test_filter_validation_happens_only_on_assignment(self):
         """Keep generic construction separate from instrument-specific validation."""
         lockin = TestLockIn()
@@ -247,6 +264,106 @@ class AcquisitionTests(unittest.TestCase):
             with self.subTest(x=x, time=times), self.assertRaises(ValueError):
                 LockInAcquisition(x, y, times, sample_rate=10)
 
+    def test_alias_diagnostics_fold_into_dc_to_nyquist(self):
+        """Calculate 2f aliases from actual rates, including noninteger frequencies."""
+        for detection, expected in (
+            (256, 0),
+            (257, 2),
+            (288, 64),
+            (320, 0),
+            (256.125, 0.25),
+        ):
+            with self.subTest(detection=detection):
+                result = LockInAcquisition(
+                    [3, 3],
+                    [4, 4],
+                    [0, 1 / 128],
+                    sample_rate=128,
+                    low_pass_filter=RCFilter(0.1, 2),
+                    detection_frequency=detection,
+                )
+                self.assertEqual(result.nyquist_frequency, 64)
+                self.assertEqual(result.twice_detection_alias_frequency, expected)
+                bandwidth = result.equivalent_noise_bandwidth
+                attenuation = result.twice_detection_attenuation_db
+                assert bandwidth is not None and attenuation is not None
+                self.assertAlmostEqual(bandwidth, 1.25)
+                self.assertAlmostEqual(
+                    attenuation,
+                    20 * math.log10(1 + (2 * math.pi * 2 * detection * 0.1) ** 2),
+                )
+
+    def test_unavailable_diagnostics_do_not_assume_fundamental_detection(self):
+        """Keep unknown detection/filter values and snapshots distinguishable."""
+        record = LockInAcquisition(
+            [3, 3], [4, 4], [0, 1 / 128], sample_rate=128, reference_frequency=256
+        )
+        self.assertIsNone(record.equivalent_noise_bandwidth)
+        self.assertIsNone(record.twice_detection_alias_frequency)
+        self.assertIsNone(record.twice_detection_attenuation_db)
+        snapshot = LockInAcquisition(
+            [3], [4], [0], low_pass_filter=RCFilter(0.1, 2), detection_frequency=256
+        )
+        self.assertIsNone(snapshot.nyquist_frequency)
+        self.assertIsNone(snapshot.twice_detection_alias_frequency)
+        self.assertEqual(snapshot.equivalent_noise_bandwidth, 1.25)
+        self.assertIsNotNone(snapshot.twice_detection_attenuation_db)
+        for invalid in (0, -1, math.nan, math.inf):
+            with self.subTest(frequency=invalid), self.assertRaises(ValueError):
+                LockInAcquisition([3], [4], [0], detection_frequency=invalid)
+        with self.assertRaises(TypeError):
+            LockInAcquisition([3], [4], [0], detection_frequency=True)
+
+    def test_acquire_uses_known_harmonic_for_detection_frequency(self):
+        """Use measured reference times harmonic, or retain an explicit native value."""
+
+        class HarmonicLockIn(TestLockIn):
+            """Fake using third-harmonic detection of its 80 Hz reference."""
+
+            @TestLockIn.harmonic.getter
+            def harmonic(self) -> int:
+                """Read the known detection harmonic.
+
+                Returns
+                -------
+                int
+                    Three, multiplying the measured reference frequency.
+                """
+                return 3
+
+        record = HarmonicLockIn().acquire(0.01)
+        self.assertEqual(record.reference_frequency, 80)
+        self.assertEqual(record.detection_frequency, 240)
+        self.assertEqual(record.twice_detection_alias_frequency, 32)
+        self.assertIsNone(TestLockIn().acquire(0.01).detection_frequency)
+
+        class NativeDetectionLockIn(HarmonicLockIn):
+            """Fake supplying an explicit native demodulation frequency."""
+
+            def _read_samples(self, sample_count, sample_rate):
+                """Add the native detection frequency to the fake samples.
+
+                Parameters
+                ----------
+                sample_count : int
+                    Requested number of pairs.
+                sample_rate : float or None
+                    Actual samples/s or None for a snapshot.
+
+                Returns
+                -------
+                LockInAcquisition
+                    Complete record with a native detection frequency.
+                """
+                return replace(
+                    super()._read_samples(sample_count, sample_rate),
+                    detection_frequency=250,
+                )
+
+        native = NativeDetectionLockIn().acquire(0.01)
+        self.assertEqual(native.detection_frequency, 250)
+        self.assertEqual(native.twice_detection_alias_frequency, 12)
+
     def test_json_retains_full_samples_and_experiment_context(self):
         """Keep raw samples and settings available for independent offline analysis."""
         lockin = TestLockIn()
@@ -263,6 +380,22 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual(data["metadata"]["wavelength_nm"], 450)
             self.assertEqual(data["sample_rate"], 512)
             self.assertEqual(data["format_version"], 1)
+            self.assertEqual(
+                data["equivalent_noise_bandwidth"], result.equivalent_noise_bandwidth
+            )
+            self.assertEqual(data["nyquist_frequency"], 256)
+            self.assertIsNone(data["detection_frequency"])
+            self.assertIsNone(data["twice_detection_alias_frequency"])
+            self.assertEqual(data["units"]["equivalent_noise_bandwidth"], "Hz")
+            known = replace(result, detection_frequency=257)
+            known_path = Path(directory) / "known.json"
+            known.save(known_path)
+            known_data = json.loads(known_path.read_text())
+            self.assertEqual(known_data["twice_detection_alias_frequency"], 2)
+            self.assertEqual(
+                known_data["twice_detection_attenuation_db"],
+                known.twice_detection_attenuation_db,
+            )
             with self.assertRaises(FileExistsError):
                 result.save(path)
             invalid = Path(directory) / "invalid.json"

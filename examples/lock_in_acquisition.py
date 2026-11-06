@@ -124,6 +124,7 @@ class DemoLockIn(LockIn):
             sample_rate=sample_rate,
             timestamps_inferred=True,
             reference_frequency=80.0,
+            detection_frequency=80.0,
             settings={"signal_source": "synthetic demonstration"},
         )
 
@@ -145,6 +146,10 @@ def main() -> None:
         print(
             f"Record: {len(record.x)} pairs at {record.sample_rate:g} samples/s; "
             f"R={record.magnitude:g} V"
+        )
+        print(
+            f"RC noise bandwidth={record.equivalent_noise_bandwidth:g} Hz; "
+            f"2f alias={record.twice_detection_alias_frequency:g} Hz"
         )
         with TemporaryDirectory() as directory:
             path = Path(directory) / "wavelength_450.json"

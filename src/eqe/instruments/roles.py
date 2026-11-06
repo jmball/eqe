@@ -285,8 +285,18 @@ class LockIn(Instrument):
             )
         if self.low_pass_filter != low_pass:
             raise RuntimeError("Low-pass configuration changed during acquisition")
+        detection_frequency = result.detection_frequency
+        if detection_frequency is None and result.reference_frequency is not None:
+            harmonic = common_settings.get("harmonic", result.settings.get("harmonic"))
+            if (
+                isinstance(harmonic, int)
+                and not isinstance(harmonic, bool)
+                and harmonic > 0
+            ):
+                detection_frequency = result.reference_frequency * harmonic
         return replace(
             result,
+            detection_frequency=detection_frequency,
             requested_duration=duration,
             low_pass_filter=low_pass,
             started_at=started_at,
@@ -318,7 +328,10 @@ class LockIn(Instrument):
         LockInAcquisition
             Full X/Y record with relative times, actual rate, timestamp provenance,
             and any auxiliary readings, reference frequency, and native settings.
-            The role adds requested duration and filter snapshot.
+            The role adds requested duration and filter snapshot. Supply the actual
+            detection_frequency directly, or provide reference_frequency and a
+            known harmonic for 2f diagnostics. Never assume an unknown harmonic
+            equals one.
         """
         ...
 

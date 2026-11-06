@@ -226,6 +226,10 @@ Do not claim that unsupported physical outputs have been disabled.
   filter/settings snapshots, and adapter-defined auxiliary readings. It exposes
   mean X/Y and derives magnitude/phase from those means. Explicit JSON saving
   preserves full records and experiment context for offline uncertainty analysis.
+- Record diagnostics include one-sided RC equivalent noise bandwidth, Nyquist
+  frequency, RC attenuation at Nyquist and 2f, and the apparent frequency of 2f.
+  Use actual detection frequency including a known harmonic; return None when
+  required inputs are unknown. Save diagnostics with units for offline analysis.
 - Ideal RC attenuation at Nyquist is a diagnostic. An acceptable aliasing rejection
   threshold has not been selected; filters are not automatically changed.
 - `wait_to_settle(time_constants=...)` blocks for that multiple of the current
