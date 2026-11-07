@@ -1,7 +1,7 @@
 """SR830 voltage-input configuration and fresh, instrument-clocked X/Y records."""
 
 from collections.abc import Mapping
-from math import isfinite
+from math import isclose, isfinite
 from time import monotonic, sleep
 from typing import Any
 
@@ -17,8 +17,19 @@ from ..roles import (
 )
 from .common import DriverResource
 
-TIME_CONSTANTS = tuple(float(f"{v}e{power}") for power in range(-5, 5) for v in (1, 3))
-SAMPLE_RATES = tuple(2.0**power for power in range(-4, 10))
+
+def _settings() -> Any:
+    """Load public native setting enums only when their metadata is needed.
+
+    Returns
+    -------
+    module
+        Installed SR830 settings, including physical-value properties. Importing
+        metadata performs no instrument I/O and requires the optional driver.
+    """
+    from sr830 import settings  # ty: ignore[unresolved-import]
+
+    return settings
 
 
 class SR830LockInAmplifier(LockInAmplifier):
@@ -60,12 +71,16 @@ class SR830LockInAmplifier(LockInAmplifier):
             hardware_buffer_capacity=16383,
             max_record_samples=max_record_samples,
         )
-        self.update_attribute("sample_rate", choices=SAMPLE_RATES)
         self.update_attribute("harmonic", minimum=1, maximum=19999)
 
     def initialize(self) -> None:
-        """Require a connection; measurement configuration remains explicit."""
+        """Require a connection and discover driver-declared periodic sample rates.
+
+        No measurement settings are written. Physical setting metadata comes from
+        the installed driver, so construction does not require importing it.
+        """
         self.resource.driver
+        self.update_attribute("sample_rate", choices=self.sample_rates)
 
     @LockInAmplifier.low_pass_filter.getter
     def low_pass_filter(self) -> RCFilter:
@@ -77,8 +92,11 @@ class SR830LockInAmplifier(LockInAmplifier):
             Per-stage time constant in seconds and order from one through four.
         """
         driver = self.resource.driver
+        settings = _settings()
+        slope = settings.LowPassFilterSlope(driver.lowpass_filter_slope)
         return RCFilter(
-            TIME_CONSTANTS[driver.time_constant], driver.lowpass_filter_slope + 1
+            settings.TimeConstant(driver.time_constant).seconds,
+            order=slope.decibels_per_octave // 6,
         )
 
     @low_pass_filter.setter
@@ -88,30 +106,60 @@ class SR830LockInAmplifier(LockInAmplifier):
         Parameters
         ----------
         value : RCFilter
-            Supported SR830 time constant and order one through four.
+            Time constant and filter order supported by the installed driver.
+            Matching tolerates relative floating-point roundoff up to 1e-12.
+            Both fields are validated before either setting is written.
         """
         driver = self.resource.driver
         if not isinstance(value, RCFilter):
             raise TypeError("low_pass_filter must be an RCFilter")
-        if value.time_constant not in TIME_CONSTANTS or value.order not in range(1, 5):
+        settings = _settings()
+        time_constant = next(
+            (
+                setting
+                for setting in settings.TimeConstant
+                if isclose(
+                    setting.seconds, value.time_constant, rel_tol=1e-12, abs_tol=0.0
+                )
+            ),
+            None,
+        )
+        slope = next(
+            (
+                setting
+                for setting in settings.LowPassFilterSlope
+                if setting.decibels_per_octave == 6 * value.order
+            ),
+            None,
+        )
+        if time_constant is None or slope is None:
             raise ValueError("Unsupported SR830 RC filter configuration")
-        driver.time_constant = TIME_CONSTANTS.index(value.time_constant)
-        driver.lowpass_filter_slope = value.order - 1
-        if self.low_pass_filter != value:
+        driver.time_constant = time_constant
+        driver.lowpass_filter_slope = slope
+        actual = self.low_pass_filter
+        if actual.order != value.order or not isclose(
+            actual.time_constant, value.time_constant, rel_tol=1e-12, abs_tol=0.0
+        ):
             raise RuntimeError(
                 "SR830 did not retain the requested filter configuration"
             )
 
     @property
     def sample_rates(self) -> tuple[float, ...]:
-        """Return all supported periodic storage rates.
+        """Return periodic storage rates declared by the native driver.
 
         Returns
         -------
         tuple of float
-            Rates from 0.0625 to 512 samples/s.
+            Available samples per second, excluding trigger-driven storage.
         """
-        return SAMPLE_RATES
+        return tuple(
+            sorted(
+                setting.hertz
+                for setting in _settings().SampleRate
+                if setting.hertz is not None
+            )
+        )
 
     @LockInAmplifier.sample_rate.getter
     def sample_rate(self) -> float:
@@ -122,10 +170,11 @@ class SR830LockInAmplifier(LockInAmplifier):
         float
             Actual samples per second.
         """
-        code = self.resource.driver.sample_rate
-        if code not in range(len(SAMPLE_RATES)):
+        driver = self.resource.driver
+        rate = _settings().SampleRate(driver.sample_rate).hertz
+        if rate is None:
             raise ValueError("Select a periodic SR830 sample rate before acquiring")
-        return SAMPLE_RATES[code]
+        return rate
 
     @sample_rate.setter
     def sample_rate(self, value: float) -> None:
@@ -136,7 +185,14 @@ class SR830LockInAmplifier(LockInAmplifier):
         value : float
             Samples per second from sample_rates.
         """
-        self.resource.driver.sample_rate = SAMPLE_RATES.index(value)
+        driver = self.resource.driver
+        setting = next(
+            (setting for setting in _settings().SampleRate if setting.hertz == value),
+            None,
+        )
+        if setting is None:
+            raise ValueError("Unsupported SR830 periodic sample rate")
+        driver.sample_rate = setting
 
     @LockInAmplifier.input_mode.getter
     def input_mode(self) -> InputMode:

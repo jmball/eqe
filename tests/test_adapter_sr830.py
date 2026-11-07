@@ -1,15 +1,80 @@
 """Hardware-free tests for the SR830 lock-in adapter."""
 
 import unittest
+from enum import IntEnum
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from eqe.instruments.adapters.common import DriverResource
-from eqe.instruments.adapters.sr830 import (
-    SAMPLE_RATES,
-    TIME_CONSTANTS,
-    SR830LockInAmplifier,
-)
+from eqe.instruments.adapters.sr830 import SR830LockInAmplifier
 from eqe.instruments.config import Mode
 from eqe.instruments.filters import RCFilter
+
+
+class FakeTimeConstant(IntEnum):
+    """Provide deliberately sparse native time-constant codes."""
+
+    SHORT = 11
+    MEDIUM = 27
+    LONG = 42
+    VERY_LONG = 63
+    ONE_SECOND = 84
+
+    @property
+    def seconds(self) -> float:
+        """Return the physical time constant represented by this code."""
+        return {
+            FakeTimeConstant.SHORT: 30e-6,
+            FakeTimeConstant.MEDIUM: 0.1,
+            FakeTimeConstant.LONG: 0.3,
+            FakeTimeConstant.VERY_LONG: 3.0,
+            FakeTimeConstant.ONE_SECOND: 1.0,
+        }[self]
+
+
+class FakeSampleRate(IntEnum):
+    """Provide sparse periodic rates and trigger mode."""
+
+    ONE = 2
+    FOUR = 9
+    EIGHT = 18
+    TRIGGER = 31
+
+    @property
+    def hertz(self) -> float | None:
+        """Return samples per second, or None for trigger mode."""
+        return {
+            FakeSampleRate.ONE: 1.0,
+            FakeSampleRate.FOUR: 4.0,
+            FakeSampleRate.EIGHT: 8.0,
+            FakeSampleRate.TRIGGER: None,
+        }[self]
+
+
+class FakeLowPassFilterSlope(IntEnum):
+    """Provide sparse native low-pass slope codes."""
+
+    DB6 = 5
+    DB12 = 14
+    DB18 = 26
+    DB24 = 39
+
+    @property
+    def decibels_per_octave(self) -> int:
+        """Return the physical attenuation slope."""
+        return {
+            FakeLowPassFilterSlope.DB6: 6,
+            FakeLowPassFilterSlope.DB12: 12,
+            FakeLowPassFilterSlope.DB18: 18,
+            FakeLowPassFilterSlope.DB24: 24,
+        }[self]
+
+
+FAKE_SETTINGS = SimpleNamespace(
+    TimeConstant=FakeTimeConstant,
+    SampleRate=FakeSampleRate,
+    LowPassFilterSlope=FakeLowPassFilterSlope,
+)
 
 
 class FakeSR830:
@@ -18,9 +83,9 @@ class FakeSR830:
     def __init__(self) -> None:
         """Initialize native settings and empty trace state."""
         self.calls: list[tuple[object, ...]] = []
-        self.time_constant = 0
-        self.lowpass_filter_slope = 3
-        self.sample_rate = SAMPLE_RATES.index(1.0)
+        self.time_constant = int(FakeTimeConstant.MEDIUM)
+        self.lowpass_filter_slope = int(FakeLowPassFilterSlope.DB24)
+        self.sample_rate = int(FakeSampleRate.ONE)
         self.input_configuration = 0
         self.input_coupling = 0
         self.input_shield_grounding = 0
@@ -135,42 +200,71 @@ class SR830AdapterTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """Connect a fake native driver through the shared resource wrapper."""
+        settings_patch = patch(
+            "eqe.instruments.adapters.sr830._settings", return_value=FAKE_SETTINGS
+        )
+        settings_patch.start()
+        self.addCleanup(settings_patch.stop)
         self.driver = FakeSR830()
         self.resource = DriverResource(
             "GPIB0::8::INSTR", driver_factory=lambda: self.driver
         )
         self.lockin = SR830LockInAmplifier("lia", self.resource)
         self.resource.connect()
+        self.lockin.initialize()
         self.driver.calls.clear()
 
     def tearDown(self) -> None:
         """Disconnect the borrowed driver resource."""
         self.resource.disconnect()
 
-    def test_filter_and_sample_rate_map_native_indices(self) -> None:
-        """Map RC filter and sample rate values to native integer codes."""
+    def test_filter_and_sample_rate_map_public_enum_values(self) -> None:
+        """Map physical settings through public enums with sparse native codes."""
         self.lockin.low_pass_filter = RCFilter(0.1, 2)
         self.assertEqual(
             self.driver.calls,
             [
-                ("time_constant", TIME_CONSTANTS.index(0.1)),
-                ("lowpass_filter_slope", 1),
+                ("time_constant", int(FakeTimeConstant.MEDIUM)),
+                ("lowpass_filter_slope", int(FakeLowPassFilterSlope.DB12)),
             ],
         )
         self.assertEqual(self.lockin.low_pass_filter, RCFilter(0.1, 2))
 
         self.lockin.sample_rate = 8.0
-        self.assertEqual(self.driver.sample_rate, SAMPLE_RATES.index(8.0))
+        self.assertEqual(self.driver.sample_rate, int(FakeSampleRate.EIGHT))
         self.assertEqual(self.lockin.sample_rate, 8.0)
 
         self.lockin.low_pass_filter = RCFilter(0.3, 2)
-        self.assertEqual(self.driver.time_constant, TIME_CONSTANTS.index(0.3))
+        self.assertEqual(self.driver.time_constant, int(FakeTimeConstant.LONG))
         self.assertEqual(self.lockin.low_pass_filter, RCFilter(0.3, 2))
 
     def test_invalid_filter_is_rejected_before_any_native_write(self) -> None:
         """Reject unsupported filter values before touching native settings."""
         with self.assertRaises(ValueError):
             self.lockin.low_pass_filter = RCFilter(0.2, 2)
+        self.assertEqual(self.driver.calls, [])
+
+    def test_filter_accepts_float_rounding_and_rejects_unsupported_values(self) -> None:
+        """Match close physical settings and reject unsupported slopes before writes."""
+        self.lockin.low_pass_filter = RCFilter(30e-6 + 1e-18, 1)
+        self.assertEqual(self.driver.time_constant, int(FakeTimeConstant.SHORT))
+        self.driver.calls.clear()
+        with self.assertRaises(ValueError):
+            self.lockin.low_pass_filter = RCFilter(0.1, 5)
+        self.assertEqual(self.driver.calls, [])
+
+    def test_sample_rate_choices_exclude_trigger_mode_and_validate_before_write(
+        self,
+    ) -> None:
+        """Expose periodic choices and reject trigger selection and invalid writes."""
+        self.assertEqual(self.lockin.sample_rates, (1.0, 4.0, 8.0))
+        self.assertEqual(self.lockin.attributes["sample_rate"].choices, (1.0, 4.0, 8.0))
+        self.driver.sample_rate = int(FakeSampleRate.TRIGGER)
+        with self.assertRaisesRegex(ValueError, "periodic"):
+            _ = self.lockin.sample_rate
+        self.driver.calls.clear()
+        with self.assertRaises(ValueError):
+            self.lockin.sample_rate = 2.0
         self.assertEqual(self.driver.calls, [])
 
     def test_snapshot_returns_fresh_coherent_xy_pair(self) -> None:
@@ -219,7 +313,7 @@ class SR830AdapterTests(unittest.TestCase):
         self.driver.calls.clear()
         with self.assertRaisesRegex(ValueError, "exceeds capacity"):
             limited.acquire(1.0, settling_time_constants=0)
-        self.assertEqual(self.driver.sample_rate, SAMPLE_RATES.index(4.0))
+        self.assertEqual(self.driver.sample_rate, int(FakeSampleRate.FOUR))
         self.assertNotIn(("clear",), self.driver.calls)
         self.assertNotIn(("start",), self.driver.calls)
 
@@ -280,7 +374,11 @@ class SR830AdapterTests(unittest.TestCase):
             return driver
 
         resource = DriverResource("GPIB0::8::INSTR", driver_factory=make_driver)
-        adapter = SR830LockInAmplifier("lazy", resource, mode=Mode.VIRTUAL)
+        with patch(
+            "eqe.instruments.adapters.sr830._settings",
+            side_effect=AssertionError("Construction must not import driver metadata"),
+        ):
+            adapter = SR830LockInAmplifier("lazy", resource, mode=Mode.VIRTUAL)
         self.assertEqual(constructed, [])
         self.assertFalse(resource.connected)
         self.assertEqual(adapter.mode, Mode.VIRTUAL)

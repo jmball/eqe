@@ -38,8 +38,9 @@ instruments or apply configured defaults automatically. Assign measurement
 settings through adapter properties after the session connects; setters reject
 disconnected hardware access instead of queuing writes.
 
-Adapter initialization is device-specific. The SP-2150 and SR830 initializers
-verify the connection without applying measurement settings. The Keithley
+Adapter initialization is device-specific. The SP-2150 initializer verifies
+the connection. The SR830 initializer also discovers periodic sample-rate
+choices from the native driver without applying measurement settings. The Keithley
 converter requires output off, then selects fixed voltage sourcing, high
 impedance output-off behavior, and the configured current compliance. It does
 not enable bias or change the programmed voltage. A resource's explicit
@@ -72,6 +73,24 @@ with InstrumentSession(instruments):
 Opening this session communicates with hardware. The template is not used by
 the hardware-free demonstrations or automated checks. Defaults in TOML remain
 ordinary input data and are not applied automatically.
+
+## Native setting metadata
+
+The SR830 adapter uses the public TimeConstant.seconds, SampleRate.hertz,
+and LowPassFilterSlope.decibels_per_octave properties in the updated srs_sr830
+driver. It does not maintain its own setting-code tables or parse enum names.
+Trigger-driven sampling has no periodic rate and is excluded. RC order is the
+slope in dB/oct divided by six. Time-constant matching permits relative
+floating-point roundoff up to 1e-12; unsupported values are rejected before writes.
+Driver metadata is imported when needed, and sample-rate choices are published
+in attribute metadata during initialization. Construction still performs no I/O.
+
+Remaining driver-boundary improvements are SR830 synchronous-filter activity
+(with unknown state preserved where the protocol cannot reveal hysteresis),
+SR830 buffer capacity and auto-gain applicability, DP800 model/channel limits,
+and descriptive MC2000B blade/reference/output choices. These are hardware facts
+best supplied by native drivers. External shunt gain, grating/filter switching
+thresholds, and the chosen optical beam path remain installation configuration.
 
 ## Hardware-specific behavior
 
