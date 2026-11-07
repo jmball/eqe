@@ -144,9 +144,9 @@ or caller registration. Configuration selects only known adapter and resource
 identifiers; it cannot provide arbitrary import paths. Each selected factory
 branch requires the resource identifier to match the adapter identifier,
 selects both implementations, and imports their adapter module. That module
-defers importing the native driver class until its lazy driver constructor runs
-during resource connection. Missing dependencies produce an actionable error
-identifying the driver and package.
+imports the native driver when needed for fixed model metadata or connection.
+Reading fixed metadata during construction performs no hardware I/O. Missing
+dependencies identify the unavailable driver package.
 
 Factories return adapters directly. Expose identity, mode, and attribute metadata
 through the common base; retain configuration bookkeeping in the assembled setup.
@@ -389,6 +389,6 @@ per role; there is no registry or registration API. The virtual identifiers
 `virtual_sr830`, `virtual_sp2150`, and `virtual_dp800` use those same factories
 and shared resource lifecycle, without coupling simulated devices. Driver
 dependencies come from GitHub through the hardware extra and native classes
-import lazily during resource connection. See
+import when fixed model metadata or connection first requires them. See
 [concrete adapters](concrete-adapters.md) for configuration and native limits.
 Tests use unittest and fake devices; the legacy scan remains unchanged.

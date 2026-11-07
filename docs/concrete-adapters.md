@@ -10,9 +10,10 @@ Install the optional vendor drivers with `python -m pip install '.[hardware]'`.
 Each per-role factory dispatches explicitly on the adapter identifier and
 selects the matching adapter and resource implementation in that branch. The
 resource driver and adapter identifiers must match; mismatches are rejected.
-Each adapter module imports its native driver class inside its resource
-connection method, so hardware-free configuration does not require the vendor
-packages. Shared resource instances are cached by resource name, and a cached
+Native driver classes and enums are imported by their adapter modules when
+needed. Constructing an SR830 adapter requires its installed driver to read fixed
+model metadata; constructing an MC2000B adapter requires its named setting enums.
+Neither operation connects to hardware. Shared resource instances are cached by resource name, and a cached
 resource must have the class expected by the selected factory branch.
 
 | Resource / adapter identifier | Role | Adapter | Main configuration |
@@ -39,8 +40,9 @@ settings through adapter properties after the session connects; setters reject
 disconnected hardware access instead of queuing writes.
 
 Adapter initialization is device-specific. The SP-2150 initializer verifies
-the connection. The SR830 initializer also discovers periodic sample-rate
-choices from the native driver without applying measurement settings. The Keithley
+the connection. The SR830 initializer discovers periodic sample-rate choices
+and harmonic bounds. The DP800 initializer checks the selected channel and
+reads its current and voltage limits. These operations apply no settings. The Keithley
 converter requires output off, then selects fixed voltage sourcing, high
 impedance output-off behavior, and the configured current compliance. It does
 not enable bias or change the programmed voltage. A resource's explicit
@@ -85,12 +87,32 @@ floating-point roundoff up to 1e-12; unsupported values are rejected before writ
 Driver metadata is imported when needed, and sample-rate choices are published
 in attribute metadata during initialization. Construction still performs no I/O.
 
-Remaining driver-boundary improvements are SR830 synchronous-filter activity
-(with unknown state preserved where the protocol cannot reveal hysteresis),
-SR830 buffer capacity and auto-gain applicability, DP800 model/channel limits,
-and descriptive MC2000B blade/reference/output choices. These are hardware facts
-best supplied by native drivers. External shunt gain, grating/filter switching
-thresholds, and the chosen optical beam path remain installation configuration.
+The SR830 adapter obtains fixed buffer capacity and harmonic bounds from its
+owned native driver before connection. The resource's native_driver accessor
+constructs that instance without connecting; driver remains the guarded accessor
+for connected operations. Connecting reuses the same native instance. Native
+auto_gain() validates eligibility, and synchronous_filter_active reports activity
+or an unknown state. The adapter rejects unknown activity rather than inventing
+a boolean for acquisition records or settling.
+
+DP800 available_channels and channel current_limits/voltage_limits supply the
+model-dependent capabilities. Initialization updates attribute bounds, including
+negative output voltages where the driver reports them. Reinitialize after
+changing the supply's output range outside the adapter to refresh these bounds.
+
+MC2000B Blade, ReferenceInputMode, and ReferenceOutputMode supply named,
+blade-specific choices. For example, the hardware template uses:
+
+```toml
+expected_blade = "MC1F10HP"
+expected_reference = "internal_outer"
+expected_reference_output = "inner"
+```
+
+Numeric indices in older configurations must be replaced with these names.
+The driver also exposes blade geometry, but it does not identify the beam path
+used by the experiment. External shunt gain, grating/filter switching thresholds,
+and the chosen optical frequency ratio remain installation configuration.
 
 ## Hardware-specific behavior
 
@@ -118,7 +140,7 @@ thresholds, and the chosen optical beam path remain installation configuration.
   adapter requires an explicit positive optical-frequency ratio and verifies
   the configured blade, internal reference mode, and reference output against
   `expected_blade`, `expected_reference`, and `expected_reference_output`.
-  Defaults (blade 6, reference 0, output 2) match the driver's MC1F10HP example.
+  Defaults (MC1F10HP, internal_outer, inner) match the driver's example.
   Choose and verify the ratio for the actual installed blade and optical path.
   The adapter does not select the blade or mode and does not automatically start
   the motor; explicit assignments and cleanup can stop it when connected.

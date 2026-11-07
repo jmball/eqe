@@ -1,7 +1,10 @@
 """Hardware-free tests for explicit role and resource dispatch."""
 
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from eqe.instruments.adapters import mc2000b, sr830
 from eqe.instruments.adapters.common import DriverResource
 from eqe.instruments.adapters.dp800 import DP800Resource, VirtualDP800Resource
 from eqe.instruments.adapters.keithley2400 import Keithley2400Resource
@@ -17,6 +20,7 @@ from eqe.instruments.factories import (
     create_monochromator,
 )
 from eqe.instruments.roles import LockInAmplifier
+from tests.test_adapter_mc2000b import mock_native_package
 
 
 def instrument(driver, mode=Mode.HARDWARE, properties=None, resource="resource"):
@@ -31,6 +35,22 @@ def resource_config(driver):
 
 class FactoryDispatchTests(unittest.TestCase):
     """Check role selection, resource compatibility, and construction limits."""
+
+    def setUp(self):
+        """Provide disconnected fake native metadata required by SR830 adapters."""
+        metadata_driver = SimpleNamespace(buffer_capacity=97, harmonic_limits=(1, 123))
+        self.driver_patches = (
+            patch.object(sr830, "_create_driver", return_value=metadata_driver),
+            patch.object(sr830, "_create_virtual_driver", return_value=metadata_driver),
+        )
+        for patcher in self.driver_patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        settings_patcher = patch.object(
+            mc2000b, "_settings", return_value=mock_native_package()
+        )
+        settings_patcher.start()
+        self.addCleanup(settings_patcher.stop)
 
     def test_role_factories_create_disconnected_resources_for_supported_ids(self):
         """Each supported implementation ID selects its resource in its role branch."""

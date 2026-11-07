@@ -228,8 +228,10 @@ led = create_led_driver(
 
 To add a supported identifier, add a branch to its role factory that imports
 the selected adapter and resource implementations. Adapter modules import the
-installed native class inside their lazy driver constructor, during `connect()`.
-No module paths or classes are loaded from configuration.
+installed native class in their driver constructor when it is first needed.
+SR830 model metadata and MC2000B enums are needed during adapter construction;
+other native drivers can remain unconstructed until connection. No constructor
+opens hardware. No module paths or classes are loaded from configuration.
 
 For example:
 

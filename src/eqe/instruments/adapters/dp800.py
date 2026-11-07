@@ -27,7 +27,7 @@ class DP800LEDDriver(LEDDriver):
     resource : DriverResource
         Shared resource owning the connected DP800 driver.
     channel : int
-        One-based channel number from 1 through 3.
+        One-based physical channel number supported by the connected model.
     mode : Mode, optional
         Implementation mode, defaulting to hardware.
 
@@ -36,7 +36,7 @@ class DP800LEDDriver(LEDDriver):
     TypeError
         If channel is not an integer or mode is not a Mode.
     ValueError
-        If channel is outside the driver's supported channel view range.
+        If channel is not positive.
     """
 
     def __init__(
@@ -50,12 +50,13 @@ class DP800LEDDriver(LEDDriver):
         """Store the selected channel without connecting or changing outputs."""
         if isinstance(channel, bool) or not isinstance(channel, int):
             raise TypeError("channel must be an integer")
-        if not 1 <= channel <= 3:
-            raise ValueError("channel must be in the range 1 through 3")
+        if channel < 1:
+            raise ValueError("channel must be positive")
         if not isinstance(mode, Mode):
             raise TypeError("mode must be a Mode")
         self._resource = resource
         self._channel = channel
+        self._channel_available = False
         super().__init__(name, mode)
 
     def initialize(self) -> None:
@@ -68,10 +69,28 @@ class DP800LEDDriver(LEDDriver):
         """
         if not self._resource.connected:
             raise RuntimeError(f"{self.name}: DP800 resource is disconnected")
+        self._channel_available = False
+        driver = self._resource.driver
+        available = driver.available_channels
+        if self._channel not in available:
+            raise ValueError(
+                f"{self.name}: channel {self._channel} is unavailable; "
+                f"available channels are {available}"
+            )
+        self._channel_available = True
+        channel = driver.channels[self._channel]
+        current_minimum, current_maximum = channel.current_limits
+        voltage_minimum, voltage_maximum = channel.voltage_limits
+        self.update_attribute(
+            "current", minimum=current_minimum, maximum=current_maximum
+        )
+        self.update_attribute(
+            "voltage_limit", minimum=voltage_minimum, maximum=voltage_maximum
+        )
 
     def cleanup(self) -> None:
         """Disable this channel when connected, without affecting sibling LEDs."""
-        if self._resource.connected:
+        if self._resource.connected and self._channel_available:
             super().cleanup()
 
     def _channel_view(self):
@@ -84,7 +103,7 @@ class DP800LEDDriver(LEDDriver):
         """
         return self._resource.driver.channels[self._channel]
 
-    @instrument_attribute(float, unit="A", minimum=0.0)
+    @instrument_attribute(float, unit="A")
     def current(self) -> float:
         """Read the configured current limit in amperes.
 
@@ -107,7 +126,7 @@ class DP800LEDDriver(LEDDriver):
         self._channel_view().current = value
         self._resource.driver.wait()
 
-    @instrument_attribute(float, unit="V", minimum=0.0)
+    @instrument_attribute(float, unit="V")
     def voltage_limit(self) -> float:
         """Read the configured channel voltage in volts.
 

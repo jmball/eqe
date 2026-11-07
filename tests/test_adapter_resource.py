@@ -73,6 +73,28 @@ class DriverResourceTests(unittest.TestCase):
             [("connect", "GPIB0::12::INSTR", {"timeout": 2500})],
         )
 
+    def test_disconnected_native_metadata_reuses_driver_at_connection(self):
+        """Inspecting the native instance constructs once without opening hardware."""
+        self.assertIs(self.resource.native_driver, self.driver)
+        self.assertIs(self.resource.native_driver, self.driver)
+        self.assertEqual(self.factory_calls, ["factory"])
+        self.assertFalse(self.resource.connected)
+        self.assertEqual(self.driver.calls, [])
+        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+            _ = self.resource.driver
+        self.resource.connect()
+        self.assertEqual(self.factory_calls, ["factory"])
+        self.assertTrue(self.resource.connected)
+        self.assertIs(self.resource.driver, self.driver)
+
+    def test_disconnect_releases_a_metadata_only_driver(self):
+        """A constructed native instance can be released without ever connecting."""
+        _ = self.resource.native_driver
+        self.resource.disconnect()
+        self.resource.disconnect()
+        self.assertFalse(self.resource.connected)
+        self.assertEqual(self.driver.calls, [("disconnect",)])
+
     def test_repeated_connect_is_rejected_and_disconnect_is_idempotent(self):
         """Only one native connection is owned and disconnected once."""
         self.resource.connect()

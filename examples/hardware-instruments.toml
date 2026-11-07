@@ -65,9 +65,9 @@ resource = "chopper"
 [instruments.chopper.properties]
 # Verify ratio for the optical beam path and actual installed blade.
 optical_frequency_ratio = 1.0
-expected_blade = 6
-expected_reference = 0
-expected_reference_output = 2
+expected_blade = "MC1F10HP"
+expected_reference = "internal_outer"
+expected_reference_output = "inner"
 
 [roles]
 monochromator = "monochromator"

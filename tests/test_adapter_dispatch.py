@@ -38,6 +38,7 @@ from eqe.instruments.roles import (
     LockInAmplifier,
     Monochromator,
 )
+from tests.test_adapter_mc2000b import mock_native_package
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_CONFIG = ROOT / "examples" / "hardware-instruments.toml"
@@ -49,6 +50,18 @@ class AdapterDispatchTests(unittest.TestCase):
     def setUp(self):
         """Load the documented hardware template."""
         self.config = load_config(EXAMPLE_CONFIG)
+        metadata_driver = SimpleNamespace(buffer_capacity=97, harmonic_limits=(1, 123))
+        self.sr830_driver_patches = {}
+        for name in ("_create_driver", "_create_virtual_driver"):
+            patcher = patch.object(sr830, name, return_value=metadata_driver)
+            patcher.start()
+            self.sr830_driver_patches[name] = patcher
+            self.addCleanup(patcher.stop)
+        settings_patcher = patch.object(
+            mc2000b, "_settings", return_value=mock_native_package()
+        )
+        settings_patcher.start()
+        self.addCleanup(settings_patcher.stop)
 
     def build(self, config=None, *, leds=("bias_light",), overrides=None):
         """Assemble the configured singular roles and selected LED outputs."""
@@ -72,10 +85,11 @@ class AdapterDispatchTests(unittest.TestCase):
         instruments[name] = replace(item, **changes)
         return replace(self.config, instruments=instruments)
 
-    def test_example_assembles_each_role_without_importing_or_connecting_drivers(self):
-        """Construction chooses concrete adapters but makes no driver import or I/O."""
+    def test_example_assembles_roles_without_connecting_drivers(self):
+        """Construction selects adapters and reads only SR830 native capabilities."""
+        sr830_driver = SimpleNamespace(buffer_capacity=97, harmonic_limits=(1, 123))
         with (
-            patch.object(sr830, "_create_driver", side_effect=AssertionError),
+            patch.object(sr830, "_create_driver", return_value=sr830_driver),
             patch.object(sp2150, "_create_driver", side_effect=AssertionError),
             patch.object(dp800, "_create_driver", side_effect=AssertionError),
             patch.object(keithley2400, "_create_driver", side_effect=AssertionError),
@@ -114,19 +128,17 @@ class AdapterDispatchTests(unittest.TestCase):
             instruments.resources["led_supply"],
         )
 
-    def test_resource_connect_import_is_deferred_and_dependency_error_is_contextual(
+    def test_sr830_dependency_error_is_contextual_during_adapter_construction(
         self,
     ):
-        """A missing native package fails only when its selected resource connects."""
-        instruments = self.build(leds=())
+        """SR830 native metadata dependency failure retains installation guidance."""
         with self.assertRaisesRegex(ImportError, r"SR830Resource.*eqe\[hardware\]"):
             with patch.object(
                 sr830,
                 "_create_driver",
                 side_effect=ModuleNotFoundError("missing driver", name="srs_sr830"),
             ):
-                instruments.resources["lock_in"].connect()
-        self.assertFalse(instruments.resources["lock_in"].connected)
+                self.build(leds=())
 
     def test_shared_led_supply_and_channel_checks(self):
         """Selected LED channels share one supply and cannot duplicate a channel."""
@@ -332,14 +344,31 @@ class AdapterDispatchTests(unittest.TestCase):
                     },
                 )
                 resources = {}
-                with patch.dict(
-                    sys.modules, {module: SimpleNamespace(**{symbol: constructor})}
-                ):
+                native.buffer_capacity = 97
+                native.harmonic_limits = (1, 123)
+                fake_module = (
+                    mock_native_package()
+                    if identifier == "thorlabs_mc2000b"
+                    else SimpleNamespace()
+                )
+                setattr(fake_module, symbol, constructor)
+                with patch.dict(sys.modules, {module: fake_module}):
+                    sr830_creator = {
+                        "srs_sr830": "_create_driver",
+                        "virtual_sr830": "_create_virtual_driver",
+                    }.get(identifier)
+                    if sr830_creator:
+                        self.sr830_driver_patches[sr830_creator].stop()
                     factory("device", instrument, resource_config, resources=resources)
+                    if sr830_creator:
+                        self.sr830_driver_patches[sr830_creator].start()
                     resource = resources["device"]
-                    constructor.assert_not_called()
+                    if sr830_creator:
+                        constructor.assert_called_once_with()
+                    else:
+                        constructor.assert_not_called()
                     resource.connect()
-                    constructor.assert_called_once_with()
+                    self.assertEqual(constructor.call_count, 1)
                     native.connect.assert_called_once_with("fake", timeout=1500)
                     resource.disconnect()
                     native.disconnect.assert_called_once_with()

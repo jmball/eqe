@@ -1,10 +1,55 @@
 """Hardware-free tests for the MC2000B chopper adapter."""
 
+import sys
 import unittest
+from enum import Enum, IntEnum
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from eqe.instruments.adapters.common import DriverResource
 from eqe.instruments.adapters.mc2000b import MC2000BChopper
 from eqe.instruments.config import Mode
+
+
+class Blade(IntEnum):
+    """Mock public blade enum with blade-dependent semantic choices."""
+
+    MC1F10HP = 6
+    MC2F47 = 11
+
+    @property
+    def reference_input_modes(self):
+        """Return supported semantic inputs for this blade."""
+        return (
+            (ReferenceInputMode.INTERNAL_OUTER, ReferenceInputMode.INTERNAL_INNER)
+            if self is Blade.MC1F10HP
+            else (ReferenceInputMode.INTERNAL,)
+        )
+
+    @property
+    def reference_output_modes(self):
+        """Return supported semantic outputs for this blade."""
+        return (
+            (ReferenceOutputMode.INNER,)
+            if self is Blade.MC1F10HP
+            else (ReferenceOutputMode.ACTUAL,)
+        )
+
+
+class ReferenceInputMode(str, Enum):
+    """Mock semantic input choices."""
+
+    INTERNAL = "internal"
+    INTERNAL_OUTER = "internal_outer"
+    INTERNAL_INNER = "internal_inner"
+    EXTERNAL = "external"
+
+
+class ReferenceOutputMode(str, Enum):
+    """Mock semantic output choices."""
+
+    INNER = "inner"
+    ACTUAL = "actual"
 
 
 class FakeMC2000B:
@@ -12,9 +57,9 @@ class FakeMC2000B:
 
     def __init__(self):
         """Initialize supported reference mode and neutral output state."""
-        self.blade = 6
-        self.reference = 0
-        self.reference_output = 2
+        self.blade = Blade.MC1F10HP
+        self.reference_input_mode = ReferenceInputMode.INTERNAL_OUTER
+        self.reference_output_mode = ReferenceOutputMode.INNER
         self.frequency_writes = []
         self.enable_writes = []
         self.frequency = 40.0
@@ -45,6 +90,15 @@ class FakeMC2000B:
         self.enable_writes.append(value)
 
 
+def mock_native_package():
+    """Create the minimal public enum export surface used by the adapter."""
+    return SimpleNamespace(
+        Blade=Blade,
+        ReferenceInputMode=ReferenceInputMode,
+        ReferenceOutputMode=ReferenceOutputMode,
+    )
+
+
 class FakeResource(DriverResource):
     """Provide the DriverResource connection and driver surface."""
 
@@ -69,11 +123,19 @@ class MC2000BChopperTests(unittest.TestCase):
 
     def setUp(self):
         """Create a fake driver and adapter with a 2:1 optical ratio."""
+        self.native_package = patch.dict(
+            sys.modules, {"thorlabs_mc2000b": mock_native_package()}
+        )
+        self.native_package.__enter__()
         self.driver = FakeMC2000B()
         self.resource = FakeResource(self.driver)
         self.chopper = MC2000BChopper(
             "chopper", self.resource, optical_frequency_ratio=2.0
         )
+
+    def tearDown(self):
+        """Restore the process module table."""
+        self.native_package.__exit__(None, None, None)
 
     def test_frequency_maps_optical_and_native_values(self):
         """Map driver reference Hz through the explicit installation ratio."""
@@ -84,7 +146,7 @@ class MC2000BChopperTests(unittest.TestCase):
 
     def test_frequency_rejects_unsupported_reference_configuration(self):
         """Reject unknown blade or mode instead of changing native settings."""
-        self.driver.reference_output = 1
+        self.driver.reference_output_mode = ReferenceOutputMode.ACTUAL
         with self.assertRaisesRegex(RuntimeError, "expected blade/reference/output"):
             _ = self.chopper.frequency
         self.assertEqual(self.driver.frequency_writes, [])
@@ -119,42 +181,51 @@ class MC2000BChopperTests(unittest.TestCase):
 
     def test_expected_settings_allow_other_blade_and_internal_reference(self):
         """Allow installation-selected internal reference configurations."""
-        self.driver.blade = 3
-        self.driver.reference = 1
-        self.driver.reference_output = 4
+        self.driver.blade = Blade.MC2F47
+        self.driver.reference_input_mode = ReferenceInputMode.INTERNAL
+        self.driver.reference_output_mode = ReferenceOutputMode.ACTUAL
         adapter = MC2000BChopper(
             "chopper",
             self.resource,
             optical_frequency_ratio=0.5,
-            expected_blade=3,
-            expected_reference=1,
-            expected_reference_output=4,
+            expected_blade="MC2F47",
+            expected_reference="internal",
+            expected_reference_output="actual",
         )
         adapter.initialize()
         self.assertEqual(adapter.frequency, 20.0)
 
-    def test_expected_settings_validate_ranges(self):
-        """Reject non-internal reference modes and out-of-range indices."""
+    def test_expected_settings_validate_names_and_blade_choices(self):
+        """Validate semantic names using the selected blade's native choices."""
         with self.assertRaises(ValueError):
             MC2000BChopper(
                 "chopper",
                 self.resource,
                 optical_frequency_ratio=1.0,
-                expected_blade=15,
+                expected_blade="UNKNOWN",
             )
         with self.assertRaises(ValueError):
             MC2000BChopper(
                 "chopper",
                 self.resource,
                 optical_frequency_ratio=1.0,
-                expected_reference=2,
+                expected_reference="external",
             )
         with self.assertRaises(ValueError):
             MC2000BChopper(
                 "chopper",
                 self.resource,
                 optical_frequency_ratio=1.0,
-                expected_reference_output=5,
+                expected_reference_output="unknown",
+            )
+        with self.assertRaisesRegex(ValueError, "not available for blade"):
+            MC2000BChopper(
+                "chopper",
+                self.resource,
+                optical_frequency_ratio=1.0,
+                expected_blade="MC2F47",
+                expected_reference="internal_outer",
+                expected_reference_output="actual",
             )
 
     def test_initialize_only_verifies_configuration(self):

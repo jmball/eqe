@@ -42,7 +42,10 @@ class SR830LockInAmplifier(LockInAmplifier):
     acquisition and are not restored. The reference trigger edge and line-notch
     filters remain native settings;
     callers can configure them explicitly through the connected resource driver.
-    Concurrent access or front-panel changes during acquisition are unsupported.
+    Construction reads the native driver's fixed capacity and harmonic bounds
+    without connecting. The optional driver package must therefore be installed
+    when constructing this adapter. Concurrent access or front-panel changes
+    during acquisition are unsupported.
 
     Parameters
     ----------
@@ -51,7 +54,7 @@ class SR830LockInAmplifier(LockInAmplifier):
     resource : DriverResource
         Borrowed resource containing an installed SR830 driver.
     max_record_samples : int or None, optional
-        Installation retention ceiling; native capacity is 16383 pairs.
+        Installation retention ceiling; native capacity comes from the driver.
     mode : Mode, optional
         Hardware mode by default; virtual drivers may reuse this adapter.
     """
@@ -65,21 +68,25 @@ class SR830LockInAmplifier(LockInAmplifier):
         mode: Mode = Mode.HARDWARE,
     ):
         self.resource = resource
+        native = resource.native_driver
         super().__init__(
             name,
             mode,
-            hardware_buffer_capacity=16383,
+            hardware_buffer_capacity=native.buffer_capacity,
             max_record_samples=max_record_samples,
         )
-        self.update_attribute("harmonic", minimum=1, maximum=19999)
+        minimum, maximum = native.harmonic_limits
+        self.update_attribute("harmonic", minimum=minimum, maximum=maximum)
 
     def initialize(self) -> None:
         """Require a connection and discover driver-declared periodic sample rates.
 
-        No measurement settings are written. Physical setting metadata comes from
-        the installed driver, so construction does not require importing it.
+        No measurement settings are written. Harmonic bounds and physical
+        sample-rate choices come from the installed driver.
         """
-        self.resource.driver
+        driver = self.resource.driver
+        minimum, maximum = driver.harmonic_limits
+        self.update_attribute("harmonic", minimum=minimum, maximum=maximum)
         self.update_attribute("sample_rate", choices=self.sample_rates)
 
     @LockInAmplifier.low_pass_filter.getter
@@ -344,39 +351,36 @@ class SR830LockInAmplifier(LockInAmplifier):
 
     @LockInAmplifier.synchronous_filter_active.getter
     def synchronous_filter_active(self) -> bool:
-        """Determine activity outside the native frequency-hysteresis band.
+        """Read native synchronous-filter activity, rejecting unknown state.
 
-        The driver exposes no query for the actual SYNC indicator. Enabled
-        operation within 199.21 through 203.12 Hz therefore raises rather than
-        recording a guessed state that depends on unobserved frequency history.
+        The driver owns frequency gating and hysteresis. Unknown activity cannot
+        satisfy the common role's boolean recording and settling requirements.
 
         Returns
         -------
         bool
-            Actual activity when it can be determined from frequency and enablement.
+            Activity reported by the native driver.
+
+        Raises
+        ------
+        RuntimeError
+            If the driver cannot determine the actual activity.
         """
-        if not self.synchronous_filter_enabled:
-            return False
-        frequency = self.resource.driver.reference_frequency * self.harmonic
-        if not isfinite(frequency) or frequency <= 0:
-            raise RuntimeError("SR830 reference frequency is unavailable or unlocked")
-        if 199.21 <= frequency <= 203.12:
-            raise RuntimeError(
-                "SR830 sync activity is indeterminate in its 199.21–203.12 Hz hysteresis band"
-            )
-        return frequency < 199.21
+        active = self.resource.driver.synchronous_filter_active
+        if active is None:
+            raise RuntimeError("SR830 synchronous-filter activity is unknown")
+        return active
 
     def auto_range(self) -> None:
-        """Run native one-time auto gain and wait for command completion.
+        """Run native auto gain and wait for completion.
 
-        SR830 auto gain is ineffective above a one-second time constant. Reject
-        that case explicitly; configure a shorter filter before ranging and then
-        restore the desired measurement filter. This command never changes it.
+        Native validation reports when auto gain is unavailable for the current
+        settings. This adapter does not duplicate eligibility rules or change
+        the filter to make the operation available.
         """
-        if self.low_pass_filter.time_constant > 1:
-            raise ValueError("SR830 auto_range requires a time constant of at most 1 s")
-        self.resource.driver.auto_gain()
-        self.resource.driver.wait_until_ready()
+        driver = self.resource.driver
+        driver.auto_gain()
+        driver.wait_until_ready()
 
     def _wait_to_settle(self, time_constants: float | None = None) -> None:
         """Wait native RC recommendations plus one period for active sync filtering.

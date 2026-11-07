@@ -91,6 +91,10 @@ class FakeSR830:
         self.input_shield_grounding = 0
         self.reference_source = 1
         self.harmonic = 1
+        self.buffer_capacity = 97
+        self.harmonic_limits = (1, 123)
+        self.synchronous_filter_active: bool | None = False
+        self.auto_gain_available = True
         self.sync_filter_status = 0
         self.reference_frequency = 100.0
         self.sensitivity = 6
@@ -189,6 +193,8 @@ class FakeSR830:
     def auto_gain(self) -> None:
         """Record a native auto-gain request."""
         self.calls.append(("auto_gain",))
+        if not self.auto_gain_available:
+            raise RuntimeError("native auto gain unavailable")
 
     def wait_until_ready(self) -> None:
         """Record completion waiting."""
@@ -328,43 +334,42 @@ class SR830AdapterTests(unittest.TestCase):
         self.assertEqual(self.driver.calls[-1], ("pause",))
         self.assertEqual(self.driver.calls[-1], ("pause",))
 
-    def test_sync_filter_activity_and_hysteresis_uncertainty(self) -> None:
-        """Report deterministic activity outside the native hysteresis band."""
+    def test_sync_filter_activity_comes_from_native_driver(self) -> None:
+        """Expose the driver's synchronous-filter activity report."""
         self.lockin.synchronous_filter_enabled = True
-        self.driver.reference_frequency = 100.0
+        self.driver.synchronous_filter_active = True
         self.assertTrue(self.lockin.synchronous_filter_active)
-        self.driver.reference_frequency = 250.0
+        self.driver.synchronous_filter_active = False
         self.assertFalse(self.lockin.synchronous_filter_active)
-        self.driver.reference_frequency = 201.0
-        with self.assertRaisesRegex(RuntimeError, "hysteresis band"):
+        self.driver.synchronous_filter_active = None
+        with self.assertRaisesRegex(RuntimeError, "activity is unknown"):
             _ = self.lockin.synchronous_filter_active
-
-    def test_sync_filter_rejects_an_unavailable_reference_frequency(self) -> None:
-        """Report missing reference instead of calculating a zero-frequency period."""
-        self.lockin.synchronous_filter_enabled = True
-        for frequency in (0.0, -1.0, float("nan"), float("inf")):
-            with self.subTest(frequency=frequency):
-                self.driver.reference_frequency = frequency
-                with self.assertRaisesRegex(RuntimeError, "unavailable or unlocked"):
-                    _ = self.lockin.synchronous_filter_active
 
     def test_autorange_requires_short_time_constant_and_waits_for_completion(
         self,
     ) -> None:
-        """Autorange rejects long filters and waits after the native command."""
+        """Native auto gain decides eligibility and successful calls await readiness."""
         self.lockin.low_pass_filter = RCFilter(1.0, 1)
         self.driver.calls.clear()
         self.lockin.auto_range()
         self.assertEqual(self.driver.calls, [("auto_gain",), ("wait_ready",)])
 
+        self.driver.auto_gain_available = False
+        self.driver.calls.clear()
+        with self.assertRaisesRegex(RuntimeError, "native auto gain unavailable"):
+            self.lockin.auto_range()
+        self.assertEqual(self.driver.calls, [("auto_gain",)])
+        self.driver.auto_gain_available = True
+
         self.lockin.low_pass_filter = RCFilter(3.0, 1)
         self.driver.calls.clear()
-        with self.assertRaisesRegex(ValueError, "at most 1 s"):
-            self.lockin.auto_range()
-        self.assertEqual(self.driver.calls, [])
+        self.lockin.auto_range()
+        self.assertEqual(self.driver.calls, [("auto_gain",), ("wait_ready",)])
 
-    def test_adapter_construction_defers_driver_creation_and_hardware_io(self) -> None:
-        """Constructing the adapter leaves the resource disconnected and lazy."""
+    def test_adapter_construction_reads_native_capabilities_without_connecting(
+        self,
+    ) -> None:
+        """Adapter construction reads native metadata before any connection."""
         constructed: list[FakeSR830] = []
 
         def make_driver() -> FakeSR830:
@@ -376,11 +381,14 @@ class SR830AdapterTests(unittest.TestCase):
         resource = DriverResource("GPIB0::8::INSTR", driver_factory=make_driver)
         with patch(
             "eqe.instruments.adapters.sr830._settings",
-            side_effect=AssertionError("Construction must not import driver metadata"),
+            return_value=FAKE_SETTINGS,
         ):
             adapter = SR830LockInAmplifier("lazy", resource, mode=Mode.VIRTUAL)
-        self.assertEqual(constructed, [])
+        self.assertEqual(len(constructed), 1)
         self.assertFalse(resource.connected)
+        self.assertEqual(adapter.hardware_buffer_capacity, 97)
+        self.assertEqual(adapter.attributes["harmonic"].minimum, 1)
+        self.assertEqual(adapter.attributes["harmonic"].maximum, 123)
         self.assertEqual(adapter.mode, Mode.VIRTUAL)
 
 

@@ -32,12 +32,12 @@ class MC2000BChopper(Chopper):
     optical_frequency_ratio : float
         Optical modulation frequency divided by the driver's internal frequency.
         Must be finite and positive, and verified for the selected optical path.
-    expected_blade : int, optional
-        Required blade index, from 0 through 14; default is 6 (MC1F10HP).
-    expected_reference : int, optional
-        Required internal reference mode, 0 or 1; default is 0 (INT-OUTER).
-    expected_reference_output : int, optional
-        Required reference output mode, from 0 through 4; default is 2 (INNER).
+    expected_blade : str, optional
+        Required blade name; default is MC1F10HP.
+    expected_reference : str, optional
+        Required internal reference mode name; default is internal_outer.
+    expected_reference_output : str, optional
+        Required reference output mode name; default is inner.
     mode : Mode, optional
         Implementation mode, normally hardware.
     """
@@ -48,9 +48,9 @@ class MC2000BChopper(Chopper):
         resource: DriverResource,
         *,
         optical_frequency_ratio: float,
-        expected_blade: int = 6,
-        expected_reference: int = 0,
-        expected_reference_output: int = 2,
+        expected_blade: str = "MC1F10HP",
+        expected_reference: str = "internal_outer",
+        expected_reference_output: str = "inner",
         mode: Mode = Mode.HARDWARE,
     ) -> None:
         """Store installation mapping and borrowed resource without I/O."""
@@ -62,23 +62,38 @@ class MC2000BChopper(Chopper):
             raise ValueError("optical_frequency_ratio must be finite and positive")
         if not isinstance(mode, Mode):
             raise TypeError("mode must be a Mode")
-        expected = {
-            "expected_blade": (expected_blade, 0, 14),
-            "expected_reference": (expected_reference, 0, 1),
-            "expected_reference_output": (expected_reference_output, 0, 4),
-        }
-        for field, (value, minimum, maximum) in expected.items():
-            if isinstance(value, bool) or not isinstance(value, int):
-                raise TypeError(f"{field} must be an integer")
-            if not minimum <= value <= maximum:
-                raise ValueError(
-                    f"{field} must be in the range {minimum} through {maximum}"
-                )
+        settings = _settings()
+        self._expected_blade = _enum_member(
+            settings.Blade, expected_blade, "expected_blade"
+        )
+        self._expected_reference = _enum_member(
+            settings.ReferenceInputMode, expected_reference, "expected_reference"
+        )
+        self._expected_reference_output = _enum_member(
+            settings.ReferenceOutputMode,
+            expected_reference_output,
+            "expected_reference_output",
+        )
+        if self._expected_reference not in (
+            settings.ReferenceInputMode.INTERNAL,
+            settings.ReferenceInputMode.INTERNAL_OUTER,
+            settings.ReferenceInputMode.INTERNAL_INNER,
+        ):
+            raise ValueError("expected_reference must be an internal reference mode")
+        if self._expected_reference not in self._expected_blade.reference_input_modes:
+            raise ValueError(
+                f"{expected_reference!r} is not available for blade {expected_blade}"
+            )
+        if (
+            self._expected_reference_output
+            not in self._expected_blade.reference_output_modes
+        ):
+            raise ValueError(
+                f"{expected_reference_output!r} is not available for blade "
+                f"{expected_blade}"
+            )
         self._resource = resource
         self._optical_frequency_ratio = float(optical_frequency_ratio)
-        self._expected_blade = expected_blade
-        self._expected_reference = expected_reference
-        self._expected_reference_output = expected_reference_output
         super().__init__(name, mode)
 
     def _driver(self) -> Any:
@@ -114,13 +129,13 @@ class MC2000BChopper(Chopper):
         """
         if (
             driver.blade != self._expected_blade
-            or driver.reference != self._expected_reference
-            or driver.reference_output != self._expected_reference_output
+            or driver.reference_input_mode != self._expected_reference
+            or driver.reference_output_mode != self._expected_reference_output
         ):
             raise RuntimeError(
                 "MC2000B settings do not match expected blade/reference/output "
-                f"({self._expected_blade}, {self._expected_reference}, "
-                f"{self._expected_reference_output})"
+                f"({self._expected_blade.name}, {self._expected_reference.value}, "
+                f"{self._expected_reference_output.value})"
             )
 
     def initialize(self) -> None:
@@ -195,6 +210,44 @@ def _create_driver() -> Any:
     from thorlabs_mc2000b import MC2000B  # ty: ignore[unresolved-import]
 
     return MC2000B()
+
+
+def _settings() -> Any:
+    """Load public native setting enums without connecting to hardware.
+
+    Returns
+    -------
+    object
+        Namespace containing Blade and the semantic reference mode enums.
+    """
+    import thorlabs_mc2000b  # ty: ignore[unresolved-import]
+
+    return thorlabs_mc2000b
+
+
+def _enum_member(enum_type: Any, name: str, field: str) -> Any:
+    """Resolve a configured enum value by its public semantic name.
+
+    Parameters
+    ----------
+    enum_type : type
+        Public native blade or reference-mode enum.
+    name : str
+        Blade member name or semantic reference-mode value from configuration.
+    field : str
+        Configuration field used to qualify errors.
+
+    Returns
+    -------
+    Enum
+        Validated member of the requested native enum.
+    """
+    if not isinstance(name, str):
+        raise TypeError(f"{field} must be a string")
+    try:
+        return enum_type(name) if issubclass(enum_type, str) else enum_type[name]
+    except (KeyError, ValueError) as error:
+        raise ValueError(f"{field} has unknown value {name!r}") from error
 
 
 class MC2000BResource(DriverResource):
