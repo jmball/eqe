@@ -11,8 +11,10 @@ from eqe.instruments.adapters.keithley2400 import Keithley2400Resource
 from eqe.instruments.adapters.mc2000b import MC2000BResource
 from eqe.instruments.adapters.sp2150 import SP2150Resource, VirtualSP2150Resource
 from eqe.instruments.adapters.sr830 import SR830Resource, VirtualSR830Resource
+from eqe.instruments.base import Resource
 from eqe.instruments.config import InstrumentConfig, Mode, ResourceConfig
 from eqe.instruments.factories import (
+    _shared_resource,
     create_chopper,
     create_current_to_voltage_converter,
     create_led_driver,
@@ -20,7 +22,7 @@ from eqe.instruments.factories import (
     create_monochromator,
 )
 from eqe.instruments.roles import LockInAmplifier
-from tests.test_adapter_mc2000b import mock_native_package
+from tests.support.mc2000b import mock_native_package
 
 
 def instrument(driver, mode=Mode.HARDWARE, properties=None, resource="resource"):
@@ -31,6 +33,45 @@ def instrument(driver, mode=Mode.HARDWARE, properties=None, resource="resource")
 def resource_config(driver):
     """Create an addressable resource configuration without connecting it."""
     return ResourceConfig(driver, {"resource_name": "fake-address"})
+
+
+class NetworkControllerResource(Resource):
+    """Represent a non-driver resource with its own connection schema."""
+
+    driver_id = "network_controller"
+    constructions = 0
+
+    def __init__(self, host, port, device_id):
+        """Validate network identity without opening a connection.
+
+        Parameters
+        ----------
+        host : str
+            Controller hostname or address.
+        port : int
+            Positive TCP port.
+        device_id : str
+            Controller-specific device identity.
+        """
+        if not isinstance(host, str) or not host.strip():
+            raise ValueError("host must be a nonempty string")
+        if isinstance(port, bool) or not isinstance(port, int) or port < 1:
+            raise ValueError("port must be a positive integer")
+        if not isinstance(device_id, str) or not device_id.strip():
+            raise ValueError("device_id must be a nonempty string")
+        type(self).constructions += 1
+        self.host = host
+        self.port = port
+        self.device_id = device_id
+        self.connected = False
+
+    def connect(self):
+        """Mark the resource connected without network activity."""
+        self.connected = True
+
+    def disconnect(self):
+        """Mark the resource disconnected without network activity."""
+        self.connected = False
 
 
 class FactoryDispatchTests(unittest.TestCase):
@@ -111,11 +152,11 @@ class FactoryDispatchTests(unittest.TestCase):
             create_lock_in_amplifier(
                 "lock", instrument("virtual_sr830"), resource_config("virtual_sr830")
             )
-        with self.assertRaisesRegex(ValueError, "resource_name"):
+        with self.assertRaisesRegex((TypeError, ValueError), "resource_name"):
             create_lock_in_amplifier(
                 "lock",
                 instrument("srs_sr830"),
-                ResourceConfig("srs_sr830", {}),
+                ResourceConfig("srs_sr830", {"resource_name": ""}),
             )
         with self.assertRaisesRegex(ValueError, "missing configuration"):
             create_lock_in_amplifier("lock", instrument("srs_sr830"))
@@ -149,6 +190,64 @@ class FactoryDispatchTests(unittest.TestCase):
                 cfg,
                 resources={"shared": VirtualSR830Resource("wrong")},
             )
+
+    def test_custom_resource_schema_uses_resource_driver_id_and_cache(self):
+        """Custom resources use their schema and independent physical driver ID."""
+        NetworkControllerResource.constructions = 0
+        config = instrument("adapter_variant", resource="controller")
+        resource_config = ResourceConfig(
+            "network_controller",
+            {"host": "controller.local", "port": 5025, "device_id": "sample"},
+        )
+        cache = {}
+        first = _shared_resource(
+            "adapter",
+            config,
+            resource_config,
+            cache,
+            NetworkControllerResource,
+            Mode.HARDWARE,
+        )
+        second = _shared_resource(
+            "adapter_variant",
+            config,
+            resource_config,
+            cache,
+            NetworkControllerResource,
+            Mode.HARDWARE,
+        )
+        self.assertIs(first, second)
+        self.assertIs(cache["controller"], first)
+        self.assertEqual(NetworkControllerResource.constructions, 1)
+        self.assertFalse(first.connected)
+        self.assertEqual(
+            (first.host, first.port, first.device_id),
+            ("controller.local", 5025, "sample"),
+        )
+
+        mismatched = ResourceConfig("another_controller", resource_config.properties)
+        with self.assertRaisesRegex(ValueError, "configured resource driver"):
+            _shared_resource(
+                "adapter",
+                config,
+                mismatched,
+                {},
+                NetworkControllerResource,
+                Mode.HARDWARE,
+            )
+
+    def test_custom_resource_constructor_validates_each_property_without_io(self):
+        """Every required custom resource field is checked during construction."""
+        NetworkControllerResource.constructions = 0
+        properties = {"host": "controller.local", "port": 5025, "device_id": "sample"}
+        for key, invalid in (("host", ""), ("port", 0), ("device_id", "")):
+            invalid_properties = {**properties, key: invalid}
+            with (
+                self.subTest(property=key),
+                self.assertRaises(ValueError),
+            ):
+                NetworkControllerResource.from_properties(invalid_properties)
+        self.assertEqual(NetworkControllerResource.constructions, 0)
 
     def test_installation_limits_are_validated_and_defaults_are_not_applied(self):
         """Lock-in limits validate at construction; configuration stays disconnected."""

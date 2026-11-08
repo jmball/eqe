@@ -7,14 +7,14 @@ name = "eqe"
 version = "0.0.1"
 description = "EQE measurement functions"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 authors = [{name = "James Ball"}]
 classifiers = [
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
     "scipy",
@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["ruff==0.17.3", "ty==0.0.92"]
+dev = ["ruff==0.17.3", "ty==0.0.92", "packaging==26.3"]
 hardware = [
     "acton_sp2150 @ git+https://github.com/jmball/acton_sp2150.git",
     "srs_sr830 @ git+https://github.com/jmball/srs_sr830.git",
@@ -40,7 +40,7 @@ where = ["src"]
 namespaces = false
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py313"
 line-length = 88
 
 [tool.ruff.lint]
@@ -50,7 +50,7 @@ select = ["E4", "E7", "E9", "F", "I"]
 "src/eqe/__init__.py" = ["E402", "F403"]  # Preserve the existing public re-exports.
 
 [tool.ty.environment]
-python-version = "3.11"
+python-version = "3.13"
 
 [tool.ty.src]
 # The legacy hardware example uses an outdated scan API; include new code by default.

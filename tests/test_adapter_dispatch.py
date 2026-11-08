@@ -38,7 +38,7 @@ from eqe.instruments.roles import (
     LockInAmplifier,
     Monochromator,
 )
-from tests.test_adapter_mc2000b import mock_native_package
+from tests.support.mc2000b import mock_native_package
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_CONFIG = ROOT / "examples" / "hardware-instruments.toml"

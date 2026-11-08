@@ -8,9 +8,8 @@ Each role factory selects its adapter and resource together in one branch.
 from collections.abc import MutableMapping
 from typing import Any, TypeVar
 
-from .adapters.common import DriverResource
 from .base import Resource
-from .config import InstrumentConfig, Mode, ResourceConfig, validate_fields
+from .config import InstrumentConfig, Mode, ResourceConfig
 from .roles import (
     Chopper,
     CurrentToVoltageConverter,
@@ -20,7 +19,7 @@ from .roles import (
     Multiplexor,
 )
 
-ResourceT = TypeVar("ResourceT", bound=DriverResource)
+ResourceT = TypeVar("ResourceT", bound=Resource)
 
 
 def _shared_resource(
@@ -54,7 +53,7 @@ def _shared_resource(
 
     Returns
     -------
-    DriverResource
+    Resource
         Compatible cached resource or a new disconnected instance.
 
     Raises
@@ -76,26 +75,18 @@ def _shared_resource(
         raise ValueError(
             f"{name}: missing configuration for resource {config.resource!r}"
         )
-    if resource_config.driver != config.driver:
+    if resource_config.driver != resource_type.driver_id:
         raise ValueError(
             f"{name}: configured resource driver {resource_config.driver!r}; "
-            f"expected {config.driver!r}"
+            f"expected {resource_type.driver_id!r}"
         )
-    validate_fields(
-        resource_config.properties, {"resource_name": str}, {"connect_options": dict}
-    )
-    properties: dict[str, Any] = dict(resource_config.properties)
-    if not properties["resource_name"].strip():
-        raise ValueError(f"{name}: resource_name must be nonempty")
-    if "resource_name" in properties.get("connect_options", {}):
-        raise ValueError(f"{name}: connect_options must not override resource_name")
     cache = resources if resources is not None else {}
     if config.resource in cache:
         resource = cache[config.resource]
         if not isinstance(resource, resource_type):
             raise TypeError(f"{name}: expected resource {resource_type.__name__}")
         return resource
-    resource = resource_type(**properties)
+    resource = resource_type.from_properties(resource_config.properties)
     cache[config.resource] = resource
     return resource
 

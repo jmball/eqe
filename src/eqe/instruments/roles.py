@@ -13,7 +13,7 @@ from time import time
 
 from .acquisition import LockInAcquisition
 from .attributes import instrument_attribute
-from .base import Instrument
+from .base import Instrument, Resource
 from .config import Mode
 from .filters import RCFilter, positive_number
 
@@ -116,6 +116,7 @@ class LockInAmplifier(Instrument):
         *,
         hardware_buffer_capacity: int | None,
         max_record_samples: int | None = None,
+        resource: Resource | None = None,
     ):
         """Validate fixed recording limits without connecting or applying settings.
 
@@ -132,6 +133,10 @@ class LockInAmplifier(Instrument):
             Positive installation-configured maximum retained pairs. Optional
             for fixed hardware buffers; required for streaming. Larger ceilings
             cannot increase hardware capacity. This value is not a runtime setting.
+
+        resource : Resource or None, optional
+            Shared controller borrowed by this adapter; None for resource-free
+            implementations. Connection ownership remains with the session.
 
         Raises
         ------
@@ -157,7 +162,7 @@ class LockInAmplifier(Instrument):
         self._buffer_capacity = min(
             value for value in limits.values() if value is not None
         )
-        super().__init__(name, mode)
+        super().__init__(name, mode, resource=resource)
 
     @instrument_attribute(InputMode, optional=True)
     @abstractmethod

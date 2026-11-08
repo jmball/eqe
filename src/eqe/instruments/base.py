@@ -4,6 +4,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import replace
 from types import MappingProxyType
+from typing import Any, ClassVar, Self
 
 from .attributes import AttributeInfo, discover_attributes
 from .config import Mode
@@ -28,7 +29,31 @@ class Resource(ABC):
     Override reset() when supported; its default raises NotImplementedError.
     Sessions never call reset automatically. A reset affects all logical adapters
     sharing this physical resource and may invalidate their initialized state.
+    Resources used by factories declare driver_id and own their constructor
+    property validation; from_properties() is the TOML construction boundary.
     """
+
+    driver_id: ClassVar[str] = ""
+
+    @classmethod
+    def from_properties(cls, properties: Mapping[str, object]) -> Self:
+        """Construct using this resource's own connection-property schema.
+
+        Concrete constructors validate their arguments without I/O. Override
+        this method if configuration needs conversion before construction.
+
+        Parameters
+        ----------
+        properties : mapping
+            Resource-specific installation fields from TOML.
+
+        Returns
+        -------
+        Resource
+            Disconnected instance of the selected concrete class.
+        """
+        arguments: dict[str, Any] = dict(properties)
+        return cls(**arguments)
 
     @abstractmethod
     def connect(self) -> None:
@@ -93,7 +118,7 @@ class Instrument(ABC):
     Passive installation-fixed properties may be readable without a connection.
     """
 
-    def __init__(self, name: str, mode: Mode):
+    def __init__(self, name: str, mode: Mode, resource: Resource | None = None):
         """Record identity and discover declared attributes without performing I/O.
 
         Parameters
@@ -102,10 +127,25 @@ class Instrument(ABC):
             Logical instrument name used in configuration and diagnostics.
         mode : Mode
             Hardware, virtual, or disabled implementation mode.
+        resource : Resource or None, optional
+            Borrowed controller; None for passive or resource-free adapters.
+            The session owns its connection, and this reference is read-only.
         """
+        self._resource = resource
         self._name = name
         self._mode = mode
         self._attributes = dict(discover_attributes(type(self)))
+
+    @property
+    def resource(self) -> Resource | None:
+        """Return the borrowed controller without transferring ownership.
+
+        Returns
+        -------
+        Resource or None
+            Shared controller, or None for an adapter without one.
+        """
+        return self._resource
 
     @property
     def name(self) -> str:

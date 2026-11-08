@@ -9,7 +9,8 @@ Python module paths.
 Install the optional vendor drivers with `python -m pip install '.[hardware]'`.
 Each per-role factory dispatches explicitly on the adapter identifier and
 selects the matching adapter and resource implementation in that branch. The
-resource driver and adapter identifiers must match; mismatches are rejected.
+resource identifier must match the physical driver_id declared by the class
+selected in that branch; it need not equal the role-adapter identifier.
 Native driver classes and enums are imported by their adapter modules when
 needed. Constructing an SR830 adapter requires its installed driver to read fixed
 model metadata; constructing an MC2000B adapter requires its named setting enums.
@@ -148,3 +149,27 @@ and the chosen optical frequency ratio remain installation configuration.
 These adapters are covered by hardware-free fakes, not live-device validation.
 Confirm wiring, device configuration, and operating limits on the bench before
 using them for measurements.
+
+## Python 3.13 and driver verification
+
+The project requires Python 3.13+. The five current native driver distributions
+all declare Python >=3.10, which permits 3.13. Their installed metadata, imports,
+and selected native operations are checked in the Python 3.13 integration job.
+No incompatible requirement was found in these five drivers or the runtime
+dependencies installed for them. The legacy testing extra and centralcontrol
+example are separate from this current-driver coverage.
+
+Integration tests exercise public native driver classes through EQE adapters
+with recording VISA transports defined in tests/integration/. Unit fakes and
+reusable resource-contract assertions live in tests/support/. No tests, fixtures,
+or testing infrastructure are imported from driver distributions. Integration
+tests do not use their external virtual driver implementations.
+
+Run the installed-driver checks from the repository root:
+
+```sh
+python -m pip install -e '.[dev,hardware]'
+python -m pip check
+ty check
+python -m unittest discover -s tests/integration
+```

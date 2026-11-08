@@ -93,8 +93,7 @@ class FakeInstrument(Instrument):
         cleanup_error : Exception or None
             Optional exception raised during cleanup.
         """
-        super().__init__(name, Mode.HARDWARE)
-        self.resource = resource
+        super().__init__(name, Mode.HARDWARE, resource=resource)
         self.events = events
         self.initialize_error = initialize_error
         self.cleanup_error = cleanup_error

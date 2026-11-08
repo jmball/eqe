@@ -1,13 +1,18 @@
 """DUT voltage bias with a Keithley 2400 and an external current-sensing shunt."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ..attributes import instrument_attribute
 from ..config import Mode
 from ..filters import positive_number
 from ..roles import CurrentToVoltageConverter
 from .common import DriverResource
+
+if TYPE_CHECKING:
+    from keithley2400 import keithley2400
 
 
 class Keithley2400Converter(CurrentToVoltageConverter):
@@ -39,16 +44,26 @@ class Keithley2400Converter(CurrentToVoltageConverter):
     def __init__(
         self,
         name: str,
-        resource: DriverResource,
+        resource: DriverResource[keithley2400],
         *,
         shunt_resistance: float,
         current_compliance: float,
         mode: Mode = Mode.HARDWARE,
     ):
-        self.resource = resource
         self._gain = positive_number(shunt_resistance, "shunt_resistance")
         self._compliance = positive_number(current_compliance, "current_compliance")
-        super().__init__(name, mode)
+        super().__init__(name, mode, resource=resource)
+
+    @property
+    def resource(self) -> DriverResource[keithley2400]:
+        """Return the typed shared Keithley resource.
+
+        Returns
+        -------
+        DriverResource
+            Shared resource containing the native SMU driver.
+        """
+        return cast(DriverResource["keithley2400"], super().resource)
 
     def _complete(self) -> None:
         """Wait for preceding commands and propagate native SCPI errors."""
@@ -172,7 +187,7 @@ class Keithley2400Converter(CurrentToVoltageConverter):
             super().cleanup()
 
 
-def _create_driver() -> Any:
+def _create_driver() -> keithley2400:
     """Import the installed Keithley 2400 driver and construct it without connecting.
 
     Returns
@@ -180,12 +195,12 @@ def _create_driver() -> Any:
     object
         Disconnected native driver; its resource owns the connection lifecycle.
     """
-    from keithley2400 import keithley2400  # ty: ignore[unresolved-import]
+    from keithley2400 import keithley2400
 
     return keithley2400()
 
 
-class Keithley2400Resource(DriverResource):
+class Keithley2400Resource(DriverResource["keithley2400"]):
     """Own the native Keithley 2400 driver connection used by this module's adapter.
 
     Parameters
@@ -196,6 +211,8 @@ class Keithley2400Resource(DriverResource):
         Native connection keyword arguments; no settings are applied here.
     """
 
+    driver_id = "keithley_2400"
+
     def __init__(
         self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
     ):
@@ -203,6 +220,15 @@ class Keithley2400Resource(DriverResource):
             resource_name,
             driver_factory=_create_driver,
             connect_options=connect_options,
-            reset_method="reset",
-            completion_method="wait_complete",
         )
+
+    def reset(self) -> None:
+        """Restore SMU defaults, wait for completion, and propagate SCPI errors.
+
+        This can change output and source settings shared through this resource.
+        Reinitialize the converter and reapply experiment settings afterward.
+        """
+        self.driver.reset()
+        if not self.driver.wait_complete():
+            raise RuntimeError("Keithley did not confirm reset completion")
+        self.driver.check_errors()

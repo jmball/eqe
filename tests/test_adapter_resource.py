@@ -37,6 +37,17 @@ class FakeDriver:
         return self.complete
 
 
+class FakeResetResource(DriverResource):
+    """Provide explicit reset behavior for the fake reset-capable driver."""
+
+    def reset(self):
+        """Reset the connected fake and wait for its completion result."""
+        driver = self.driver
+        driver.reset()
+        if not driver.wait_complete():
+            raise RuntimeError("Instrument did not confirm reset completion")
+
+
 class DriverResourceTests(unittest.TestCase):
     """Check lazy ownership, cleanup, reset, and connection guards."""
 
@@ -49,12 +60,10 @@ class DriverResourceTests(unittest.TestCase):
             self.factory_calls.append("factory")
             return self.driver
 
-        self.resource = DriverResource(
+        self.resource = FakeResetResource(
             "GPIB0::12::INSTR",
             driver_factory=factory,
             connect_options={"timeout": 2500},
-            reset_method="reset",
-            completion_method="wait_complete",
         )
 
     def test_construction_is_lazy_and_connect_forwards_options(self):

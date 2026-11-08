@@ -1,9 +1,11 @@
 """SR830 voltage-input configuration and fresh, instrument-clocked X/Y records."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 from math import isclose, isfinite
 from time import monotonic, sleep
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ..acquisition import LockInAcquisition
 from ..config import Mode
@@ -17,6 +19,10 @@ from ..roles import (
 )
 from .common import DriverResource
 
+if TYPE_CHECKING:
+    from sr830 import SR830
+    from virtual_sr830 import VirtualSR830
+
 
 def _settings() -> Any:
     """Load public native setting enums only when their metadata is needed.
@@ -27,7 +33,7 @@ def _settings() -> Any:
         Installed SR830 settings, including physical-value properties. Importing
         metadata performs no instrument I/O and requires the optional driver.
     """
-    from sr830 import settings  # ty: ignore[unresolved-import]
+    from sr830 import settings
 
     return settings
 
@@ -62,21 +68,32 @@ class SR830LockInAmplifier(LockInAmplifier):
     def __init__(
         self,
         name: str,
-        resource: DriverResource,
+        resource: DriverResource[SR830],
         *,
         max_record_samples: int | None = None,
         mode: Mode = Mode.HARDWARE,
     ):
-        self.resource = resource
         native = resource.native_driver
         super().__init__(
             name,
             mode,
             hardware_buffer_capacity=native.buffer_capacity,
             max_record_samples=max_record_samples,
+            resource=resource,
         )
         minimum, maximum = native.harmonic_limits
         self.update_attribute("harmonic", minimum=minimum, maximum=maximum)
+
+    @property
+    def resource(self) -> DriverResource[SR830]:
+        """Return the typed shared SR830 resource.
+
+        Returns
+        -------
+        DriverResource
+            Shared resource containing the native lock-in driver.
+        """
+        return cast(DriverResource["SR830"], super().resource)
 
     def initialize(self) -> None:
         """Require a connection and discover driver-declared periodic sample rates.
@@ -471,7 +488,7 @@ class SR830LockInAmplifier(LockInAmplifier):
             self.resource.driver.pause()
 
 
-def _create_driver() -> Any:
+def _create_driver() -> SR830:
     """Import the installed SR830 driver and construct it without connecting.
 
     Returns
@@ -479,12 +496,12 @@ def _create_driver() -> Any:
     object
         Disconnected native driver; its resource owns the connection lifecycle.
     """
-    from sr830 import SR830  # ty: ignore[unresolved-import]
+    from sr830 import SR830
 
     return SR830()
 
 
-class SR830Resource(DriverResource):
+class SR830Resource(DriverResource["SR830"]):
     """Own the native SR830 driver connection used by this module's adapter.
 
     Parameters
@@ -495,6 +512,8 @@ class SR830Resource(DriverResource):
         Native connection keyword arguments; no settings are applied here.
     """
 
+    driver_id = "srs_sr830"
+
     def __init__(
         self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
     ):
@@ -502,12 +521,19 @@ class SR830Resource(DriverResource):
             resource_name,
             driver_factory=_create_driver,
             connect_options=connect_options,
-            reset_method="reset",
-            completion_method="wait_until_ready",
         )
 
+    def reset(self) -> None:
+        """Restore SR830 defaults explicitly and wait until the driver is ready.
 
-def _create_virtual_driver() -> Any:
+        This affects all lock-in settings and acquisition state shared through
+        this resource. Reinitialize the adapter and reapply experiment settings.
+        """
+        self.driver.reset()
+        self.driver.wait_until_ready()
+
+
+def _create_virtual_driver() -> VirtualSR830:
     """Import the existing virtual SR830 driver without opening hardware.
 
     Returns
@@ -515,12 +541,12 @@ def _create_virtual_driver() -> Any:
     object
         Disconnected virtual driver from the same installed driver distribution.
     """
-    from virtual_sr830 import VirtualSR830  # ty: ignore[unresolved-import]
+    from virtual_sr830 import VirtualSR830
 
     return VirtualSR830()
 
 
-class VirtualSR830Resource(DriverResource):
+class VirtualSR830Resource(DriverResource["VirtualSR830"]):
     """Own an existing virtual SR830 driver without coupling it to other devices.
 
     Parameters
@@ -531,6 +557,8 @@ class VirtualSR830Resource(DriverResource):
         Keyword arguments accepted by that virtual driver.
     """
 
+    driver_id = "virtual_sr830"
+
     def __init__(
         self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
     ):
@@ -538,6 +566,9 @@ class VirtualSR830Resource(DriverResource):
             resource_name,
             driver_factory=_create_virtual_driver,
             connect_options=connect_options,
-            reset_method="reset",
-            completion_method="wait_until_ready",
         )
+
+    def reset(self) -> None:
+        """Reset the virtual SR830 explicitly and wait until it is ready."""
+        self.driver.reset()
+        self.driver.wait_until_ready()

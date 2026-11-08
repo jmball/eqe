@@ -6,7 +6,7 @@ For choosing measurement settings and assessing data, see the
 The `eqe.instruments` package provides disconnected factories, role interfaces,
 Tango-like attributes, shared-resource assembly, and session lifecycle management.
 It coexists with the original `eqe.scan()` API; that function has not migrated to
-these interfaces. Python 3.11+ is required.
+these interfaces. Python 3.13+ is required.
 
 The [concrete adapters](concrete-adapters.md) support five hardware drivers from
 GitHub through explicit per-role factory dispatch. Each selected role factory
@@ -243,6 +243,19 @@ instruments = build_instruments(
     led_driver_names=("bias_light",),
 )
 ```
+
+Each resource class declares its physical driver_id and validates its own
+connection fields through construction or from_properties(). The cache helper
+accepts any Resource subclass; it does not impose VISA resource_name fields.
+A role factory selects the compatible resource class, so the adapter identifier
+can differ from that class's physical driver_id. Resource configuration must
+match the selected resource class's identifier, and cached instances must have
+that class's type.
+
+Every adapter exposes a read-only resource property. It returns the borrowed
+controller, or None for resource-free implementations. Concrete driver resources
+retain their native driver type, enabling ty to check adapter calls against the
+installed SDK. Native reset and completion calls are explicit resource methods.
 
 Factories construct disconnected adapters. Resources remain shared by name
 and are explicitly connected, reset, cleaned up, and disconnected through the
@@ -614,7 +627,9 @@ ruff format --check .
 ty check
 ```
 
-CI checks Python 3.11 and 3.13 and runs the hardware-free demo. Tests cover descriptor
+CI checks Python 3.13. A dependency-free unit job runs the hardware-free demos;
+a second job installs the native drivers and runs type checking and integration
+tests with repo-owned fake transports. Tests cover descriptor
 validation and metadata, config errors, factories/modes, resource and channel
 ownership, assignment validation, disconnected-write rejection, settling, and lifecycle failures.
 

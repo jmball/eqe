@@ -1,10 +1,19 @@
 """Hardware-free tests for the per-channel DP800 LED adapter."""
 
 import unittest
+from typing import TYPE_CHECKING, cast
 
 from eqe.instruments.adapters.common import DriverResource
 from eqe.instruments.adapters.dp800 import DP800LEDDriver
 from eqe.instruments.config import Mode
+from tests.support.assertions import (
+    assert_cleanup_idempotent,
+    assert_disconnected_write_rejected,
+    assert_resource_readonly,
+)
+
+if TYPE_CHECKING:
+    from dp800 import DP800
 
 
 class FakeChannel:
@@ -73,7 +82,7 @@ class FakeDP800:
         self.calls.append(("available_channels",))
         return self.model_channels
 
-    def connect(self, resource_name):
+    def connect(self, resource_name, **options):
         """Mark the fake driver connected."""
         self.connected = True
 
@@ -96,10 +105,30 @@ class TestDP800LEDDriver(unittest.TestCase):
             "VIRTUAL::DP800", driver_factory=lambda: self.driver
         )
 
+    def make_adapter(self, name, **options):
+        """Construct an adapter with the typed boundary for its native fake.
+
+        Parameters
+        ----------
+        name : str
+            Logical adapter name.
+        **options : object
+            Installation settings forwarded to the adapter.
+
+        Returns
+        -------
+        DP800LEDDriver
+            Adapter borrowing the fake resource.
+        """
+        return DP800LEDDriver(
+            name, cast(DriverResource["DP800"], self.resource), **options
+        )
+
     def test_construction_and_initialization_do_not_write_outputs(self):
         """Construction is passive and initialization only checks connection."""
-        first = DP800LEDDriver("red", self.resource, channel=1)
-        second = DP800LEDDriver("blue", self.resource, channel=2, mode=Mode.VIRTUAL)
+        first = self.make_adapter("red", channel=1)
+        second = self.make_adapter("blue", channel=2, mode=Mode.VIRTUAL)
+        assert_resource_readonly(self, first, self.resource)
         self.assertEqual(self.driver.calls, [])
         with self.assertRaises(RuntimeError):
             first.initialize()
@@ -112,8 +141,8 @@ class TestDP800LEDDriver(unittest.TestCase):
 
     def test_channel_settings_are_independent_and_wait_after_writes(self):
         """Each adapter touches only its mapped physical channel."""
-        first = DP800LEDDriver("red", self.resource, channel=1)
-        second = DP800LEDDriver("blue", self.resource, channel=2)
+        first = self.make_adapter("red", channel=1)
+        second = self.make_adapter("blue", channel=2)
         self.resource.connect()
 
         first.current = 0.12
@@ -141,14 +170,14 @@ class TestDP800LEDDriver(unittest.TestCase):
 
     def test_disconnected_writes_fail_without_queuing(self):
         """Hardware-backed properties reject writes while disconnected."""
-        led = DP800LEDDriver("red", self.resource, channel=1)
-        with self.assertRaises(RuntimeError):
-            led.current = 0.1
-        self.assertEqual(self.driver.calls, [])
+        led = self.make_adapter("red", channel=1)
+        assert_disconnected_write_rejected(
+            self, lambda: setattr(led, "current", 0.1), self.driver.calls
+        )
 
     def test_cleanup_disables_only_its_channel_and_skips_disconnected_resource(self):
         """Cleanup delegates channel-local disable and is harmless disconnected."""
-        first = DP800LEDDriver("red", self.resource, channel=1)
+        first = self.make_adapter("red", channel=1)
         first.cleanup()
         self.assertEqual(self.driver.calls, [])
 
@@ -162,6 +191,11 @@ class TestDP800LEDDriver(unittest.TestCase):
         )
         self.assertFalse(self.driver.channels[1].output_enabled)
         self.assertFalse(self.driver.channels[2].output_enabled)
+        assert_cleanup_idempotent(
+            self,
+            first,
+            lambda: self.assertFalse(self.driver.channels[1].output_enabled),
+        )
 
     def test_channel_validation(self):
         """Reject booleans and channels outside the driver's stable view range."""
@@ -170,9 +204,9 @@ class TestDP800LEDDriver(unittest.TestCase):
                 self.subTest(channel=invalid),
                 self.assertRaises((TypeError, ValueError)),
             ):
-                DP800LEDDriver("red", self.resource, channel=invalid)
+                self.make_adapter("red", channel=invalid)
 
-        led = DP800LEDDriver("red", self.resource, channel=3)
+        led = self.make_adapter("red", channel=3)
         self.resource.connect()
         self.driver.model_channels = (1, 2)
         with self.assertRaisesRegex(ValueError, "unavailable"):
@@ -181,7 +215,7 @@ class TestDP800LEDDriver(unittest.TestCase):
 
     def test_initialization_discovers_dynamic_ranges_and_cleanup_partial_init(self):
         """Discover signed bounds and disable a valid channel after later failure."""
-        led = DP800LEDDriver("negative", self.resource, channel=1)
+        led = self.make_adapter("negative", channel=1)
         self.resource.connect()
         channel = self.driver.channels[1]
         channel.current_limits = (0.2, 0.8)

@@ -7,12 +7,11 @@ import unittest
 from pathlib import Path
 from typing import Any, cast
 
-from test_roles import TestLockInAmplifier
-
 from eqe.instruments import LockInAcquisition, LockInAmplifier
+from tests.support.lockin import FakeLockInAmplifier
 
 
-class SynchronousLockInAmplifier(TestLockInAmplifier):
+class SynchronousLockInAmplifier(FakeLockInAmplifier):
     """Fake native gating distinguishes configured enablement from activity."""
 
     def __init__(self):
@@ -172,7 +171,7 @@ class SettlingTests(unittest.TestCase):
 
     def test_unsupported_properties_are_not_fabricated(self):
         """Leave absent synchronous controls out of metadata and saved settings."""
-        lockin = TestLockInAmplifier()
+        lockin = FakeLockInAmplifier()
         record = lockin.acquire()
         self.assertNotIn("synchronous_filter_active", lockin.attributes)
         self.assertNotIn("synchronous_filter_active", record.settings)

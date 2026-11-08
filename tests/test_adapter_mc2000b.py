@@ -2,54 +2,17 @@
 
 import sys
 import unittest
-from enum import Enum, IntEnum
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from eqe.instruments.adapters.common import DriverResource
 from eqe.instruments.adapters.mc2000b import MC2000BChopper
 from eqe.instruments.config import Mode
-
-
-class Blade(IntEnum):
-    """Mock public blade enum with blade-dependent semantic choices."""
-
-    MC1F10HP = 6
-    MC2F47 = 11
-
-    @property
-    def reference_input_modes(self):
-        """Return supported semantic inputs for this blade."""
-        return (
-            (ReferenceInputMode.INTERNAL_OUTER, ReferenceInputMode.INTERNAL_INNER)
-            if self is Blade.MC1F10HP
-            else (ReferenceInputMode.INTERNAL,)
-        )
-
-    @property
-    def reference_output_modes(self):
-        """Return supported semantic outputs for this blade."""
-        return (
-            (ReferenceOutputMode.INNER,)
-            if self is Blade.MC1F10HP
-            else (ReferenceOutputMode.ACTUAL,)
-        )
-
-
-class ReferenceInputMode(str, Enum):
-    """Mock semantic input choices."""
-
-    INTERNAL = "internal"
-    INTERNAL_OUTER = "internal_outer"
-    INTERNAL_INNER = "internal_inner"
-    EXTERNAL = "external"
-
-
-class ReferenceOutputMode(str, Enum):
-    """Mock semantic output choices."""
-
-    INNER = "inner"
-    ACTUAL = "actual"
+from tests.support.mc2000b import (
+    Blade,
+    ReferenceInputMode,
+    ReferenceOutputMode,
+    mock_native_package,
+)
 
 
 class FakeMC2000B:
@@ -88,15 +51,6 @@ class FakeMC2000B:
         """Record motor state writes."""
         self._enable = value
         self.enable_writes.append(value)
-
-
-def mock_native_package():
-    """Create the minimal public enum export surface used by the adapter."""
-    return SimpleNamespace(
-        Blade=Blade,
-        ReferenceInputMode=ReferenceInputMode,
-        ReferenceOutputMode=ReferenceOutputMode,
-    )
 
 
 class FakeResource(DriverResource):

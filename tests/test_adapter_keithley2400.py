@@ -6,6 +6,7 @@ from typing import cast
 from eqe.instruments.adapters.common import DriverResource
 from eqe.instruments.adapters.keithley2400 import Keithley2400Converter
 from eqe.instruments.config import Mode
+from tests.support.assertions import assert_resource_readonly
 
 
 class FakeKeithley2400:
@@ -138,6 +139,7 @@ class Keithley2400ConverterTests(unittest.TestCase):
             shunt_resistance=100.0,
             current_compliance=0.01,
         )
+        assert_resource_readonly(self, self.adapter, self.resource)
 
     def connect_fake(self):
         """Allow guarded adapter operations to use the fake driver."""

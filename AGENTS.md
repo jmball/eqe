@@ -9,7 +9,8 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   operations `set_wavelength`, `wait_for_lia_to_settle`, `measure`, and `scan`.
 - `src/eqe/instruments/` contains the new configuration, role interfaces,
   attribute descriptors, explicit per-role factories, assembly, and
-  session lifecycle. It coexists with the legacy scan; native driver packages
+  session lifecycle. Resources own their connection-field validation; the shared
+  factory helper only selects/reuses compatible resources. It coexists with the legacy scan; native driver packages
   are optional external dependencies. See `docs/instruments.md` and the recorded design plan.
 - `src/eqe/instruments/adapters/` contains optional concrete adapters for the
   Acton SP-2150, SRS SR830, Rigol DP800, Keithley 2400 with external shunt, and
@@ -19,7 +20,7 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 - `src/eqe/__init__.py` re-exports the module and obtains the installed version
   through `importlib.metadata`, falling back to `0.0.0`.
 - `pyproject.toml` defines all package metadata, dependencies, the `src` layout,
-  and the setuptools build backend. The package requires Python >=3.11.
+  and the setuptools build backend. The package requires Python >=3.13.
 - `examples/example.py` and `examples/config.ini` illustrate an older hardware
   workflow. They are not a test suite or a working reference for the current API.
 - `examples/instrument_setup.py` and `examples/instruments.toml` are the runnable,
@@ -51,7 +52,7 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 - Always use ty for type checking and Ruff for linting and formatting. Keep
   their configuration and pinned development versions in `pyproject.toml`.
   Do not introduce alternative type checkers, linters, or formatters.
-- Packaging declares Python >=3.11. Avoid introducing newer language features
+- Packaging declares Python >=3.13. Avoid introducing newer language features
   unless changing that support policy is part of the task.
 - Runtime dependencies are NumPy and SciPy. The `hardware` extra installs
   the five native drivers from GitHub for the concrete adapters. The `testing` extra contains
@@ -99,11 +100,17 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 For development, create a local environment and install the package:
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -e '.[dev]'
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -e '.[dev,hardware]'
 ```
 
 For documentation-only changes, review the diff and run `git diff --check`.
+For native type checking and installed-driver integration, install
+`.[dev,hardware]`. These dependencies provide drivers only; all fakes, transports,
+and assertions belong to this repo. Never import a driver repository's tests,
+fixtures, or testing utilities. Production virtual driver implementations remain
+runtime adapter choices, not sources of test fixtures.
+
 For Python or tooling changes, run the required checks (also enforced by `.github/workflows/quality.yml`):
 
 ```sh
@@ -115,8 +122,8 @@ For Python or tooling changes, run the required checks (also enforced by `.githu
 
 Apply formatting with `.venv/bin/ruff format .`. ty excludes the legacy
 `examples/example.py` because it uses an outdated scan API. Keep suppressions
-narrow: optional hardware imports and the existing obsolete SciPy `simps` call
-have inline suppressions. Do not disable diagnostics globally to pass checks.
+narrow: the legacy optional centralcontrol import and the existing obsolete
+SciPy `simps` call have inline suppressions. Do not disable diagnostics globally to pass checks.
 
 When dependencies are installed, check package import with:
 
@@ -132,7 +139,10 @@ Syntax or import checks do not establish instrument or numerical correctness.
 For changes to assembly or examples, also run
 `.venv/bin/python examples/instrument_setup.py` and, for lock-in changes,
 `.venv/bin/python examples/lock_in_acquisition.py`. CI runs quality checks, unittest,
-and both demonstrations on Python 3.11 and 3.13.
+and both demonstrations on Python 3.13. The separate SDK job runs ty,
+`python -m pip check`, and `python -m unittest discover -s tests/integration`
+against installed native driver packages, using this repo's fake transports.
+Unit tests must also pass in an environment without those driver packages.
 
 ## Hardware and existing limitations
 

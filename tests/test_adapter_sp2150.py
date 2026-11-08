@@ -6,6 +6,7 @@ from typing import cast
 from eqe.instruments.adapters.common import DriverResource
 from eqe.instruments.adapters.sp2150 import SP2150Monochromator
 from eqe.instruments.config import Mode
+from tests.support.assertions import assert_borrowed_resource
 
 
 class FakeSP2150Driver:
@@ -54,6 +55,7 @@ class SP2150MonochromatorTests(unittest.TestCase):
             grating_thresholds=(400.0, 700.0),
             filter_thresholds=(500.0,),
         )
+        assert_borrowed_resource(self, self.adapter, self.resource)
 
     def test_constructor_does_not_connect_or_write(self) -> None:
         """Construction validates installation data without I/O."""

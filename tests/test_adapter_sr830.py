@@ -3,12 +3,16 @@
 import unittest
 from enum import IntEnum
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 from unittest.mock import patch
 
 from eqe.instruments.adapters.common import DriverResource
 from eqe.instruments.adapters.sr830 import SR830LockInAmplifier
 from eqe.instruments.config import Mode
 from eqe.instruments.filters import RCFilter
+
+if TYPE_CHECKING:
+    from sr830 import SR830
 
 
 class FakeTimeConstant(IntEnum):
@@ -215,7 +219,9 @@ class SR830AdapterTests(unittest.TestCase):
         self.resource = DriverResource(
             "GPIB0::8::INSTR", driver_factory=lambda: self.driver
         )
-        self.lockin = SR830LockInAmplifier("lia", self.resource)
+        self.lockin = SR830LockInAmplifier(
+            "lia", cast(DriverResource["SR830"], self.resource)
+        )
         self.resource.connect()
         self.lockin.initialize()
         self.driver.calls.clear()
@@ -314,7 +320,11 @@ class SR830AdapterTests(unittest.TestCase):
 
     def test_capacity_limit_does_not_change_rate_or_start_storage(self) -> None:
         """Oversized records fail before clear/start and preserve selected rate."""
-        limited = SR830LockInAmplifier("limited", self.resource, max_record_samples=2)
+        limited = SR830LockInAmplifier(
+            "limited",
+            cast(DriverResource["SR830"], self.resource),
+            max_record_samples=2,
+        )
         self.lockin.sample_rate = 4.0
         self.driver.calls.clear()
         with self.assertRaisesRegex(ValueError, "exceeds capacity"):
@@ -383,7 +393,9 @@ class SR830AdapterTests(unittest.TestCase):
             "eqe.instruments.adapters.sr830._settings",
             return_value=FAKE_SETTINGS,
         ):
-            adapter = SR830LockInAmplifier("lazy", resource, mode=Mode.VIRTUAL)
+            adapter = SR830LockInAmplifier(
+                "lazy", cast(DriverResource["SR830"], resource), mode=Mode.VIRTUAL
+            )
         self.assertEqual(len(constructed), 1)
         self.assertFalse(resource.connected)
         self.assertEqual(adapter.hardware_buffer_capacity, 97)

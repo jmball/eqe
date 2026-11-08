@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ..attributes import instrument_attribute
 from ..config import Mode
 from ..roles import LEDDriver
 from .common import DriverResource
+
+if TYPE_CHECKING:
+    from dp800 import DP800, DP800Channel
+    from virtual_dp800 import DP800 as VirtualDP800
 
 
 class DP800LEDDriver(LEDDriver):
@@ -42,7 +46,7 @@ class DP800LEDDriver(LEDDriver):
     def __init__(
         self,
         name: str,
-        resource: DriverResource,
+        resource: DriverResource[DP800],
         *,
         channel: int,
         mode: Mode = Mode.HARDWARE,
@@ -54,10 +58,20 @@ class DP800LEDDriver(LEDDriver):
             raise ValueError("channel must be positive")
         if not isinstance(mode, Mode):
             raise TypeError("mode must be a Mode")
-        self._resource = resource
         self._channel = channel
         self._channel_available = False
-        super().__init__(name, mode)
+        super().__init__(name, mode, resource=resource)
+
+    @property
+    def resource(self) -> DriverResource[DP800]:
+        """Return the typed shared DP800 resource.
+
+        Returns
+        -------
+        DriverResource
+            Shared resource containing the native power supply driver.
+        """
+        return cast(DriverResource["DP800"], super().resource)
 
     def initialize(self) -> None:
         """Verify that the shared supply is connected without writing settings.
@@ -67,10 +81,10 @@ class DP800LEDDriver(LEDDriver):
         RuntimeError
             If the shared resource is disconnected.
         """
-        if not self._resource.connected:
+        if not self.resource.connected:
             raise RuntimeError(f"{self.name}: DP800 resource is disconnected")
         self._channel_available = False
-        driver = self._resource.driver
+        driver = self.resource.driver
         available = driver.available_channels
         if self._channel not in available:
             raise ValueError(
@@ -90,10 +104,10 @@ class DP800LEDDriver(LEDDriver):
 
     def cleanup(self) -> None:
         """Disable this channel when connected, without affecting sibling LEDs."""
-        if self._resource.connected and self._channel_available:
+        if self.resource.connected and self._channel_available:
             super().cleanup()
 
-    def _channel_view(self):
+    def _channel_view(self) -> DP800Channel:
         """Return the selected view after enforcing the shared connection guard.
 
         Returns
@@ -101,7 +115,7 @@ class DP800LEDDriver(LEDDriver):
         object
             Native DP800 channel view borrowed from the shared driver.
         """
-        return self._resource.driver.channels[self._channel]
+        return self.resource.driver.channels[self._channel]
 
     @instrument_attribute(float, unit="A")
     def current(self) -> float:
@@ -124,7 +138,7 @@ class DP800LEDDriver(LEDDriver):
             Current limit in amperes.
         """
         self._channel_view().current = value
-        self._resource.driver.wait()
+        self.resource.driver.wait()
 
     @instrument_attribute(float, unit="V")
     def voltage_limit(self) -> float:
@@ -147,7 +161,7 @@ class DP800LEDDriver(LEDDriver):
             Voltage limit in volts.
         """
         self._channel_view().voltage = value
-        self._resource.driver.wait()
+        self.resource.driver.wait()
 
     @instrument_attribute(bool)
     def enabled(self) -> bool:
@@ -170,10 +184,10 @@ class DP800LEDDriver(LEDDriver):
             Whether this channel output should be enabled.
         """
         self._channel_view().output_enabled = value
-        self._resource.driver.wait()
+        self.resource.driver.wait()
 
 
-def _create_driver() -> Any:
+def _create_driver() -> DP800:
     """Import the installed DP800 driver and construct it without connecting.
 
     Returns
@@ -181,12 +195,12 @@ def _create_driver() -> Any:
     object
         Disconnected native driver; its resource owns the connection lifecycle.
     """
-    from dp800 import DP800  # ty: ignore[unresolved-import]
+    from dp800 import DP800
 
     return DP800()
 
 
-class DP800Resource(DriverResource):
+class DP800Resource(DriverResource["DP800"]):
     """Own the native DP800 driver connection used by this module's adapter.
 
     Parameters
@@ -197,6 +211,8 @@ class DP800Resource(DriverResource):
         Native connection keyword arguments; no settings are applied here.
     """
 
+    driver_id = "rigol_dp800"
+
     def __init__(
         self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
     ):
@@ -204,12 +220,20 @@ class DP800Resource(DriverResource):
             resource_name,
             driver_factory=_create_driver,
             connect_options=connect_options,
-            reset_method="reset",
-            completion_method="get_opc",
         )
 
+    def reset(self) -> None:
+        """Restore DP800 defaults and require the supply to confirm completion.
 
-def _create_virtual_driver() -> Any:
+        Reset can change every channel setting and output state shared through
+        this resource. Reinitialize adapters and reapply experiment settings.
+        """
+        self.driver.reset()
+        if self.driver.get_opc() != 1:
+            raise RuntimeError("DP800 did not confirm reset completion")
+
+
+def _create_virtual_driver() -> VirtualDP800:
     """Import the existing virtual DP800 driver without opening hardware.
 
     Returns
@@ -217,12 +241,12 @@ def _create_virtual_driver() -> Any:
     object
         Disconnected virtual driver from the same installed driver distribution.
     """
-    from virtual_dp800 import DP800  # ty: ignore[unresolved-import]
+    from virtual_dp800 import DP800
 
     return DP800()
 
 
-class VirtualDP800Resource(DriverResource):
+class VirtualDP800Resource(DriverResource["VirtualDP800"]):
     """Own an existing virtual DP800 driver without coupling it to other devices.
 
     Parameters
@@ -233,6 +257,8 @@ class VirtualDP800Resource(DriverResource):
         Keyword arguments accepted by that virtual driver.
     """
 
+    driver_id = "virtual_dp800"
+
     def __init__(
         self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
     ):
@@ -240,6 +266,10 @@ class VirtualDP800Resource(DriverResource):
             resource_name,
             driver_factory=_create_virtual_driver,
             connect_options=connect_options,
-            reset_method="reset",
-            completion_method="get_opc",
         )
+
+    def reset(self) -> None:
+        """Restore virtual DP800 defaults and require completion confirmation."""
+        self.driver.reset()
+        if self.driver.get_opc() != 1:
+            raise RuntimeError("DP800 did not confirm reset completion")

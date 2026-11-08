@@ -23,8 +23,8 @@ python -m pip install .
 For development, use a virtual environment and an editable installation:
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -e '.[dev]'
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -e '.[dev,hardware]'
 ```
 
 Install the optional drivers for the concrete hardware adapters with
@@ -35,7 +35,7 @@ The separate `testing` extra contains legacy instrument dependencies and does
 not include a test runner.
 
 Packaging is configured entirely in `pyproject.toml`. Installation and use
-require Python 3.11 or newer.
+require Python 3.13 or newer.
 
 To build a source distribution and wheel:
 
@@ -56,11 +56,26 @@ before committing Python changes; CI runs the same checks on pushes and pull req
 .venv/bin/python -m unittest discover -s tests
 ```
 
+A unit-test-only environment can install `.[dev]` without the native drivers.
+The full development environment above supports native type checking and
+installed-driver integration:
+
+```sh
+.venv/bin/python -m pip install -e '.[dev,hardware]'
+.venv/bin/ty check
+.venv/bin/python -m unittest discover -s tests/integration
+```
+
+CI runs two Python 3.13 jobs: unit tests without driver packages, and native-driver
+integration with those packages installed. All test fixtures, fake transports,
+and contract assertions live in this repository under `tests/support/` and
+`tests/integration/`; no driver repository's test infrastructure is imported.
+
 Apply formatting with `.venv/bin/ruff format .`. Tool versions and configuration
 are maintained in `pyproject.toml`. Ruff checks the library and examples. ty
 excludes the legacy `examples/example.py`, whose scan API is outdated. Narrow
-inline suppressions cover optional hardware imports and the existing obsolete
-SciPy `simps` call; these do not establish hardware or numerical correctness.
+inline suppressions cover the legacy optional centralcontrol import and the
+existing obsolete SciPy `simps` call; these do not establish hardware or numerical correctness.
 
 Run the new hardware-free configuration example with:
 

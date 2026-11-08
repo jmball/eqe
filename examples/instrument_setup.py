@@ -42,7 +42,7 @@ class DemoResource(Resource):
 class DemoLED(LEDDriver):
     """Independent in-memory channel borrowing a shared DemoResource."""
 
-    def __init__(self, name: str, mode: Mode, channel: int, resource: Resource):
+    def __init__(self, name: str, mode: Mode, channel: int, resource: DemoResource):
         """Create an in-memory LED channel borrowing its shared resource.
 
         Parameters
@@ -57,10 +57,20 @@ class DemoLED(LEDDriver):
             Shared controller resource; this output does not own it.
         """
         self.channel = channel
-        self.resource = cast(DemoResource, resource)
         self._current = 0.0
         self._enabled = False
-        super().__init__(name, mode)
+        super().__init__(name, mode, resource=resource)
+
+    @property
+    def resource(self) -> DemoResource:
+        """Return the shared demonstration controller without transferring ownership.
+
+        Returns
+        -------
+        DemoResource
+            Borrowed controller connected and disconnected by the session.
+        """
+        return cast(DemoResource, super().resource)
 
     @instrument_attribute(float, unit="A", minimum=0.0)
     def current(self) -> float:

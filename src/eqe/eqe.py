@@ -350,9 +350,9 @@ def scan(
 
 
 if __name__ == "__main__":
-    import dp800  # ty: ignore[unresolved-import]  # Optional hardware driver.
-    import sp2150  # ty: ignore[unresolved-import]  # Optional hardware driver.
-    import sr830  # ty: ignore[unresolved-import]  # Optional hardware driver.
+    import dp800  # Optional hardware driver.
+    import sp2150  # Optional hardware driver.
+    import sr830  # Optional hardware driver.
     from centralcontrol.virt import k2400  # ty: ignore[unresolved-import]  # Optional hardware driver.
 
     lia_address = "GPIB::8::INSTR"
@@ -361,15 +361,15 @@ if __name__ == "__main__":
     smu_address = ""
 
     # connect to instruments
-    lia = sr830.sr830()
-    lia.connect(lia_address, output_interface=1, reset=False, **{"timeout": 30000})
+    lia = sr830.SR830()
+    lia.connect(lia_address, output_interface=1, **{"timeout": 30000})
 
     print(lia.idn)
 
     mono = sp2150.sp2150()
     mono.connect(mono_address)
 
-    psu = dp800.dp800()
+    psu = dp800.DP800()
     psu.connect(psu_address)
 
     smu = k2400()

@@ -5,12 +5,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from math import isfinite
 from numbers import Real
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ..attributes import instrument_attribute
 from ..config import Mode
 from ..roles import Chopper
 from .common import DriverResource
+
+if TYPE_CHECKING:
+    from thorlabs_mc2000b import MC2000B
 
 
 class MC2000BChopper(Chopper):
@@ -45,7 +48,7 @@ class MC2000BChopper(Chopper):
     def __init__(
         self,
         name: str,
-        resource: DriverResource,
+        resource: DriverResource[MC2000B],
         *,
         optical_frequency_ratio: float,
         expected_blade: str = "MC1F10HP",
@@ -92,11 +95,21 @@ class MC2000BChopper(Chopper):
                 f"{expected_reference_output!r} is not available for blade "
                 f"{expected_blade}"
             )
-        self._resource = resource
         self._optical_frequency_ratio = float(optical_frequency_ratio)
-        super().__init__(name, mode)
+        super().__init__(name, mode, resource=resource)
 
-    def _driver(self) -> Any:
+    @property
+    def resource(self) -> DriverResource[MC2000B]:
+        """Return the typed shared MC2000B resource.
+
+        Returns
+        -------
+        DriverResource
+            Shared resource containing the native chopper driver.
+        """
+        return cast(DriverResource["MC2000B"], super().resource)
+
+    def _driver(self) -> MC2000B:
         """Return the connected driver or reject disconnected access.
 
         Returns
@@ -109,11 +122,11 @@ class MC2000BChopper(Chopper):
         RuntimeError
             If the shared resource is disconnected.
         """
-        if not getattr(self._resource, "connected", False):
+        if not self.resource.connected:
             raise RuntimeError("MC2000B resource is not connected")
-        return self._resource.driver
+        return self.resource.driver
 
-    def _validate_frequency_mode(self, driver: Any) -> None:
+    def _validate_frequency_mode(self, driver: MC2000B) -> None:
         """Require configured installation settings without changing them.
 
         Parameters
@@ -195,11 +208,11 @@ class MC2000BChopper(Chopper):
 
     def cleanup(self) -> None:
         """Stop the motor when connected, without disconnecting its resource."""
-        if getattr(self._resource, "connected", False):
+        if self.resource.connected:
             super().cleanup()
 
 
-def _create_driver() -> Any:
+def _create_driver() -> MC2000B:
     """Import the installed MC2000B driver and construct it without connecting.
 
     Returns
@@ -207,7 +220,7 @@ def _create_driver() -> Any:
     object
         Disconnected native driver; its resource owns the connection lifecycle.
     """
-    from thorlabs_mc2000b import MC2000B  # ty: ignore[unresolved-import]
+    from thorlabs_mc2000b import MC2000B
 
     return MC2000B()
 
@@ -220,7 +233,7 @@ def _settings() -> Any:
     object
         Namespace containing Blade and the semantic reference mode enums.
     """
-    import thorlabs_mc2000b  # ty: ignore[unresolved-import]
+    import thorlabs_mc2000b
 
     return thorlabs_mc2000b
 
@@ -250,7 +263,7 @@ def _enum_member(enum_type: Any, name: str, field: str) -> Any:
         raise ValueError(f"{field} has unknown value {name!r}") from error
 
 
-class MC2000BResource(DriverResource):
+class MC2000BResource(DriverResource["MC2000B"]):
     """Own the native MC2000B driver connection used by this module's adapter.
 
     Parameters
@@ -261,6 +274,8 @@ class MC2000BResource(DriverResource):
         Native connection keyword arguments; no settings are applied here.
     """
 
+    driver_id = "thorlabs_mc2000b"
+
     def __init__(
         self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
     ):
@@ -268,6 +283,4 @@ class MC2000BResource(DriverResource):
             resource_name,
             driver_factory=_create_driver,
             connect_options=connect_options,
-            reset_method=None,
-            completion_method=None,
         )

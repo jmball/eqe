@@ -1,6 +1,6 @@
 # Instrument abstraction design and implementation plan
 
-Status: first implementation complete. The package now requires Python 3.11 and
+Status: first implementation complete. The package now requires Python 3.13 and
 provides the new API alongside the unchanged legacy measurement code. This
 document records the agreed design interview and initial implementation scope;
 the construction design was later simplified to explicit factory dispatch as
@@ -15,7 +15,7 @@ API. Include role interfaces, attribute metadata, driver dispatch, factories,
 assembly, and session connection and cleanup. Leave `scan()` and existing
 measurement behavior unchanged.
 
-Raise the minimum Python version to 3.11 and use standard-library `tomllib`.
+Raise the minimum Python version to 3.13 and use standard-library `tomllib`.
 Start with TOML only, keeping parsing separate from validation so another source
 or format can be added later. Use dataclasses and small explicit validators.
 
@@ -356,7 +356,7 @@ Session cleanup remains available independently of measurement sequencing.
 ## Implementation sequence and acceptance checks
 
 1. Raise Python requirements, classifiers, Ruff/ty targets, CI, and documentation
-   to 3.11 together. Add configuration dataclasses, TOML loading, and validators.
+   to 3.13 together. Add configuration dataclasses, TOML loading, and validators.
 2. Implement the attribute descriptor, metadata, shared base, and role bases.
    Test read-only/absent/read-write behavior, per-instance metadata, numeric and
    enum validation, and rejection before setter side effects.

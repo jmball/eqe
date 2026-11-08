@@ -1,0 +1,284 @@
+"""Integration checks against the installed hardware-driver distributions.
+
+These tests execute the native public driver classes and EQE adapters over a
+recording VISA resource. They never open a physical instrument.
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.metadata
+import sys
+import unittest
+from platform import python_version
+from types import SimpleNamespace
+
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
+from pyvisa.constants import InterfaceType
+
+from tests.integration.support import FakeVisa
+
+
+class InstalledDriverTests(unittest.TestCase):
+    """Check public driver imports, metadata, and adapter delegation."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Load the installed public classes required by this CI job."""
+        cls.sp_module = importlib.import_module("sp2150")
+        cls.sr_module = importlib.import_module("sr830")
+        cls.dp_module = importlib.import_module("dp800")
+        cls.mc_module = importlib.import_module("thorlabs_mc2000b")
+        cls.kt_module = importlib.import_module("keithley2400")
+
+    def test_installed_distributions_expose_native_public_classes(self) -> None:
+        """Verify all hardware extras are installed and export expected APIs."""
+        packages = importlib.metadata.packages_distributions()
+        for package in (
+            "sp2150",
+            "sr830",
+            "dp800",
+            "thorlabs_mc2000b",
+            "keithley2400",
+        ):
+            with self.subTest(package=package):
+                self.assertTrue(
+                    packages.get(package), f"No distribution owns {package}"
+                )
+                for distribution_name in packages[package]:
+                    requires_python = importlib.metadata.metadata(
+                        distribution_name
+                    ).get("Requires-Python")
+                    if requires_python:
+                        self.assertTrue(
+                            Version(python_version()) in SpecifierSet(requires_python),
+                            f"{distribution_name} does not declare support for "
+                            f"Python {sys.version_info.major}.{sys.version_info.minor}: "
+                            f"{requires_python}",
+                        )
+        self.assertTrue(callable(self.sp_module.sp2150))
+        self.assertTrue(callable(self.sr_module.SR830))
+        self.assertTrue(callable(self.dp_module.DP800))
+        self.assertTrue(callable(self.mc_module.MC2000B))
+        self.assertTrue(callable(self.kt_module.keithley2400))
+        self.assertTrue(tuple(self.sr_module.settings.SampleRate))
+        self.assertTrue(tuple(self.mc_module.Blade))
+
+    def test_sp2150_adapter_calls_native_commands_over_fake_visa(self) -> None:
+        """Exercise the real SP-2150 connect path and wavelength setter."""
+        from eqe.instruments.adapters.sp2150 import SP2150Monochromator, SP2150Resource
+
+        visa = FakeVisa(lambda command: "ok\r\n")
+        resource = SP2150Resource(
+            "ASRL1::INSTR", connect_options={"resource_manager": visa.manager}
+        )
+        resource.connect()
+        adapter = SP2150Monochromator("mono", resource, grating_thresholds=(500,))
+        adapter.wavelength = 600
+        self.assertEqual(
+            [command for kind, command in visa.commands if kind == "query"],
+            ["NO-ECHO", "2 GRATING", "1 FILTER", "600.0 GOTO"],
+        )
+        resource.disconnect()
+
+    def test_mc2000b_adapter_uses_native_enum_metadata_and_commands(self) -> None:
+        """Exercise native connection identity and an adapter frequency write."""
+        from eqe.instruments.adapters.mc2000b import MC2000BChopper, MC2000BResource
+
+        def response(command: str) -> str:
+            """Answer this test's native protocol queries.
+
+            Parameters
+            ----------
+            command : str
+                Query emitted by the installed native driver.
+
+            Returns
+            -------
+            str
+                Deterministic response supplied by this repository's test.
+            """
+            return {
+                "id?": "MC2000B",
+                "blade?": "6",
+                "ref?": "0",
+                "output?": "2",
+            }.get(command, "ok")
+
+        visa = FakeVisa(response)
+        resource = MC2000BResource(
+            "ASRL1::INSTR", connect_options={"resource_manager": visa.manager}
+        )
+        resource.connect()
+        adapter = MC2000BChopper("chopper", resource, optical_frequency_ratio=1)
+        adapter.frequency = 10
+        self.assertIn(("query", "freq=10"), visa.commands)
+        resource.disconnect()
+
+    def test_rigol_adapter_uses_native_channel_protocol(self) -> None:
+        """Exercise a DP800 channel command through its native driver method."""
+        from eqe.instruments.adapters.dp800 import DP800LEDDriver, DP800Resource
+
+        def response(command: str) -> str:
+            """Answer this test's native protocol queries.
+
+            Parameters
+            ----------
+            command : str
+                Query emitted by the installed native driver.
+
+            Returns
+            -------
+            str
+                Deterministic response supplied by this repository's test.
+            """
+            if command == ":SYST:ERR?":
+                return '0,"No error"'
+            if command == "*IDN?":
+                return "RIGOL TECHNOLOGIES,DP832,TEST,1.0"
+            if command.endswith("CURR? MIN"):
+                return "0"
+            if command.endswith("CURR? MAX"):
+                return "3"
+            return "0"
+
+        visa = FakeVisa(response)
+        resource = DP800Resource(
+            "USB::INSTR", connect_options={"resource_manager": visa.manager}
+        )
+        resource.connect()
+        adapter = DP800LEDDriver("led", resource, channel=1)
+        adapter.initialize()
+        adapter.current = 0.25
+        self.assertIn(("write", ":SOUR1:CURR 0.25"), visa.commands)
+        resource.disconnect()
+
+    def test_keithley_adapter_uses_native_completion_and_bias_commands(self) -> None:
+        """Exercise fixed-voltage initialization and bias through native APIs."""
+        from eqe.instruments.adapters.keithley2400 import (
+            Keithley2400Converter,
+            Keithley2400Resource,
+        )
+
+        def response(command: str) -> str:
+            """Answer this test's native protocol queries.
+
+            Parameters
+            ----------
+            command : str
+                Query emitted by the installed native driver.
+
+            Returns
+            -------
+            str
+                Deterministic response supplied by this repository's test.
+            """
+            if command == "*OPC?":
+                return "1"
+            if command == ":OUTP:STAT?":
+                return "0"
+            if command in (":SOUR:FUNC?",):
+                return "VOLT"
+            if command == ":SOUR:VOLT:MODE?":
+                return "FIX"
+            return "0,No error"
+
+        visa = FakeVisa(response)
+        resource = Keithley2400Resource(
+            "GPIB0::1::INSTR", connect_options={"resource_manager": visa.manager}
+        )
+        resource.connect()
+        adapter = Keithley2400Converter(
+            "smu", resource, shunt_resistance=100, current_compliance=0.01
+        )
+        adapter.initialize()
+        adapter.bias = 0.5
+        self.assertTrue(
+            any(command.startswith(":SOUR:VOLT:LEV ") for _, command in visa.commands)
+        )
+        resource.disconnect()
+
+    def test_sr830_adapter_uses_public_native_sample_rate_choices(self) -> None:
+        """Exercise native status checks while assigning a declared sample rate."""
+        from eqe.instruments.adapters.sr830 import SR830LockInAmplifier, SR830Resource
+
+        def response(command: str) -> str:
+            """Answer this test's native protocol queries.
+
+            Parameters
+            ----------
+            command : str
+                Query emitted by the installed native driver.
+
+            Returns
+            -------
+            str
+                Deterministic response supplied by this repository's test.
+            """
+            if command == "SNAP? 1,2":
+                return "0.125,-0.25"
+            if command == "FREQ?":
+                return "10"
+            return "0"
+
+        visa = FakeVisa(response)
+        visa.manager.resource_info.return_value = SimpleNamespace(
+            interface_type=InterfaceType.gpib
+        )
+        visa.resource.interface_type = InterfaceType.gpib
+        resource = SR830Resource(
+            "GPIB0::8::INSTR",
+            connect_options={
+                "resource_manager": visa.manager,
+                "output_interface": 1,
+            },
+        )
+        native = resource.native_driver
+        adapter = SR830LockInAmplifier("lia", resource)
+        resource.connect()
+        adapter.sample_rate = adapter.sample_rates[0]
+        acquisition = adapter.acquire(settling_time_constants=0)
+        self.assertTrue(
+            any(command.startswith("SRAT ") for _, command in visa.commands)
+        )
+        self.assertEqual(tuple(acquisition.x), (0.125,))
+        self.assertEqual(tuple(acquisition.y), (-0.25,))
+        self.assertIsInstance(native, self.sr_module.SR830)
+        resource.disconnect()
+
+    def test_sr830_buffered_acquisition_uses_native_transfers(self) -> None:
+        """Retain complete X/Y records transferred by the installed native driver."""
+        from eqe.instruments.adapters.sr830 import SR830LockInAmplifier, SR830Resource
+
+        responses = {
+            "FREQ?": "100",
+            "HARM?": "1",
+            "SRAT?": "6",
+            "SPTS?": "3",
+            "TRCA? 1,0,3": "0.125,0.25,0.5",
+            "TRCA? 2,0,3": "-0.125,-0.25,-0.5",
+        }
+        visa = FakeVisa(lambda command: responses.get(command, "0"))
+        visa.manager.resource_info.return_value = SimpleNamespace(
+            interface_type=InterfaceType.gpib
+        )
+        resource = SR830Resource(
+            "GPIB0::8::INSTR", connect_options={"resource_manager": visa.manager}
+        )
+        adapter = SR830LockInAmplifier("lia", resource)
+        resource.connect()
+        try:
+            adapter.sample_rate = 4.0
+            record = adapter.acquire(0.51, settling_time_constants=0)
+            self.assertEqual(tuple(record.x), (0.125, 0.25, 0.5))
+            self.assertEqual(tuple(record.y), (-0.125, -0.25, -0.5))
+            self.assertEqual(tuple(record.time), (0.0, 0.25, 0.5))
+            self.assertIn(("write", "REST"), visa.commands)
+        finally:
+            adapter.cleanup()
+            resource.disconnect()
+
+
+if __name__ == "__main__":
+    unittest.main()
