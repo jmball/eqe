@@ -374,12 +374,12 @@ class AdapterDispatchTests(unittest.TestCase):
                     native.disconnect.assert_called_once_with()
 
     def test_optional_hardware_dependencies_remain_github_extras(self):
-        """Packaging keeps the five optional native drivers as remote dependencies."""
+        """Packaging keeps the six optional native drivers as remote dependencies."""
         with (ROOT / "pyproject.toml").open("rb") as file:
             dependencies = tomllib.load(file)["project"]["optional-dependencies"][
                 "hardware"
             ]
-        self.assertEqual(len(dependencies), 5)
+        self.assertEqual(len(dependencies), 6)
         for dependency in dependencies:
             self.assertIn(" @ git+https://github.com/", dependency)
             self.assertNotIn("file:", dependency)

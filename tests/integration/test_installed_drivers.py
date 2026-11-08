@@ -12,12 +12,13 @@ import sys
 import unittest
 from platform import python_version
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 from pyvisa.constants import InterfaceType
 
-from tests.integration.support import FakeVisa
+from tests.integration.support import FakeSocket, FakeVisa
 
 
 class InstalledDriverTests(unittest.TestCase):
@@ -31,6 +32,7 @@ class InstalledDriverTests(unittest.TestCase):
         cls.dp_module = importlib.import_module("dp800")
         cls.mc_module = importlib.import_module("thorlabs_mc2000b")
         cls.kt_module = importlib.import_module("keithley2400")
+        cls.mux_module = importlib.import_module("snaith_mux")
 
     def test_installed_distributions_expose_native_public_classes(self) -> None:
         """Verify all hardware extras are installed and export expected APIs."""
@@ -41,6 +43,7 @@ class InstalledDriverTests(unittest.TestCase):
             "dp800",
             "thorlabs_mc2000b",
             "keithley2400",
+            "snaith_mux",
         ):
             with self.subTest(package=package):
                 self.assertTrue(
@@ -62,8 +65,82 @@ class InstalledDriverTests(unittest.TestCase):
         self.assertTrue(callable(self.dp_module.DP800))
         self.assertTrue(callable(self.mc_module.MC2000B))
         self.assertTrue(callable(self.kt_module.keithley2400))
+        self.assertTrue(callable(self.mux_module.SnaithMux))
         self.assertTrue(tuple(self.sr_module.settings.SampleRate))
         self.assertTrue(tuple(self.mc_module.Blade))
+        self.assertTrue(self.mux_module.PIXEL_MASKS)
+
+    def test_snaith_mux_adapter_uses_native_tcp_driver(self) -> None:
+        """Exercise native connection, routed writes, and cleanup over a fake socket."""
+        from eqe.instruments.adapters.snaith_mux import (
+            SnaithMuxMultiplexor,
+            SnaithMuxResource,
+        )
+
+        fake_socket = FakeSocket()
+        native_transport = importlib.import_module("snaith_mux.snaith_mux")
+        with patch.object(
+            native_transport.socket,
+            "create_connection",
+            return_value=fake_socket,
+        ) as create_connection:
+            resource = SnaithMuxResource("192.0.2.1", port=23, timeout=5)
+            adapter = SnaithMuxMultiplexor(
+                "mux",
+                resource,
+                routes={
+                    "dut_a": {"slot": "A", "pixel": 1},
+                    "dut_b": {"slot": "B", "pixel": 2},
+                },
+            )
+            resource.connect()
+            self.assertIsInstance(resource.native_driver, self.mux_module.SnaithMux)
+            self.assertTrue(resource.connected)
+            adapter.initialize()
+            adapter.selection = "dut_a"
+            adapter.selection = "dut_b"
+            adapter.cleanup()
+
+        create_connection.assert_called_once()
+        self.assertEqual(
+            fake_socket.commands,
+            [b"s\r\n", b"sA00259\r\n", b"s\r\n", b"sB00515\r\n", b"s\r\n"],
+        )
+        self.assertFalse(fake_socket.closed)
+        self.assertTrue(resource.connected)
+        resource.disconnect()
+        self.assertTrue(fake_socket.closed)
+
+    def test_snaith_mux_native_error_marks_resource_disconnected(self) -> None:
+        """Propagate native controller errors and avoid cleanup retries."""
+        from eqe.instruments.adapters.snaith_mux import (
+            SnaithMuxMultiplexor,
+            SnaithMuxResource,
+        )
+
+        fake_socket = FakeSocket([b"ERROR"])
+        native_transport = importlib.import_module("snaith_mux.snaith_mux")
+        with patch.object(
+            native_transport.socket,
+            "create_connection",
+            return_value=fake_socket,
+        ):
+            resource = SnaithMuxResource("192.0.2.1")
+            adapter = SnaithMuxMultiplexor(
+                "mux",
+                resource,
+                routes={"dut_a": {"slot": "A", "pixel": 1}},
+            )
+            resource.connect()
+            with self.assertRaises(self.mux_module.ProtocolError):
+                adapter.selection = "dut_a"
+            self.assertFalse(resource.connected)
+            with self.assertRaises(RuntimeError):
+                _ = adapter.selection
+            before_cleanup = list(fake_socket.commands)
+            adapter.cleanup()
+            self.assertEqual(fake_socket.commands, before_cleanup)
+            self.assertTrue(fake_socket.closed)
 
     def test_sp2150_adapter_calls_native_commands_over_fake_visa(self) -> None:
         """Exercise the real SP-2150 connect path and wavelength setter."""

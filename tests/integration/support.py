@@ -1,4 +1,4 @@
-"""Small in-process VISA transport for native-driver integration checks."""
+"""Small in-process transports for native-driver integration checks."""
 
 from __future__ import annotations
 
@@ -83,3 +83,68 @@ class FakeVisa:
         """
         self.commands.append(("query_ascii_values", command))
         return self.response(command).split(",")
+
+
+class FakeSocket:
+    """Supply prompt-delimited TCP responses for the native SnaithMux driver.
+
+    Parameters
+    ----------
+    responses : list of bytes, optional
+        Prompt-terminated responses queued after the initial welcome prompt.
+        When omitted, each command receives a normal prompt.
+    """
+
+    def __init__(self, responses: list[bytes] | None = None) -> None:
+        self.commands: list[bytes] = []
+        self.timeout: float | None = None
+        self.closed = False
+        self._incoming = bytearray(b"SnaithMux ready >>> ")
+        self._responses = list(responses or [])
+
+    def settimeout(self, timeout: float | None) -> None:
+        """Record the timeout configured by the native driver.
+
+        Parameters
+        ----------
+        timeout : float or None
+            Socket timeout in seconds.
+        """
+        self.timeout = timeout
+
+    def sendall(self, data: bytes) -> None:
+        """Record one command and queue its response followed by a prompt.
+
+        Parameters
+        ----------
+        data : bytes
+            Bytes sent by the native driver.
+        """
+        self.commands.append(data)
+        response = self._responses.pop(0) if self._responses else b""
+        self._incoming.extend(response)
+        if not response.endswith(b">>> "):
+            self._incoming.extend(b">>> ")
+
+    def recv(self, size: int) -> bytes:
+        """Return up to the requested number of queued response bytes.
+
+        Parameters
+        ----------
+        size : int
+            Maximum byte count requested by the native driver.
+
+        Returns
+        -------
+        bytes
+            Next available bytes, or empty bytes after close.
+        """
+        if self.closed:
+            return b""
+        result = bytes(self._incoming[:size])
+        del self._incoming[:size]
+        return result
+
+    def close(self) -> None:
+        """Mark the fake connection closed."""
+        self.closed = True

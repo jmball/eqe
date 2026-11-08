@@ -9,7 +9,7 @@ The [instrument interfaces guide](docs/instruments.md) covers explicit
 configuration-driven factories, attributes, shared resources, and sessions. The
 main electrical roles are `LockInAmplifier`, `CurrentToVoltageConverter`, and
 per-channel `LEDDriver`. These interfaces coexist with the original `scan()` API.
-The [concrete hardware adapters guide](docs/concrete-adapters.md) covers the five
+The [concrete hardware adapters guide](docs/concrete-adapters.md) covers the six
 optional device adapters and their installation requirements.
 
 ## Installation
@@ -28,7 +28,7 @@ python3.13 -m venv .venv
 ```
 
 Install the optional drivers for the concrete hardware adapters with
-`python -m pip install '.[hardware]'`. This extra installs the five supported
+`python -m pip install '.[hardware]'`. This extra installs the six supported
 drivers from their GitHub repositories; see the
 [hardware adapter guide](docs/concrete-adapters.md) for configuration details.
 The separate `testing` extra contains legacy instrument dependencies and does

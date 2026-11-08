@@ -756,8 +756,10 @@ class Multiplexor(Instrument):
 
     A multiplexor routes the connected instruments to a selected device under
     test (DUT). Concrete adapters translate a logical DUT name into configured
-    channel or relay settings and wait until switching completes. They implement
-    the selection property, initialization, and any device-specific interlocks.
+    channel or relay settings and wait for their documented completion condition.
+    They implement the selection property, initialization, and any device-specific
+    interlocks. Completion may be command acknowledgement rather than contact
+    readback; concrete adapters document which state they report.
 
     The adapter manages its own switching hardware. The experiment coordinates
     other instruments, such as removing DUT bias and disabling LEDs before
@@ -766,14 +768,15 @@ class Multiplexor(Instrument):
     Attributes
     ----------
     selection : str
-        Logical name of the selected DUT connection; assignment blocks until
-        switching completes.
+        Logical name of the selected DUT connection. Assignment blocks until
+        the adapter's documented completion condition is met, which may be
+        acknowledgement rather than physical contact readback.
     """
 
     @instrument_attribute(str)
     @abstractmethod
     def selection(self) -> str:
-        """Return the selected DUT name; assignment blocks until selection completes.
+        """Return the selected DUT name using the adapter's documented state source.
 
         Returns
         -------

@@ -83,7 +83,10 @@ def _shared_resource(
     cache = resources if resources is not None else {}
     if config.resource in cache:
         resource = cache[config.resource]
-        if not isinstance(resource, resource_type):
+        if (
+            not isinstance(resource, resource_type)
+            or resource.driver_id != resource_type.driver_id
+        ):
             raise TypeError(f"{name}: expected resource {resource_type.__name__}")
         return resource
     resource = resource_type.from_properties(resource_config.properties)
@@ -394,4 +397,24 @@ def create_multiplexor(
     TypeError
         If the resource or construction properties are incompatible.
     """
+    properties: dict[str, Any] = dict(config.properties)
+    if config.driver == "snaith_mux":
+        from .adapters.snaith_mux import SnaithMuxMultiplexor, SnaithMuxResource
+
+        connection = _shared_resource(
+            name, config, resource_config, resources, SnaithMuxResource, Mode.HARDWARE
+        )
+        return SnaithMuxMultiplexor(name, connection, mode=config.mode, **properties)
+    if config.driver == "virtual_snaith_mux":
+        from .adapters.snaith_mux import SnaithMuxMultiplexor, VirtualSnaithMuxResource
+
+        connection = _shared_resource(
+            name,
+            config,
+            resource_config,
+            resources,
+            VirtualSnaithMuxResource,
+            Mode.VIRTUAL,
+        )
+        return SnaithMuxMultiplexor(name, connection, mode=config.mode, **properties)
     raise ValueError(f"{name}: unknown Multiplexor driver {config.driver!r}")

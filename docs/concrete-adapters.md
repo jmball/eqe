@@ -1,6 +1,6 @@
 # Concrete hardware adapters
 
-The package includes five adapters for supported laboratory hardware. The
+The package includes six adapters for supported laboratory hardware. The
 [hardware example](../examples/hardware-instruments.toml) shows the resource,
 instrument, and role identifiers together. This configuration uses VISA
 resource names and ordinary installation values; it does not depend on local
@@ -14,7 +14,9 @@ selected in that branch; it need not equal the role-adapter identifier.
 Native driver classes and enums are imported by their adapter modules when
 needed. Constructing an SR830 adapter requires its installed driver to read fixed
 model metadata; constructing an MC2000B adapter requires its named setting enums.
-Neither operation connects to hardware. Shared resource instances are cached by resource name, and a cached
+Snaith resources construct their native driver without connecting, and their
+adapters read the driver's public pixel map for route validation. None of these
+operations connects to hardware. Shared resource instances are cached by resource name, and a cached
 resource must have the class expected by the selected factory branch.
 
 | Resource / adapter identifier | Role | Adapter | Main configuration |
@@ -24,12 +26,27 @@ resource must have the class expected by the selected factory branch.
 | `rigol_dp800` | `led_drivers` | One independently controlled output per adapter | Required one-based `channel` from 1 through 3 |
 | `keithley_2400` | `current_to_voltage_converter` | DUT bias with external current-sensing shunt | Required `shunt_resistance` in ohms and `current_compliance` in amperes |
 | `thorlabs_mc2000b` | `chopper` | MC2000B motor and optical frequency mapping | Required `optical_frequency_ratio`; optional expected blade/reference/output indices |
+| `snaith_mux` | `multiplexor` | TCP controlled routing of DUT pixels to measurement channels | Required `routes` mapping DUT names to a slot and pixel |
 
 The identifier in the table is used for both the resource driver and the
-corresponding role adapter. Each resource has a `resource_name` and can accept
-native driver connection options in `connect_options`. Use the address format
+corresponding role adapter. The five VISA-based resources accept `resource_name`
+and native connection options in `connect_options`. Use the address format
 accepted by that driver's VISA backend, such as `ASRL2::INSTR`; do not put a
 machine-specific module path in configuration.
+
+The Snaith multiplexer uses a different resource schema: `host`, optional
+`port` (default 23), `timeout` (default 5 seconds), and
+`max_response_bytes` (default 2048). It does not use VISA. `virtual_snaith_mux`
+selects the hardware-free resource, whose available slots default to A. Set `slots = ["A", "B"]` on the virtual
+resource to use both slots in the example.
+The `multiplexor` role supports both hardware and virtual modes. Configure
+routes as nested TOML tables, with each DUT mapped to a slot and a nonzero
+pixel from the driver's public `PIXEL_MASKS`. Physical slot/pixel targets must
+be unique; aliases are rejected.
+
+The hardware example is in [multiplexor.toml](../examples/multiplexor.toml).
+It defines two DUT routes and selects the multiplexor role. Replace the
+placeholder hostname with the address configured for the instrument.
 
 ## Connection and configuration sequence
 
@@ -146,21 +163,36 @@ and the chosen optical frequency ratio remain installation configuration.
   The adapter does not select the blade or mode and does not automatically start
   the motor; explicit assignments and cleanup can stop it when connected.
 
+- The Snaith multiplexor checks connection during initialization without
+  probing hardware presence or resetting it. Selecting a route always sends
+  deselect-all and waits for acknowledgement, then selects the requested pixel
+  and waits for its acknowledgement. There is no configurable delay. The
+  `selection` property reports the last commanded mapped selection; it is not
+  contact readback and raises when the selection is unknown, all outputs are
+  off, the physical target is unmapped, or the resource is disconnected.
+  Cleanup requests all-off and waits for acknowledgement when connected.
+  Resource reset remains
+  unsupported because the native reset closes its connection without waiting;
+  reset is never performed automatically. The experiment remains responsible
+  for explicitly setting DUT bias to 0 V and disabling LEDs before selection
+  or mux cleanup, including before leaving the session. The session does not
+  infer this cross-instrument sequence from configuration.
+
 These adapters are covered by hardware-free fakes, not live-device validation.
 Confirm wiring, device configuration, and operating limits on the bench before
 using them for measurements.
 
 ## Python 3.13 and driver verification
 
-The project requires Python 3.13+. The five current native driver distributions
-all declare Python >=3.10, which permits 3.13. Their installed metadata, imports,
+The project requires Python 3.13+. The five VISA driver distributions declare
+Python >=3.10; snaith-mux declares Python >=3.13. All permit Python 3.13. Their installed metadata, imports,
 and selected native operations are checked in the Python 3.13 integration job.
-No incompatible requirement was found in these five drivers or the runtime
+No incompatible requirement was found in these six drivers or the runtime
 dependencies installed for them. The legacy testing extra and centralcontrol
 example are separate from this current-driver coverage.
 
 Integration tests exercise public native driver classes through EQE adapters
-with recording VISA transports defined in tests/integration/. Unit fakes and
+with recording VISA and TCP transports defined in tests/integration/. Unit fakes and
 reusable resource-contract assertions live in tests/support/. No tests, fixtures,
 or testing infrastructure are imported from driver distributions. Integration
 tests do not use their external virtual driver implementations.
