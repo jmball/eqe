@@ -12,6 +12,11 @@ per-channel `LEDDriver`. These interfaces coexist with the original `scan()` API
 The [concrete hardware adapters guide](docs/concrete-adapters.md) covers the six
 optional device adapters and their installation requirements.
 
+The [EQE experiment guide](docs/eqe-experiment.md) describes configured reference
+and DUT scans, calibration selection, incremental TSV storage, and alignment
+commands. The hardware example is `examples/run_eqe.py`; inspect `--help` before
+using it and adapt `examples/experiment.toml` to the installation.
+
 ## Installation
 
 Install from the repository using pip:

@@ -700,7 +700,8 @@ class Chopper(Instrument):
     Chopper configuration does not configure the lock-in reference source or
     establish the physical reference wiring; those remain independent.
 
-    The supplied cleanup() disables the chopper when enabled is writable.
+    Cleanup preserves motor state so illumination remains available for manual
+    alignment between measurements. Stop the chopper explicitly with enabled=False.
 
     Attributes
     ----------
@@ -714,8 +715,7 @@ class Chopper(Instrument):
     enabled: bool
 
     def cleanup(self) -> None:
-        """Disable the chopper when its optional enabled attribute is available."""
-        self._cleanup_values({"enabled": False})
+        """Preserve chopper motion for alignment; stopping is an explicit action."""
 
 
 class LEDDriver(Instrument):

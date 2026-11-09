@@ -1,0 +1,165 @@
+# Installation template, not a runnable measurement. Replace addresses and
+# verify all wiring, thresholds, shunt resistance, limits, and chopper mapping.
+# Built-in factories dispatch on the driver identifiers below.
+
+[resources.monochromator]
+driver = "acton_sp2150"
+[resources.monochromator.properties]
+resource_name = "ASRL1::INSTR"
+
+[resources.lock_in]
+driver = "srs_sr830"
+[resources.lock_in.properties]
+resource_name = "GPIB0::8::INSTR"
+
+[resources.led_supply]
+driver = "rigol_dp800"
+[resources.led_supply.properties]
+resource_name = "TCPIP0::led-supply.example::INSTR"
+
+[resources.chopper]
+driver = "thorlabs_mc2000b"
+[resources.chopper.properties]
+resource_name = "ASRL2::INSTR"
+
+[resources.bias_source]
+driver = "keithley_2400"
+[resources.bias_source.properties]
+resource_name = "GPIB0::24::INSTR"
+
+[instruments.monochromator]
+driver = "acton_sp2150"
+mode = "hardware"
+resource = "monochromator"
+[instruments.monochromator.properties]
+grating_thresholds = []
+filter_thresholds = []
+
+[instruments.lock_in]
+driver = "srs_sr830"
+mode = "hardware"
+resource = "lock_in"
+[instruments.lock_in.properties]
+max_record_samples = 16383
+
+[instruments.bias_light]
+driver = "rigol_dp800"
+mode = "hardware"
+resource = "led_supply"
+[instruments.bias_light.properties]
+channel = 1
+
+[instruments.converter]
+driver = "keithley_2400"
+mode = "hardware"
+resource = "bias_source"
+[instruments.converter.properties]
+# Illustrative values, not recommendations for a particular DUT.
+shunt_resistance = 1000.0
+current_compliance = 0.01
+
+[instruments.chopper]
+driver = "thorlabs_mc2000b"
+mode = "hardware"
+resource = "chopper"
+[instruments.chopper.properties]
+# Verify ratio for the optical beam path and actual installed blade.
+optical_frequency_ratio = 1.0
+expected_blade = "MC1F10HP"
+expected_reference = "internal_outer"
+expected_reference_output = "inner"
+
+[roles]
+monochromator = "monochromator"
+lock_in_amplifier = "lock_in"
+current_to_voltage_converter = "converter"
+chopper = "chopper"
+
+
+# Example only: review limits and replace detector calibration before use.
+# Paths are relative to this file. Do not use the illustrative calibration.
+[experiment]
+output_directory = "measurements"
+reference_measurement_directory = "measurements"
+default_wavelength = 550.0
+
+[experiment.lock_in]
+input_mode = "differential"
+input_coupling = "ac"
+input_grounding = "floating"
+reference_source = "external"
+harmonic = 1
+synchronous_filter_enabled = false
+[experiment.converter]
+remote_sense = true
+[experiment.references.ref_si]
+calibration_file = "reference-detector.csv"
+[[experiment.intervals]]
+start_nm = 350.0
+stop_nm = 1100.0
+detector = "ref_si"
+
+[experiment.settings.bias]
+default = 0.0
+minimum = -1.0
+maximum = 1.0
+
+[experiment.settings.start_nm]
+default = 350.0
+minimum = 350.0
+maximum = 1100.0
+
+[experiment.settings.stop_nm]
+default = 1100.0
+minimum = 350.0
+maximum = 1100.0
+
+[experiment.settings.step_nm]
+default = 10.0
+minimum = 0.1
+maximum = 750.0
+
+[experiment.settings.time_constant]
+default = 0.1
+minimum = 0.00001
+maximum = 30000.0
+
+[experiment.settings.filter_order]
+default = 4
+choices = [1, 2, 3, 4]
+
+[experiment.settings.sample_rate]
+default = 128.0
+choices = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0]
+
+[experiment.settings.duration]
+default = 0.0
+minimum = 0.0
+# 16383 pairs / 0.0625 Hz; capacity at the selected rate is also checked.
+maximum = 262128.0
+
+[experiment.settings.auto_settle]
+default = true
+
+[experiment.settings.settling_time_constants]
+minimum = 0.0
+maximum = 100.0
+
+[experiment.settings.chopper_frequency]
+default = 137.0
+minimum = 20.0
+maximum = 1000.0
+
+[experiment.leds.bias_light]
+voltage_limit = 5.0
+[experiment.leds.bias_light.current]
+default = 0.0
+minimum = 0.0
+maximum = 0.02
+
+# For direct wiring, use --dut NAME without a slot.
+# For multiplexing, add a resource, adapter and role as in multiplexor.toml,
+# then map logical slots to route names:
+# [experiment.slots]
+# left = "dut_a"
+# right = "dut_b"

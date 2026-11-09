@@ -208,7 +208,8 @@ aggregation and lifecycle method names beyond the agreed commands are left to
 implementation.
 
 Cleanup behavior is role-specific: disable LED outputs, set controllable current-to-voltage converter bias
-to zero and open its circuit where supported, and stop a controllable chopper.
+to zero and open its circuit where supported. The later experiment design changed
+chopper cleanup to preserve motion for manual alignment; stopping is explicit.
 Do not claim that unsupported physical outputs have been disabled.
 
 ## Role contracts established during the interview

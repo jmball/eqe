@@ -1,0 +1,618 @@
+"""Hardware-free regression tests for the experiment runner."""
+
+from __future__ import annotations
+
+import csv
+import tempfile
+import unittest
+from collections.abc import Mapping
+from pathlib import Path
+
+from eqe.experiment.config import Sample, ScanRequest, load_experiment_config
+from eqe.experiment.run import run_experiment
+from eqe.instruments import (
+    CurrentToVoltageConverter,
+    Instruments,
+    LEDDriver,
+    Mode,
+    Monochromator,
+    Multiplexor,
+    instrument_attribute,
+)
+from tests.support.lockin import FakeLockInAmplifier
+
+CONFIG = """
+[experiment]
+output_directory = "out"
+reference_measurement_directory = "out"
+default_wavelength = 550
+
+[experiment.slots]
+slot-one = "mux-one"
+
+[experiment.settings.bias]
+default = 0
+minimum = -1
+maximum = 1
+[experiment.settings.start_nm]
+default = 500
+minimum = 500
+maximum = 600
+[experiment.settings.stop_nm]
+default = 500
+minimum = 500
+maximum = 600
+[experiment.settings.step_nm]
+default = 1
+minimum = 1
+maximum = 100
+[experiment.settings.time_constant]
+default = 0.1
+choices = [0.01, 0.1, 0.3]
+[experiment.settings.filter_order]
+default = 4
+minimum = 1
+maximum = 4
+[experiment.settings.sample_rate]
+default = 16
+choices = [1, 16, 128, 512]
+[experiment.settings.duration]
+default = 0.25
+minimum = 0
+maximum = 2
+[experiment.settings.auto_settle]
+default = true
+[experiment.settings.settling_time_constants]
+default = 0
+minimum = 0
+maximum = 10
+[experiment.settings.chopper_frequency]
+default = 80
+minimum = 1
+maximum = 200
+
+[experiment.leds.lamp]
+voltage_limit = 5
+[experiment.leds.lamp.current]
+default = 0
+minimum = 0
+maximum = 0.02
+
+[experiment.references.ref_a]
+calibration_file = "calibration.csv"
+[[experiment.intervals]]
+start_nm = 500
+stop_nm = 600
+detector = "ref_a"
+"""
+
+
+class FakeMonochromator(Monochromator):
+    """Record requested wavelengths without optical hardware."""
+
+    def __init__(self) -> None:
+        """Initialize empty fake optical-position state."""
+        super().__init__("mono", Mode.VIRTUAL)
+        self.positions: list[float] = []
+        self._wavelength = 550.0
+
+    @instrument_attribute(float, unit="nm")
+    def wavelength(self) -> float:
+        """Return the last fake wavelength.
+
+        Returns
+        -------
+        float
+            Selected fake wavelength in nm.
+        """
+        return self._wavelength
+
+    @wavelength.setter
+    def wavelength(self, value: float) -> None:
+        """Record a fake wavelength move.
+
+        Parameters
+        ----------
+        value : float
+            Wavelength to select, in nm.
+        """
+        self._wavelength = value
+        self.positions.append(value)
+
+    def initialize(self) -> None:
+        """Initialize the fake adapter without connecting hardware."""
+
+
+class FakeConverter(CurrentToVoltageConverter):
+    """Provide a fixed transimpedance gain and record bias operations."""
+
+    def __init__(self) -> None:
+        """Initialize fake converter state and event recording."""
+        super().__init__("tia", Mode.VIRTUAL)
+        self._bias = 0.0
+        self._bias_enabled = False
+        self.events: list[tuple[str, object]] = []
+        self.fail_nonzero_bias = False
+
+    @instrument_attribute(float, unit="V/A", minimum=1)
+    def gain(self) -> float:
+        """Return fake conversion gain.
+
+        Returns
+        -------
+        float
+            Fixed gain in V/A.
+        """
+        return 1000.0
+
+    @instrument_attribute(float, unit="V")
+    def bias(self) -> float:
+        """Return the fake bias.
+
+        Returns
+        -------
+        float
+            Applied fake bias in V.
+        """
+        return self._bias
+
+    @bias.setter
+    def bias(self, value: float) -> None:
+        """Record bias assignment, optionally simulating a write failure.
+
+        Parameters
+        ----------
+        value : float
+            Requested fake bias in V.
+        """
+        if self.fail_nonzero_bias and value != 0:
+            raise RuntimeError("bias assignment failed")
+        self._bias = value
+        self.events.append(("bias", value))
+
+    @instrument_attribute(bool)
+    def bias_enabled(self) -> bool:
+        """Return whether fake bias is connected.
+
+        Returns
+        -------
+        bool
+            Whether the fake bias output is enabled.
+        """
+        return self._bias_enabled
+
+    @bias_enabled.setter
+    def bias_enabled(self, value: bool) -> None:
+        """Record bias output state.
+
+        Parameters
+        ----------
+        value : bool
+            Whether to connect the fake bias output.
+        """
+        self._bias_enabled = value
+        self.events.append(("bias_enabled", value))
+
+    def initialize(self) -> None:
+        """Initialize the fake adapter without connecting hardware."""
+
+
+class FakeLED(LEDDriver):
+    """Track LED output state and current without enabling real hardware."""
+
+    def __init__(self) -> None:
+        """Initialize fake LED state and event recording."""
+        super().__init__("lamp", Mode.VIRTUAL)
+        self._current = 0.0
+        self._voltage_limit = 0.0
+        self._enabled = False
+        self.events: list[tuple[str, object]] = []
+
+    @instrument_attribute(float, unit="A", minimum=0)
+    def current(self) -> float:
+        """Return fake LED current.
+
+        Returns
+        -------
+        float
+            LED current in A.
+        """
+        return self._current
+
+    @current.setter
+    def current(self, value: float) -> None:
+        """Record fake LED current.
+
+        Parameters
+        ----------
+        value : float
+            Requested current in A.
+        """
+        self._current = value
+        self.events.append(("current", value))
+
+    @instrument_attribute(float, unit="V", minimum=0)
+    def voltage_limit(self) -> float:
+        """Return fake LED voltage limit.
+
+        Returns
+        -------
+        float
+            Fixed voltage limit in V.
+        """
+        return self._voltage_limit
+
+    @voltage_limit.setter
+    def voltage_limit(self, value: float) -> None:
+        """Record fake LED voltage limit.
+
+        Parameters
+        ----------
+        value : float
+            Requested voltage limit in V.
+        """
+        self._voltage_limit = value
+        self.events.append(("voltage_limit", value))
+
+    @instrument_attribute(bool)
+    def enabled(self) -> bool:
+        """Return fake LED output state.
+
+        Returns
+        -------
+        bool
+            Whether the fake output is enabled.
+        """
+        return self._enabled
+
+    @enabled.setter
+    def enabled(self, value: bool) -> None:
+        """Record fake LED output state.
+
+        Parameters
+        ----------
+        value : bool
+            Whether to enable the fake output.
+        """
+        self._enabled = value
+        self.events.append(("enabled", value))
+
+    def initialize(self) -> None:
+        """Initialize the fake adapter without connecting hardware."""
+
+
+class FakeMultiplexor(Multiplexor):
+    """Record route selection for a fake device under test."""
+
+    def __init__(self) -> None:
+        """Initialize fake route state and event recording."""
+        super().__init__("mux", Mode.VIRTUAL)
+        self._selection = ""
+        self.events: list[tuple[str, object]] = []
+
+    @instrument_attribute(str)
+    def selection(self) -> str:
+        """Return the currently selected fake route.
+
+        Returns
+        -------
+        str
+            Selected route name.
+        """
+        return self._selection
+
+    @selection.setter
+    def selection(self, value: str) -> None:
+        """Select a fake route.
+
+        Parameters
+        ----------
+        value : str
+            Route name to select.
+        """
+        self._selection = value
+        self.events.append(("selection", value))
+
+    def initialize(self) -> None:
+        """Initialize the fake adapter without connecting hardware."""
+
+
+class ExperimentRunnerTests(unittest.TestCase):
+    """Exercise scan calculations, persistence, and output cleanup."""
+
+    def setUp(self) -> None:
+        """Create isolated configuration and virtual instruments for each test."""
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.config_path = self.root / "experiment.toml"
+        self.config_path.write_text(CONFIG, encoding="utf-8")
+        (self.root / "calibration.csv").write_text(
+            "wavelength_nm,eqe\n500,0.5\n501,0.5\n502,0.5\n",
+            encoding="utf-8",
+        )
+        self.config = load_experiment_config(self.config_path)
+        self.lockin = FakeLockInAmplifier()
+        self.mono = FakeMonochromator()
+        self.converter = FakeConverter()
+        self.led = FakeLED()
+        self.mux = FakeMultiplexor()
+        self.events: list[tuple[str, object]] = []
+        self.converter.events = self.events
+        self.led.events = self.events
+        self.mux.events = self.events
+        adapters = {
+            "lockin": self.lockin,
+            "mono": self.mono,
+            "tia": self.converter,
+            "mux": self.mux,
+        }
+        self.instruments = Instruments(
+            adapters,
+            {},
+            {
+                "lock_in_amplifier": "lockin",
+                "monochromator": "mono",
+                "current_to_voltage_converter": "tia",
+                "multiplexor": "mux",
+            },
+            {"lamp": self.led},
+            {},
+        )
+
+    def request(
+        self,
+        *samples: Sample,
+        settings: Mapping[str, object] | None = None,
+        led_currents: Mapping[str, float] | None = None,
+    ) -> ScanRequest:
+        """Build one runtime request with a stable output folder.
+
+        Parameters
+        ----------
+        *samples : Sample
+            Ordered sample names and configured slots for the invocation.
+        settings : mapping of str to object or None, optional
+            Runtime settings overrides.
+        led_currents : mapping of str to float or None, optional
+            LED current overrides in amperes.
+
+        Returns
+        -------
+        ScanRequest
+            Request targeting the test output folder.
+        """
+        return ScanRequest(
+            tuple(samples),
+            "run",
+            settings={} if settings is None else settings,
+            led_currents={} if led_currents is None else led_currents,
+        )
+
+    def seed_reference(self) -> None:
+        """Create a completed reference scan covering the DUT test wavelengths."""
+        self.config.references["ref_a"].calibration_file.write_text(
+            "wavelength_nm,eqe\n500,0.5\n501,0.5\n502,0.5\n",
+            encoding="utf-8",
+        )
+        run_experiment(
+            self.instruments,
+            self.config,
+            self.request(
+                Sample("ref_a", "slot-one"),
+                settings={"start_nm": 500, "stop_nm": 501, "step_nm": 1},
+            ),
+        )
+
+    def test_reference_then_dut_calculates_eqe_and_saves_full_record(self) -> None:
+        """Measure a reference and use it immediately for the following DUT."""
+        self.config.references["ref_a"].calibration_file.write_text(
+            "wavelength_nm,eqe\n500,0.5\n", encoding="utf-8"
+        )
+        results = run_experiment(
+            self.instruments,
+            self.config,
+            self.request(Sample("ref_a", "slot-one"), Sample("device", "slot-one")),
+        )
+        self.assertEqual(len(results), 2)
+        reference, dut = results
+        self.assertEqual(reference.summary_file.name[-8:], ".ref.tsv")
+        self.assertEqual(dut.summary_file.name[-8:], ".eqe.tsv")
+        self.assertEqual(reference.rows[0]["x_v"], 3.0)
+        self.assertEqual(reference.rows[0]["y_v"], 4.0)
+        self.assertEqual(reference.rows[0]["r_v"], 5.0)
+        self.assertEqual(reference.rows[0]["gain_v_per_a"], 1000.0)
+        self.assertEqual(reference.rows[0]["current_a"], 0.005)
+        self.assertEqual(dut.rows[0]["reference_detector"], "ref_a")
+        self.assertEqual(dut.rows[0]["reference_current_a"], 0.005)
+        self.assertEqual(dut.rows[0]["reference_eqe"], 0.5)
+        self.assertEqual(dut.rows[0]["eqe"], 0.5)
+        copied_references = tuple((dut.directory / "references").rglob("metadata.json"))
+        self.assertEqual(len(copied_references), 1)
+        self.assertEqual(copied_references[0].parent.name, reference.directory.name)
+        sample_files = tuple((dut.directory / "samples").glob("*.tsv"))
+        self.assertEqual(len(sample_files), 1)
+        with sample_files[0].open(encoding="utf-8", newline="") as stream:
+            raw = tuple(csv.DictReader(stream, delimiter="\t"))
+        self.assertEqual(len(raw), 4)
+        self.assertTrue(all(row["x_v"] == "3.0" and row["y_v"] == "4.0" for row in raw))
+
+    def test_buffer_overflow_is_rejected_before_outputs_enable(self) -> None:
+        """Reject an oversized acquisition before turning bias or LED on."""
+        self.lockin = FakeLockInAmplifier(hardware_buffer_capacity=2)
+        self.instruments = Instruments(
+            {
+                "lockin": self.lockin,
+                "mono": self.mono,
+                "tia": self.converter,
+                "mux": self.mux,
+            },
+            {},
+            {
+                "lock_in_amplifier": "lockin",
+                "monochromator": "mono",
+                "current_to_voltage_converter": "tia",
+                "multiplexor": "mux",
+            },
+            {"lamp": self.led},
+            {},
+        )
+        request = self.request(
+            Sample("device", "slot-one"),
+            settings={"duration": 1.0},
+            led_currents={"lamp": 0.01},
+        )
+        with self.assertRaises((ValueError, OverflowError)):
+            run_experiment(self.instruments, self.config, request)
+        self.assertNotIn(("bias_enabled", True), self.converter.events)
+        self.assertNotIn(("enabled", True), self.led.events)
+
+    def test_callback_failure_keeps_partial_scan_and_shuts_outputs_down(self) -> None:
+        """Preserve a saved point and attempt bias, LED, and monochromator cleanup."""
+
+        def fail_after_saved_point(*_args: object) -> None:
+            """Fail the callback after the runner has saved a point.
+
+            Parameters
+            ----------
+            *_args : object
+                Callback values supplied by the experiment runner.
+            """
+            raise RuntimeError("callback failed")
+
+        request = self.request(
+            Sample("device", "slot-one"),
+            settings={"bias": 0.2, "start_nm": 500, "stop_nm": 501, "step_nm": 1},
+            led_currents={"lamp": 0.01},
+        )
+        self.seed_reference()
+        with self.assertRaisesRegex(RuntimeError, "callback failed"):
+            run_experiment(
+                self.instruments, self.config, request, on_point=fail_after_saved_point
+            )
+        self.assertEqual(self.converter.bias, 0.0)
+        self.assertFalse(self.converter.bias_enabled)
+        self.assertFalse(self.led.enabled)
+        self.assertEqual(self.mono.wavelength, 550.0)
+        self.assertEqual(self.lockin.ranges, 3)
+        partial = tuple(self.config.output_directory.rglob("*.eqe.tsv"))
+        self.assertEqual(len(partial), 1)
+        with partial[0].open(encoding="utf-8", newline="") as stream:
+            self.assertEqual(len(tuple(csv.DictReader(stream, delimiter="\t"))), 1)
+
+    def test_auto_settle_uses_adapter_recommendation_and_manual_zero_is_honored(
+        self,
+    ) -> None:
+        """Check automatic settling and the explicit manual zero-wait override."""
+        base = self.request(
+            Sample("ref_a", "slot-one"),
+            settings={"auto_settle": True, "settling_time_constants": 7},
+        )
+        run_experiment(self.instruments, self.config, base)
+        self.assertEqual(self.lockin.settling_requests, [None])
+        self.lockin.settling_requests.clear()
+        run_experiment(
+            self.instruments,
+            self.config,
+            self.request(
+                Sample("ref_a", "slot-one"),
+                settings={"auto_settle": False, "settling_time_constants": 0},
+            ),
+        )
+        self.assertEqual(self.lockin.settling_requests, [])
+
+    def test_auto_range_runs_at_each_wavelength_and_zero_duration_is_snapshot(
+        self,
+    ) -> None:
+        """Autorange every point and retain a one-pair snapshot at zero duration."""
+        request = self.request(
+            Sample("ref_a", "slot-one"),
+            settings={"start_nm": 500, "stop_nm": 502, "step_nm": 1, "duration": 0},
+        )
+        (result,) = run_experiment(self.instruments, self.config, request)
+        self.assertEqual(self.lockin.ranges, 3)
+        self.assertEqual(self.lockin.acquisitions, 3)
+        self.assertEqual(
+            tuple(row["wavelength_nm"] for row in result.rows), (500.0, 501.0, 502.0)
+        )
+
+    def test_outputs_are_off_before_each_multiplexor_selection(self) -> None:
+        """Keep bias at zero and every LED disabled at route changes."""
+        self.seed_reference()
+        self.events.clear()
+        run_experiment(
+            self.instruments,
+            self.config,
+            self.request(
+                Sample("device-one", "slot-one"), Sample("device-two", "slot-one")
+            ),
+        )
+        bias = 0.0
+        bias_enabled = False
+        led_enabled = False
+        selections = 0
+        for name, value in self.events:
+            if name == "bias":
+                bias = value
+            elif name == "bias_enabled":
+                bias_enabled = value
+            elif name == "enabled":
+                led_enabled = value
+            elif name == "selection":
+                self.assertEqual(bias, 0.0)
+                self.assertFalse(bias_enabled)
+                self.assertFalse(led_enabled)
+                selections += 1
+        self.assertEqual(selections, 2)
+
+    def test_missing_reference_coverage_fails_before_output_enable(self) -> None:
+        """Reject a reference without requested wavelength coverage safely."""
+        self.config.references["ref_a"].calibration_file.write_text(
+            "wavelength_nm,eqe\n500,0.5\n501,0.5\n",
+            encoding="utf-8",
+        )
+        run_experiment(
+            self.instruments,
+            self.config,
+            self.request(Sample("ref_a", "slot-one")),
+        )
+        self.events.clear()
+        with self.assertRaisesRegex(ValueError, "does not cover 501 nm"):
+            run_experiment(
+                self.instruments,
+                self.config,
+                self.request(
+                    Sample("device", "slot-one"),
+                    settings={"start_nm": 501, "stop_nm": 501},
+                    led_currents={"lamp": 0.01},
+                ),
+            )
+        self.assertNotIn(("bias_enabled", True), self.events)
+        self.assertNotIn(("enabled", True), self.events)
+
+    def test_bias_write_failure_still_disables_led_and_parks_monochromator(
+        self,
+    ) -> None:
+        """Attempt the remaining cleanup after bias application fails."""
+        self.seed_reference()
+        self.events.clear()
+        self.converter.fail_nonzero_bias = True
+        with self.assertRaisesRegex(RuntimeError, "bias assignment failed"):
+            run_experiment(
+                self.instruments,
+                self.config,
+                self.request(
+                    Sample("device", "slot-one"),
+                    settings={"bias": 0.2},
+                    led_currents={"lamp": 0.01},
+                ),
+            )
+        self.assertFalse(self.led.enabled)
+        self.assertFalse(self.converter.bias_enabled)
+        self.assertEqual(self.converter.bias, 0.0)
+        self.assertEqual(self.mono.wavelength, 550.0)
+        self.assertIn(("enabled", False), self.events)
+
+
+if __name__ == "__main__":
+    unittest.main()

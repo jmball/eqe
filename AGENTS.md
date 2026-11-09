@@ -20,6 +20,13 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   their driver packages with the `hardware` extra.
 - `src/eqe/__init__.py` re-exports the module and obtains the installed version
   through `importlib.metadata`, falling back to `0.0.0`.
+- `src/eqe/experiment/` contains experiment request validation, reference
+  selection/interpolation, incremental storage, and explicit scan sequencing.
+  See `docs/eqe-experiment.md` and `docs/eqe-experiment-plan.md`.
+- `examples/run_eqe.py` and `examples/experiment.toml` demonstrate real hardware
+  scans and alignment actions. Do not run measurement/alignment commands without
+  authorization; `--help` is hardware-free. Reference-detector CSV values in the
+  example are illustrative and must be replaced before measurement.
 - `pyproject.toml` defines all package metadata, dependencies, the `src` layout,
   and the setuptools build backend. The package requires Python >=3.13.
 - `examples/example.py` and `examples/config.ini` illustrate an older hardware
@@ -77,6 +84,9 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   through the concrete adapter without resetting instrument settings.
   Prefer Python properties for settings and methods for actions. Unsupported
   optional attributes are absent, and fixed attributes are read-only.
+- Chopper cleanup preserves motion for manual alignment. Stop it explicitly.
+  Experiment cleanup disables LEDs, zeros/opens bias, and returns the
+  monochromator to the configured alignment wavelength, including failure paths.
 - Public roles use LockInAmplifier, CurrentToVoltageConverter, and LEDDriver.
   Their singular configuration names are lock_in_amplifier and
   current_to_voltage_converter; selected LED channels are in led_drivers, with

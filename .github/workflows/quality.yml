@@ -19,6 +19,7 @@ jobs:
       - run: python -m unittest discover -s tests
       - run: python examples/instrument_setup.py
       - run: python examples/lock_in_acquisition.py
+      - run: python examples/run_eqe.py --help
 
   driver-integration:
     runs-on: ubuntu-latest

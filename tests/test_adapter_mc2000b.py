@@ -112,11 +112,11 @@ class MC2000BChopperTests(unittest.TestCase):
         self.assertTrue(self.chopper.enabled)
         self.assertEqual(self.driver.enable_writes, [True])
 
-    def test_cleanup_disables_without_disconnect(self):
-        """Cleanup stops a connected motor and leaves resource ownership intact."""
+    def test_cleanup_preserves_motion_without_disconnect(self):
+        """Cleanup leaves the motor running for alignment and retains ownership."""
         self.driver.enable = True
         self.chopper.cleanup()
-        self.assertEqual(self.driver.enable_writes, [True, False])
+        self.assertEqual(self.driver.enable_writes, [True])
         self.assertTrue(self.resource.connected)
 
     def test_disconnected_hardware_access_fails(self):

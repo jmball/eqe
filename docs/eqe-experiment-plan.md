@@ -1,8 +1,7 @@
 # EQE experiment design
 
-This records agreed decisions from the experiment design interview. It describes
-planned behaviour, not an implemented experiment API. Open details will be
-resolved before implementation.
+This records agreed decisions from the experiment design interview. The initial
+implementation lives in src/eqe/experiment/. See eqe-experiment.md for usage.
 
 ## Configuration and runtime requests
 
@@ -19,9 +18,18 @@ resolved before implementation.
   chopper frequency. Each has TOML defaults and applicable limits. Bias and LED
   currents default to zero. LED voltage limits are fixed in TOML; positive
   current enables an LED during measurement.
+- Continuous setting tables use default, minimum, maximum; discrete tables use
+  default and choices. Duration zero means one-shot at the experiment level and
+  is translated to acquire(duration=None). Positive durations are buffered.
+  The SR830 example's duration maximum is 262128 seconds (16383/0.0625), with
+  an additional rate-dependent capacity check. Reject overflow; never lower rate.
+- auto_settle defaults true and ignores manual settling overrides. When false,
+  require a manual settling_time_constants value from TOML or runtime. Zero
+  explicitly skips settling. Positive values specify a multiplier.
 - Lock-in input mode, coupling, grounding, reference source, harmonic, and
   synchronous-filter enable are TOML-only setup settings. Omitted settings are
   left unchanged; explicitly unsupported settings fail rather than being ignored.
+- Converter coupling and remote sense are also TOML-only setup settings.
 - Wavelength scans increase, with start <= stop and positive step. Include stop
   only when the step reaches it. The initial API uses start/stop/step rather than
   arbitrary wavelength sequences.
@@ -103,9 +111,13 @@ resolved before implementation.
   reference copies under references/. Save every completed wavelength immediately
   and update the summary incrementally so interrupted scans remain useful.
 
-## Remaining design work
+## Public API and validation
 
-Finalize the concrete configuration schema and limit/default representation,
-public experiment API, result/metadata fields, and example command syntax.
-Implement with hardware-free tests and fake transports; no live measurements
-are authorized by this design work.
+run_experiment(instruments, config, request, on_point=None) is a function, not a
+stateful experiment object. Return saved scan paths and summary records; write
+and release full buffers at each point. The optional callback receives a summary,
+scan directory, and samples path after saving. Callback errors stop the run.
+
+All settings share one TOML file, with experiment configuration under experiment.
+No dark/background correction is performed. Validation uses hardware-free tests
+and fake transports; no live measurements are authorized by this design work.

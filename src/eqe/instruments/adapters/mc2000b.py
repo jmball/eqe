@@ -207,9 +207,7 @@ class MC2000BChopper(Chopper):
         self._driver().enable = value
 
     def cleanup(self) -> None:
-        """Stop the motor when connected, without disconnecting its resource."""
-        if self.resource.connected:
-            super().cleanup()
+        """Preserve motor state for alignment without disconnecting the resource."""
 
 
 def _create_driver() -> MC2000B:
