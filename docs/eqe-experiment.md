@@ -101,6 +101,21 @@ concurrently or change their settings from the callback.
 
 ## Command-line example
 
+The example first reads --config, then builds measurement options from that
+file's setting definitions and LED names. Commands, sample identities, and output
+folder arguments remain explicit in Python. Omitted measurement options use the
+TOML defaults; help shows those defaults, choices, and numeric limits.
+
+To inspect a different installation without connecting to hardware:
+
+```sh
+python examples/run_eqe.py --config setup.toml --help
+python examples/run_eqe.py --config setup.toml scan --help
+```
+
+The configuration must be readable even for help. With no --config override, the
+example loads experiment.toml beside the script.
+
 After adapting the template, commands include:
 
 ```sh
@@ -115,7 +130,9 @@ python examples/run_eqe.py --config setup.toml chopper stop
 
 Omit the runtime experiment folder to use a UTC timestamp. Nested relative folders
 are supported; absolute paths and paths escaping the output parent are rejected.
-Use --led NAME:CURRENT_A for LED currents, --duration 0 for one-shot acquisition,
+Each configured LED gets an option such as --led-bias_light-current CURRENT_A,
+validated against its configured limits. The earlier --led NAME:CURRENT_A syntax
+also remains supported. Use --duration 0 for one-shot acquisition,
 and --no-auto-settle --settling-time-constants 0 to explicitly skip settling.
 Alignment commands connect only the selected role's resource. Chopper start uses
 the configured frequency default when omitted; monochromator uses the default

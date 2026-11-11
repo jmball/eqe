@@ -6,57 +6,194 @@ Use --help to inspect arguments without connecting.
 """
 
 import argparse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from math import isfinite
 from pathlib import Path
 
 from eqe.experiment import Sample, ScanRequest, load_experiment_config, run_experiment
+from eqe.experiment.config import ExperimentConfig, Setting, resolve_request
 from eqe.experiment.storage import timestamp
 from eqe.instruments import InstrumentSession, build_instruments
 
 
-def parser() -> argparse.ArgumentParser:
-    """Build the example's scan and alignment command parser.
+def numeric_argument(
+    setting: Setting, *, integer: bool = False
+) -> Callable[[str], float | int]:
+    """Create CLI numeric conversion with installation limits.
+
+    Parameters
+    ----------
+    setting : Setting
+        Inclusive bounds and choices from TOML.
+    integer : bool, optional
+        Require an integer instead of a floating-point value.
+
+    Returns
+    -------
+    callable
+        Argument converter raising argparse.ArgumentTypeError on invalid input.
+    """
+
+    def convert(text: str) -> float | int:
+        """Convert and validate one numeric argument.
+
+        Parameters
+        ----------
+        text : str
+            Command-line value.
+
+        Returns
+        -------
+        float or int
+            Finite value within configured limits.
+        """
+        try:
+            value = int(text) if integer else float(text)
+        except ValueError as error:
+            raise argparse.ArgumentTypeError("expected a number") from error
+        if not isfinite(value):
+            raise argparse.ArgumentTypeError("expected a finite number")
+        if setting.minimum is not None and value < setting.minimum:
+            raise argparse.ArgumentTypeError(f"minimum is {setting.minimum:g}")
+        if setting.maximum is not None and value > setting.maximum:
+            raise argparse.ArgumentTypeError(f"maximum is {setting.maximum:g}")
+        if setting.choices and value not in setting.choices:
+            raise argparse.ArgumentTypeError(f"allowed values: {setting.choices}")
+        return value
+
+    return convert
+
+
+def setting_help(setting: Setting) -> str:
+    """Describe a configured setting's effective default and limits.
+
+    Parameters
+    ----------
+    setting : Setting
+        Default and constraints loaded from TOML.
+
+    Returns
+    -------
+    str
+        Help text independent of argument-parser defaults.
+    """
+    parts = [f"default: {setting.default}"]
+    if setting.minimum is not None:
+        parts.append(f"minimum: {setting.minimum:g}")
+    if setting.maximum is not None:
+        parts.append(f"maximum: {setting.maximum:g}")
+    if setting.choices:
+        parts.append(f"choices: {', '.join(map(str, setting.choices))}")
+    return "; ".join(parts)
+
+
+def parser(config: ExperimentConfig) -> argparse.ArgumentParser:
+    """Build commands and measurement options from a loaded configuration.
+
+    Parameters
+    ----------
+    config : ExperimentConfig
+        Setting defaults, limits, choices, and available LEDs.
 
     Returns
     -------
     argparse.ArgumentParser
-        Parser without hardware or file I/O.
+        Parser without hardware I/O. Omitted overrides remain absent so the
+        experiment resolves TOML defaults and records only caller overrides.
     """
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument(
-        "--config", type=Path, default=Path(__file__).with_name("experiment.toml")
-    )
+    result.add_argument("--config", type=Path, default=config.source)
     commands = result.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("scan", help="Measure ordered DUTs or named references")
     scan.add_argument("--dut", action="append", required=True, metavar="NAME:SLOT")
     scan.add_argument("--experiment-folder", default=None)
-    for name in (
-        "bias",
-        "start-nm",
-        "stop-nm",
-        "step-nm",
-        "time-constant",
-        "sample-rate",
-        "duration",
-        "settling-time-constants",
-        "chopper-frequency",
-    ):
-        scan.add_argument(f"--{name}", type=float)
-    scan.add_argument("--filter-order", type=int)
+    for name, setting in config.limits.items():
+        option = "--" + name.replace("_", "-")
+        if isinstance(setting.default, bool):
+            scan.add_argument(
+                option,
+                action=argparse.BooleanOptionalAction,
+                default=argparse.SUPPRESS,
+                help=setting_help(setting),
+            )
+        else:
+            # Manual settling is ignored in automatic mode. Validate its limits
+            # during request resolution only when manual mode is selected.
+            converter = (
+                float
+                if name == "settling_time_constants"
+                else numeric_argument(setting, integer=isinstance(setting.default, int))
+            )
+            scan.add_argument(
+                option,
+                type=converter,
+                default=argparse.SUPPRESS,
+                help=setting_help(setting),
+            )
+    for name, led in config.leds.items():
+        scan.add_argument(
+            f"--led-{name}-current",
+            dest=f"led_current:{name}",
+            metavar="CURRENT_A",
+            type=numeric_argument(led.current),
+            default=argparse.SUPPRESS,
+            help=f"{name} current (A); {setting_help(led.current)}",
+        )
     scan.add_argument(
-        "--auto-settle", action=argparse.BooleanOptionalAction, default=None
+        "--led",
+        action="append",
+        default=[],
+        metavar="NAME:CURRENT_A",
+        help="LED current override; configured LEDs: " + ", ".join(config.leds),
     )
-    scan.add_argument("--led", action="append", default=[], metavar="NAME:CURRENT_A")
     chopper = commands.add_parser("chopper", help="Start or stop only the chopper")
     chopper.add_argument("action", choices=("start", "stop"))
-    chopper.add_argument("--frequency", type=float)
+    setting = config.limits["chopper_frequency"]
+    chopper.add_argument(
+        "--frequency",
+        type=numeric_argument(setting),
+        default=setting.default,
+        help=setting_help(setting),
+    )
     mono = commands.add_parser(
         "monochromator", help="Set only the alignment wavelength"
     )
-    mono.add_argument("--wavelength", type=float)
+    mono.add_argument(
+        "--wavelength",
+        type=float,
+        default=config.default_wavelength,
+        help=f"Alignment wavelength (nm); default: {config.default_wavelength:g}",
+    )
     return result
+
+
+def parse_arguments(
+    argv: Sequence[str] | None = None,
+) -> tuple[argparse.Namespace, ExperimentConfig]:
+    """Read --config first, then parse configuration-specific options and help.
+
+    Parameters
+    ----------
+    argv : sequence of str or None, optional
+        Arguments excluding the executable; None reads the process arguments.
+
+    Returns
+    -------
+    tuple
+        Parsed arguments and their installation configuration. Help exits before
+        constructing or connecting any instrument adapters.
+    """
+    bootstrap = argparse.ArgumentParser(add_help=False)
+    bootstrap.add_argument(
+        "--config", type=Path, default=Path(__file__).with_name("experiment.toml")
+    )
+    initial, remaining = bootstrap.parse_known_args(argv)
+    try:
+        config = load_experiment_config(initial.config)
+    except (OSError, ValueError, TypeError) as error:
+        bootstrap.error(str(error))
+    return parser(config).parse_args(remaining), config
 
 
 def report_point(
@@ -76,9 +213,8 @@ def report_point(
 
 def main() -> None:
     """Parse caller settings, connect selected instruments, and run one command."""
-    argument_parser = parser()
-    args = argument_parser.parse_args()
-    config = load_experiment_config(args.config)
+    args, config = parse_arguments()
+    argument_parser = parser(config)
     if args.command == "scan":
         samples = []
         for value in args.dut:
@@ -89,15 +225,25 @@ def main() -> None:
             for key, value in vars(args).items()
             if key in config.limits and value is not None
         }
-        currents = {}
+        currents = {
+            key.removeprefix("led_current:"): value
+            for key, value in vars(args).items()
+            if key.startswith("led_current:")
+        }
         for value in args.led:
             name, separator, current = value.partition(":")
             if not separator or name in currents:
                 argument_parser.error("Each --led must be a unique NAME:CURRENT_A")
-            currents[name] = float(current)
+            if name not in config.leds:
+                argument_parser.error(f"Unknown LED {name!r}")
+            try:
+                currents[name] = numeric_argument(config.leds[name].current)(current)
+            except argparse.ArgumentTypeError as error:
+                argument_parser.error(str(error))
         request = ScanRequest(
             tuple(samples), args.experiment_folder or timestamp(), settings, currents
         )
+        resolve_request(config, request)
         instruments = build_instruments(config.system, led_driver_names=config.leds)
         with InstrumentSession(instruments):
             results = run_experiment(
