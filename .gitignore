@@ -133,3 +133,6 @@ dmypy.json
 
 # Downloaded instrument manuals and extracted reference text
 /ref/
+
+# Output from the all-virtual CLI demonstration
+/examples/virtual-measurements/

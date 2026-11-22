@@ -2,10 +2,14 @@
 
 import sys
 import unittest
+from typing import cast
 from unittest.mock import patch
 
 from eqe.instruments.adapters.common import DriverResource
-from eqe.instruments.adapters.mc2000b import MC2000BChopper
+from eqe.instruments.adapters.mc2000b import (
+    MC2000BChopper,
+    VirtualMC2000BResource,
+)
 from eqe.instruments.config import Mode
 from tests.support.mc2000b import (
     Blade,
@@ -70,6 +74,32 @@ class FakeResource(DriverResource):
     def connected(self):
         """Return whether fake resource access is enabled."""
         return self._is_connected
+
+
+class FakeVirtualMC2000B(FakeMC2000B):
+    """Provide the standalone virtual driver's resource lifecycle surface."""
+
+    def __init__(self):
+        """Initialize the default preset without opening a connection."""
+        super().__init__()
+        self.connect_calls = []
+        self.disconnect_calls = 0
+
+    def connect(self, resource_name, **options):
+        """Record resource connection without hardware access.
+
+        Parameters
+        ----------
+        resource_name : str
+            Simulated connection address.
+        **options : object
+            Connection arguments forwarded by the resource.
+        """
+        self.connect_calls.append((resource_name, options))
+
+    def disconnect(self):
+        """Record resource disconnection."""
+        self.disconnect_calls += 1
 
 
 class MC2000BChopperTests(unittest.TestCase):
@@ -188,6 +218,20 @@ class MC2000BChopperTests(unittest.TestCase):
         self.assertEqual(self.driver.frequency_writes, [])
         self.assertEqual(self.driver.enable_writes, [])
         self.assertEqual(self.chopper.mode, Mode.HARDWARE)
+
+    def test_virtual_resource_constructs_lazily_and_guards_disconnected_driver(self):
+        """Construct the virtual driver only on demand and preserve resource guards."""
+        package = mock_native_package()
+        package.VirtualMC2000B = FakeVirtualMC2000B
+        with patch.dict(sys.modules, {"thorlabs_mc2000b": package}):
+            resource = VirtualMC2000BResource("virtual", connect_options={"unused": 1})
+            self.assertFalse(resource.connected)
+            with self.assertRaisesRegex(RuntimeError, "disconnected"):
+                _ = resource.driver
+            driver = cast(FakeVirtualMC2000B, resource.native_driver)
+            self.assertIsInstance(driver, FakeVirtualMC2000B)
+            self.assertEqual(driver.connect_calls, [])
+            self.assertEqual(resource.driver_id, "virtual_thorlabs_mc2000b")
 
 
 if __name__ == "__main__":

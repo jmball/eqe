@@ -48,6 +48,34 @@ The hardware example is in [multiplexor.toml](../examples/multiplexor.toml).
 It defines two DUT routes and selects the multiplexor role. Replace the
 placeholder hostname with the address configured for the instrument.
 
+## Virtual resources
+
+The project also supports hardware-free resources for CLI and sequencing
+demonstrations. The virtual configuration in
+[virtual-experiment.toml](../examples/virtual-experiment.toml) covers all six
+experiment roles. It uses `virtual_sr830`, `virtual_sp2150`,
+`virtual_dp800`, `virtual_snaith_mux`, `virtual_keithley_2400`, and
+`virtual_thorlabs_mc2000b` through the ordinary role factories. Each factory
+selects the matching resource and reuses the concrete adapter used for physical
+hardware. No local simulation model or separate virtual factory is needed.
+
+The Keithley resource imports the public `keithley2400.virtual_keithley2400`
+class; the Thorlabs resource imports `thorlabs_mc2000b.VirtualMC2000B`. Both
+accept the same `resource_name` and `connect_options` fields as physical resources
+but never open external connections. Converter properties remain
+`shunt_resistance` and `current_compliance`; chopper properties retain their
+optical-frequency mapping and expected blade/reference/output checks. The
+example matches the virtual chopper preset MC1F2 / internal_outer / target.
+Install `.[hardware]` for the native driver distributions, including their
+virtual implementations; the dependency group is unchanged.
+
+These simulations do not model optical spectra or connect instrument behavior:
+the converter gain does not change the lock-in signal, and the virtual SR830
+returns arbitrary values. They support CLI, configuration, sequencing, and file
+output demonstrations only, and do not validate hardware operation. See the
+[experiment guide](eqe-experiment.md) for the production CLI command and output
+locations.
+
 ## Connection and configuration sequence
 
 Create the system and adapters while disconnected, then open an
@@ -194,8 +222,10 @@ example are separate from this current-driver coverage.
 Integration tests exercise public native driver classes through EQE adapters
 with recording VISA and TCP transports defined in tests/integration/. Unit fakes and
 reusable resource-contract assertions live in tests/support/. No tests, fixtures,
-or testing infrastructure are imported from driver distributions. Integration
-tests do not use their external virtual driver implementations.
+or testing infrastructure are imported from driver distributions. Protocol tests
+use this repository's recording transports. Additional CLI integration tests run
+the all-virtual configuration as an application, using the public virtual drivers
+as runtime instruments, and verify the generated reference and DUT records.
 
 Run the installed-driver checks from the repository root:
 

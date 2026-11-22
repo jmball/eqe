@@ -12,7 +12,7 @@ from ..roles import CurrentToVoltageConverter
 from .common import DriverResource
 
 if TYPE_CHECKING:
-    from keithley2400 import keithley2400
+    from keithley2400 import keithley2400, virtual_keithley2400
 
 
 class Keithley2400Converter(CurrentToVoltageConverter):
@@ -32,7 +32,7 @@ class Keithley2400Converter(CurrentToVoltageConverter):
     name : str
         Logical instrument name.
     resource : DriverResource
-        Borrowed resource containing an installed keithley2400 driver.
+        Borrowed resource containing an installed hardware or virtual Keithley driver.
     shunt_resistance : float
         Positive effective conversion resistance in ohms, fixed at construction.
     current_compliance : float
@@ -44,7 +44,7 @@ class Keithley2400Converter(CurrentToVoltageConverter):
     def __init__(
         self,
         name: str,
-        resource: DriverResource[keithley2400],
+        resource: DriverResource[keithley2400 | virtual_keithley2400],
         *,
         shunt_resistance: float,
         current_compliance: float,
@@ -55,15 +55,17 @@ class Keithley2400Converter(CurrentToVoltageConverter):
         super().__init__(name, mode, resource=resource)
 
     @property
-    def resource(self) -> DriverResource[keithley2400]:
+    def resource(self) -> DriverResource[keithley2400 | virtual_keithley2400]:
         """Return the typed shared Keithley resource.
 
         Returns
         -------
         DriverResource
-            Shared resource containing the native SMU driver.
+            Shared resource containing the hardware or virtual SMU driver.
         """
-        return cast(DriverResource["keithley2400"], super().resource)
+        return cast(
+            DriverResource["keithley2400 | virtual_keithley2400"], super().resource
+        )
 
     def _complete(self) -> None:
         """Wait for preceding commands and propagate native SCPI errors."""
@@ -200,6 +202,19 @@ def _create_driver() -> keithley2400:
     return keithley2400()
 
 
+def _create_virtual_driver() -> virtual_keithley2400:
+    """Import and construct the public virtual Keithley driver on demand.
+
+    Returns
+    -------
+    object
+        Unconnected virtual driver owned by its resource.
+    """
+    from keithley2400 import virtual_keithley2400
+
+    return virtual_keithley2400()
+
+
 class Keithley2400Resource(DriverResource["keithley2400"]):
     """Own the native Keithley 2400 driver connection used by this module's adapter.
 
@@ -228,6 +243,36 @@ class Keithley2400Resource(DriverResource["keithley2400"]):
         This can change output and source settings shared through this resource.
         Reinitialize the converter and reapply experiment settings afterward.
         """
+        self.driver.reset()
+        if not self.driver.wait_complete():
+            raise RuntimeError("Keithley did not confirm reset completion")
+        self.driver.check_errors()
+
+
+class VirtualKeithley2400Resource(DriverResource["virtual_keithley2400"]):
+    """Own a virtual Keithley 2400 driver with the same connection schema.
+
+    Parameters
+    ----------
+    resource_name : str
+        Resource name accepted by the virtual driver's connect method.
+    connect_options : mapping, optional
+        Native connection keyword arguments; no settings are applied here.
+    """
+
+    driver_id = "virtual_keithley_2400"
+
+    def __init__(
+        self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
+    ):
+        super().__init__(
+            resource_name,
+            driver_factory=_create_virtual_driver,
+            connect_options=connect_options,
+        )
+
+    def reset(self) -> None:
+        """Restore virtual SMU defaults and verify operation completion."""
         self.driver.reset()
         if not self.driver.wait_complete():
             raise RuntimeError("Keithley did not confirm reset completion")

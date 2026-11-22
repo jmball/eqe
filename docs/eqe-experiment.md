@@ -11,6 +11,16 @@ EQE CSV before running it. The supplied reference-detector.csv is illustrative,
 not a detector calibration. Install the native driver packages with the hardware
 extra. No instruments are reset automatically.
 
+For a hardware-free production CLI walkthrough, use
+[virtual-experiment.toml](../examples/virtual-experiment.toml). It configures all
+six experiment roles with virtual resources and writes generated reference and
+DUT results under `examples/virtual-measurements/`. Install `.[hardware]` to
+make the existing native virtual drivers available; the hardware extra is
+unchanged. This example exercises CLI configuration, sequencing, and storage,
+but the simulations are uncoupled: spectra are not physically realistic, the
+converter's fixed gain does not alter lock-in readings, and arbitrary SR830
+values do not validate hardware behavior.
+
 ## Installation settings and runtime choices
 
 One TOML file contains resources, instruments, roles, and an experiment table.
@@ -115,6 +125,23 @@ python examples/run_eqe.py --config setup.toml scan --help
 
 The configuration must be readable even for help. With no --config override, the
 example loads experiment.toml beside the script.
+
+The all-virtual sample uses the same production CLI as a hardware scan:
+
+```sh
+.venv/bin/python examples/run_eqe.py \
+  --config examples/virtual-experiment.toml scan \
+  --experiment-folder demo --dut ref_si:left --dut sample:right
+```
+
+It first records `ref_si`, then measures `sample` against that reference. The
+resulting `.ref.tsv`, `.eqe.tsv`, sample records, metadata, and copied reference
+files are placed beneath `examples/virtual-measurements/demo/`. The TOML uses a
+positive duration for regular records; pass `--duration 0` for a one-shot X/Y
+pair. Chopper start/stop and monochromator alignment commands are also safe with
+this configuration because every configured role is virtual. Do not use those
+alignment commands with a hardware configuration unless the hardware operation
+is intended.
 
 After adapting the template, commands include:
 

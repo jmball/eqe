@@ -27,6 +27,12 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   scans and alignment actions. Do not run measurement/alignment commands without
   authorization; `--help` is hardware-free. Reference-detector CSV values in the
   example are illustrative and must be replaced before measurement.
+- `examples/virtual-experiment.toml` configures all six roles without hardware.
+  It uses native public virtual drivers for all six roles through the same
+  concrete adapters as physical hardware, with virtual resource classes.
+  Virtual roles are uncoupled and selected through the ordinary role factories.
+  CLI integration tests run this configuration and inspect its saved data;
+  generated demonstration files under `examples/virtual-measurements/` are ignored.
 - `pyproject.toml` defines all package metadata, dependencies, the `src` layout,
   and the setuptools build backend. The package requires Python >=3.13.
 - `examples/example.py` and `examples/config.ini` illustrate an older hardware

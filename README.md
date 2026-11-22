@@ -16,6 +16,11 @@ The [EQE experiment guide](docs/eqe-experiment.md) describes configured referenc
 and DUT scans, calibration selection, incremental TSV storage, and alignment
 commands. The hardware example is `examples/run_eqe.py`; inspect `--help` before
 using it and adapt `examples/experiment.toml` to the installation.
+For an all-virtual production CLI demonstration, see
+`examples/virtual-experiment.toml` and the command in
+[the experiment guide](docs/eqe-experiment.md). It exercises reference then DUT
+scans and writes results under `examples/virtual-measurements/`; its simulated
+signals do not validate instrument behavior.
 
 ## Installation
 

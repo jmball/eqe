@@ -13,7 +13,7 @@ from ..roles import Chopper
 from .common import DriverResource
 
 if TYPE_CHECKING:
-    from thorlabs_mc2000b import MC2000B
+    from thorlabs_mc2000b import MC2000B, VirtualMC2000B
 
 
 class MC2000BChopper(Chopper):
@@ -31,7 +31,7 @@ class MC2000BChopper(Chopper):
     name : str
         Logical instrument name.
     resource : DriverResource
-        Shared resource holding the connected MC2000B driver.
+        Shared resource holding a hardware or virtual MC2000B driver.
     optical_frequency_ratio : float
         Optical modulation frequency divided by the driver's internal frequency.
         Must be finite and positive, and verified for the selected optical path.
@@ -48,7 +48,7 @@ class MC2000BChopper(Chopper):
     def __init__(
         self,
         name: str,
-        resource: DriverResource[MC2000B],
+        resource: DriverResource[MC2000B | VirtualMC2000B],
         *,
         optical_frequency_ratio: float,
         expected_blade: str = "MC1F10HP",
@@ -99,17 +99,17 @@ class MC2000BChopper(Chopper):
         super().__init__(name, mode, resource=resource)
 
     @property
-    def resource(self) -> DriverResource[MC2000B]:
+    def resource(self) -> DriverResource[MC2000B | VirtualMC2000B]:
         """Return the typed shared MC2000B resource.
 
         Returns
         -------
         DriverResource
-            Shared resource containing the native chopper driver.
+            Shared resource containing the hardware or virtual chopper driver.
         """
-        return cast(DriverResource["MC2000B"], super().resource)
+        return cast(DriverResource["MC2000B | VirtualMC2000B"], super().resource)
 
-    def _driver(self) -> MC2000B:
+    def _driver(self) -> MC2000B | VirtualMC2000B:
         """Return the connected driver or reject disconnected access.
 
         Returns
@@ -126,7 +126,7 @@ class MC2000BChopper(Chopper):
             raise RuntimeError("MC2000B resource is not connected")
         return self.resource.driver
 
-    def _validate_frequency_mode(self, driver: MC2000B) -> None:
+    def _validate_frequency_mode(self, driver: MC2000B | VirtualMC2000B) -> None:
         """Require configured installation settings without changing them.
 
         Parameters
@@ -223,6 +223,19 @@ def _create_driver() -> MC2000B:
     return MC2000B()
 
 
+def _create_virtual_driver() -> VirtualMC2000B:
+    """Import and construct the standalone virtual MC2000B driver.
+
+    Returns
+    -------
+    object
+        Disconnected virtual driver; its resource owns the connection lifecycle.
+    """
+    from thorlabs_mc2000b import VirtualMC2000B
+
+    return VirtualMC2000B()
+
+
 def _settings() -> Any:
     """Load public native setting enums without connecting to hardware.
 
@@ -280,5 +293,29 @@ class MC2000BResource(DriverResource["MC2000B"]):
         super().__init__(
             resource_name,
             driver_factory=_create_driver,
+            connect_options=connect_options,
+        )
+
+
+class VirtualMC2000BResource(DriverResource["VirtualMC2000B"]):
+    """Own a standalone virtual MC2000B driver with the native resource fields.
+
+    Parameters
+    ----------
+    resource_name : str
+        Resource name retained for compatibility with the native chopper role.
+    connect_options : mapping, optional
+        Connection keyword arguments; the virtual driver does not use them.
+    """
+
+    driver_id = "virtual_thorlabs_mc2000b"
+
+    def __init__(
+        self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
+    ) -> None:
+        """Store virtual driver factory and connection settings without I/O."""
+        super().__init__(
+            resource_name,
+            driver_factory=_create_virtual_driver,
             connect_options=connect_options,
         )

@@ -2,9 +2,13 @@
 
 import unittest
 from typing import cast
+from unittest.mock import patch
 
 from eqe.instruments.adapters.common import DriverResource
-from eqe.instruments.adapters.keithley2400 import Keithley2400Converter
+from eqe.instruments.adapters.keithley2400 import (
+    Keithley2400Converter,
+    VirtualKeithley2400Resource,
+)
 from eqe.instruments.config import Mode
 from tests.support.assertions import assert_resource_readonly
 
@@ -292,6 +296,55 @@ class Keithley2400ConverterTests(unittest.TestCase):
                         if field == "current_compliance"
                         else 0.01,
                     )
+
+
+class VirtualKeithley2400ResourceTests(unittest.TestCase):
+    """Check lazy construction, connection guards, and explicit virtual reset."""
+
+    class Driver(FakeKeithley2400):
+        """Provide the connection and reset lifecycle expected by DriverResource."""
+
+        def connect(self, resource_name, **options):
+            """Record connection arguments supplied by the resource.
+
+            Parameters
+            ----------
+            resource_name : str
+                Simulated connection address.
+            **options : object
+                Connection arguments forwarded by the resource.
+            """
+            self.calls.append(("connect", resource_name, options))
+
+        def disconnect(self):
+            """Record resource disconnection."""
+            self.calls.append(("disconnect",))
+
+        def reset(self):
+            """Record an explicit settings reset."""
+            self.calls.append(("reset",))
+
+    def test_resource_constructs_lazily_and_reset_checks_completion(self):
+        """Only connect constructs the virtual driver; reset is explicit."""
+        driver = self.Driver()
+        with patch(
+            "eqe.instruments.adapters.keithley2400._create_virtual_driver",
+            return_value=driver,
+        ) as factory:
+            resource = VirtualKeithley2400Resource(
+                "virtual", connect_options={"timeout": 3}
+            )
+            self.assertEqual(resource.driver_id, "virtual_keithley_2400")
+            with self.assertRaisesRegex(RuntimeError, "disconnected"):
+                _ = resource.driver
+            resource.connect()
+            factory.assert_called_once_with()
+            self.assertEqual(driver.calls, [("connect", "virtual", {"timeout": 3})])
+            resource.reset()
+            self.assertEqual(
+                driver.calls[-3:], [("reset",), ("wait_complete",), ("check_errors",)]
+            )
+            resource.disconnect()
 
 
 if __name__ == "__main__":

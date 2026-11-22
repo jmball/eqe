@@ -1,0 +1,177 @@
+# Hardware-free CLI smoke configuration. Requires the optional hardware extra
+# for the installed production virtual drivers; it does not connect to devices.
+
+[resources.monochromator]
+driver = "virtual_sp2150"
+[resources.monochromator.properties]
+resource_name = "virtual-sp2150"
+
+[resources.lock_in]
+driver = "virtual_sr830"
+[resources.lock_in.properties]
+resource_name = "virtual-sr830"
+
+[resources.led_supply]
+driver = "virtual_dp800"
+[resources.led_supply.properties]
+resource_name = "TCPIP0::virtual-dp800::INSTR"
+
+[resources.converter]
+driver = "virtual_keithley_2400"
+[resources.converter.properties]
+resource_name = "virtual-keithley-2400"
+
+[resources.chopper]
+driver = "virtual_thorlabs_mc2000b"
+[resources.chopper.properties]
+resource_name = "virtual-mc2000b"
+
+[resources.multiplexor]
+driver = "virtual_snaith_mux"
+[resources.multiplexor.properties]
+host = "virtual-multiplexor"
+slots = ["A"]
+
+[instruments.monochromator]
+driver = "virtual_sp2150"
+mode = "virtual"
+resource = "monochromator"
+[instruments.monochromator.properties]
+grating_thresholds = []
+filter_thresholds = []
+
+[instruments.lock_in]
+driver = "virtual_sr830"
+mode = "virtual"
+resource = "lock_in"
+[instruments.lock_in.properties]
+max_record_samples = 16383
+
+[instruments.bias_light]
+driver = "virtual_dp800"
+mode = "virtual"
+resource = "led_supply"
+[instruments.bias_light.properties]
+channel = 1
+
+[instruments.converter]
+driver = "virtual_keithley_2400"
+mode = "virtual"
+resource = "converter"
+[instruments.converter.properties]
+shunt_resistance = 1000.0
+current_compliance = 0.01
+
+[instruments.chopper]
+driver = "virtual_thorlabs_mc2000b"
+mode = "virtual"
+resource = "chopper"
+[instruments.chopper.properties]
+# Matches the public virtual driver's preset; no physical optical path is modeled.
+optical_frequency_ratio = 1.0
+expected_blade = "MC1F2"
+expected_reference = "internal_outer"
+expected_reference_output = "target"
+
+[instruments.multiplexor]
+driver = "virtual_snaith_mux"
+mode = "virtual"
+resource = "multiplexor"
+[instruments.multiplexor.properties.routes.dut_a]
+slot = "A"
+pixel = 1
+[instruments.multiplexor.properties.routes.dut_b]
+slot = "A"
+pixel = 2
+
+[roles]
+monochromator = "monochromator"
+lock_in_amplifier = "lock_in"
+current_to_voltage_converter = "converter"
+chopper = "chopper"
+multiplexor = "multiplexor"
+
+[experiment]
+output_directory = "virtual-measurements"
+reference_measurement_directory = "virtual-measurements"
+default_wavelength = 550.0
+
+[experiment.lock_in]
+input_mode = "differential"
+input_coupling = "ac"
+input_grounding = "floating"
+reference_source = "external"
+harmonic = 1
+synchronous_filter_enabled = false
+
+[experiment.converter]
+remote_sense = true
+
+[experiment.references.ref_si]
+calibration_file = "reference-detector.csv"
+
+[[experiment.intervals]]
+start_nm = 350.0
+stop_nm = 1100.0
+detector = "ref_si"
+
+[experiment.settings.bias]
+default = 0.0
+minimum = -1.0
+maximum = 1.0
+
+[experiment.settings.start_nm]
+default = 500.0
+minimum = 350.0
+maximum = 1100.0
+
+[experiment.settings.stop_nm]
+default = 501.0
+minimum = 350.0
+maximum = 1100.0
+
+[experiment.settings.step_nm]
+default = 1.0
+minimum = 0.1
+maximum = 750.0
+
+[experiment.settings.time_constant]
+default = 0.01
+minimum = 0.00001
+maximum = 30000.0
+
+[experiment.settings.filter_order]
+default = 1
+choices = [1, 2, 3, 4]
+
+[experiment.settings.sample_rate]
+default = 128.0
+choices = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0]
+
+[experiment.settings.duration]
+default = 0.02
+minimum = 0.0
+maximum = 262128.0
+
+[experiment.settings.auto_settle]
+default = true
+
+[experiment.settings.settling_time_constants]
+minimum = 0.0
+maximum = 100.0
+
+[experiment.settings.chopper_frequency]
+default = 137.0
+minimum = 20.0
+maximum = 1000.0
+
+[experiment.leds.bias_light]
+voltage_limit = 5.0
+[experiment.leds.bias_light.current]
+default = 0.0
+minimum = 0.0
+maximum = 0.02
+
+[experiment.slots]
+left = "dut_a"
+right = "dut_b"

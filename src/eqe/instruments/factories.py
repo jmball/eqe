@@ -311,6 +311,21 @@ def create_current_to_voltage_converter(
             Mode.HARDWARE,
         )
         return Keithley2400Converter(name, connection, mode=config.mode, **properties)
+    if config.driver == "virtual_keithley_2400":
+        from .adapters.keithley2400 import (
+            Keithley2400Converter,
+            VirtualKeithley2400Resource,
+        )
+
+        connection = _shared_resource(
+            name,
+            config,
+            resource_config,
+            resources,
+            VirtualKeithley2400Resource,
+            Mode.VIRTUAL,
+        )
+        return Keithley2400Converter(name, connection, mode=config.mode, **properties)
     raise ValueError(
         f"{name}: unknown CurrentToVoltageConverter driver {config.driver!r}"
     )
@@ -357,6 +372,18 @@ def create_chopper(
 
         connection = _shared_resource(
             name, config, resource_config, resources, MC2000BResource, Mode.HARDWARE
+        )
+        return MC2000BChopper(name, connection, mode=config.mode, **properties)
+    if config.driver == "virtual_thorlabs_mc2000b":
+        from .adapters.mc2000b import MC2000BChopper, VirtualMC2000BResource
+
+        connection = _shared_resource(
+            name,
+            config,
+            resource_config,
+            resources,
+            VirtualMC2000BResource,
+            Mode.VIRTUAL,
         )
         return MC2000BChopper(name, connection, mode=config.mode, **properties)
     raise ValueError(f"{name}: unknown Chopper driver {config.driver!r}")
