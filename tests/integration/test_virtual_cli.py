@@ -36,7 +36,9 @@ class VirtualCLITests(unittest.TestCase):
         )
         self.config = load_experiment_config(self.config_path)
         self.assertEqual(len(self.config.system.roles), 5)
-        self.assertTrue(self.config.leds)
+        self.assertEqual(
+            set(self.config.leds), {"bias_light", "bias_light_2", "bias_light_3"}
+        )
         for instrument in self.config.system.instruments.values():
             self.assertEqual(instrument.mode, Mode.VIRTUAL)
             self.assertTrue(instrument.driver.startswith("virtual_"))
@@ -89,6 +91,10 @@ class VirtualCLITests(unittest.TestCase):
             "0.1",
             "--led-bias_light-current",
             "0.01",
+            "--led-bias_light_2-current",
+            "0.005",
+            "--led-bias_light_3-current",
+            "0.015",
         )
         parent = self.config.output_directory / "operator/smoke"
         reference = next(parent.glob("*_ref_si"))
@@ -99,7 +105,14 @@ class VirtualCLITests(unittest.TestCase):
             self.assertEqual(metadata["status"], "complete")
             self.assertTrue(metadata["contains_simulation"])
             self.assertEqual(set(metadata["instrument_modes"].values()), {"virtual"})
-            self.assertEqual(len(metadata["instrument_modes"]), 6)
+            self.assertEqual(
+                len(metadata["instrument_modes"]),
+                len(self.config.system.roles) + len(self.config.leds),
+            )
+            self.assertEqual(
+                metadata["led_currents_a"],
+                {"bias_light": 0.01, "bias_light_2": 0.005, "bias_light_3": 0.015},
+            )
             with next(directory.glob(f"*.{suffix}.tsv")).open(newline="") as stream:
                 rows = list(csv.DictReader(stream, delimiter="\t"))
             self.assertEqual([float(row["wavelength_nm"]) for row in rows], [500, 501])

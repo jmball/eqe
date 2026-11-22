@@ -143,6 +143,55 @@ this configuration because every configured role is virtual. Do not use those
 alignment commands with a hardware configuration unless the hardware operation
 is intended.
 
+The virtual file puts roles first as a navigation aid. TOML tables do not inherit
+from roles: the map links each experiment role to a named instruments entry,
+which in turn borrows a named resources entry. Forward references are allowed,
+so moving tables does not change their meaning.
+
+Three logical LEDs share the virtual DP800 resource on channels 1, 2, and 3.
+Their voltage_limit values are fixed installation settings. Each
+experiment.leds.NAME.current table defines default, minimum, and maximum in
+amperes. The CLI exposes independent --led-NAME-current options. SR830
+time_constant choices are listed explicitly in seconds; values between those
+choices are not supported even when within the smallest and largest values.
+
+The experiment.slots table maps runtime positions to multiplexor route names.
+For example, --dut sample:left uses experiment.slots.left = "dut_a", then
+instruments.multiplexor.properties.routes.dut_a selects physical slot A, pixel 1.
+These are two separate meanings of slot: left is an experiment position; A is
+the controller's physical slot identifier. The runtime sample name is used for
+file naming and reference-detector identification, not electrical routing.
+
+Multiple detector calibration files use the same configuration in virtual and
+physical runs. Add one named reference per detector and assign wavelength ranges:
+
+```toml
+[experiment.references.ref_si]
+calibration_file = "silicon-eqe.csv"
+
+[experiment.references.ref_ir]
+calibration_file = "infrared-eqe.csv"
+
+[[experiment.intervals]]
+start_nm = 350.0
+stop_nm = 700.0
+detector = "ref_si"
+
+[[experiment.intervals]]
+start_nm = 700.0
+stop_nm = 1100.0
+detector = "ref_ir"
+```
+
+Replace the example's reference/interval definitions when using this arrangement.
+Each CSV contains wavelength_nm and fractional eqe values covering its assigned
+range. Measure each reference under its configured name before measuring a DUT
+that needs it, using its actual slot. The newest measured scan for each selected
+detector supplies reference current; its saved calibration snapshot supplies EQE.
+The full-range and shared-boundary rules described below still apply. This does
+not merge several calibration CSVs for one named detector: each reference entry
+currently accepts one calibration_file.
+
 After adapting the template, commands include:
 
 ```sh

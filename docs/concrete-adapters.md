@@ -69,6 +69,20 @@ example matches the virtual chopper preset MC1F2 / internal_outer / target.
 Install `.[hardware]` for the native driver distributions, including their
 virtual implementations; the dependency group is unchanged.
 
+The VISA-style virtual resources retain a resource_name argument to share the
+physical driver's connection interface. Names such as virtual-dp800 are
+placeholders; no VISA resource is opened. The virtual multiplexer instead
+retains its driver's host argument, which is also ignored for external I/O.
+
+The MC2000B expected_blade, expected_reference, and expected_reference_output
+properties are assertions about existing driver settings, not commands to change
+them. Their values come from TOML, with adapter defaults if omitted. The concrete
+adapter checks them during initialization and frequency access so its configured
+optical-frequency ratio is not used with a different blade or reference mode.
+This applies to physical and virtual instruments. The virtual example matches
+the public virtual driver's preset; changing only an expected value will cause
+a mismatch error rather than reconfigure the driver.
+
 These simulations do not model optical spectra or connect instrument behavior:
 the converter gain does not change the lock-in signal, and the virtual SR830
 returns arbitrary values. They support CLI, configuration, sequencing, and file

@@ -1,5 +1,13 @@
 # Hardware-free CLI smoke configuration. Requires the optional hardware extra
 # for the installed production virtual drivers; it does not connect to devices.
+# Role names map the application roles to instrument definitions below. They are
+# references, not inherited settings.
+[roles]
+monochromator = "monochromator"
+lock_in_amplifier = "lock_in"
+current_to_voltage_converter = "converter"
+chopper = "chopper"
+multiplexor = "multiplexor"
 
 [resources.monochromator]
 driver = "virtual_sp2150"
@@ -14,7 +22,7 @@ resource_name = "virtual-sr830"
 [resources.led_supply]
 driver = "virtual_dp800"
 [resources.led_supply.properties]
-resource_name = "TCPIP0::virtual-dp800::INSTR"
+resource_name = "virtual-dp800"
 
 [resources.converter]
 driver = "virtual_keithley_2400"
@@ -54,6 +62,20 @@ resource = "led_supply"
 [instruments.bias_light.properties]
 channel = 1
 
+[instruments.bias_light_2]
+driver = "virtual_dp800"
+mode = "virtual"
+resource = "led_supply"
+[instruments.bias_light_2.properties]
+channel = 2
+
+[instruments.bias_light_3]
+driver = "virtual_dp800"
+mode = "virtual"
+resource = "led_supply"
+[instruments.bias_light_3.properties]
+channel = 3
+
 [instruments.converter]
 driver = "virtual_keithley_2400"
 mode = "virtual"
@@ -70,6 +92,8 @@ resource = "chopper"
 # Matches the public virtual driver's preset; no physical optical path is modeled.
 optical_frequency_ratio = 1.0
 expected_blade = "MC1F2"
+# These expected values assert the native virtual driver's preset; they do not
+# issue setting commands.
 expected_reference = "internal_outer"
 expected_reference_output = "target"
 
@@ -83,13 +107,6 @@ pixel = 1
 [instruments.multiplexor.properties.routes.dut_b]
 slot = "A"
 pixel = 2
-
-[roles]
-monochromator = "monochromator"
-lock_in_amplifier = "lock_in"
-current_to_voltage_converter = "converter"
-chopper = "chopper"
-multiplexor = "multiplexor"
 
 [experiment]
 output_directory = "virtual-measurements"
@@ -109,6 +126,14 @@ remote_sense = true
 
 [experiment.references.ref_si]
 calibration_file = "reference-detector.csv"
+# A second detector can be configured with its own calibration file and
+# wavelength intervals, for example:
+# [experiment.references.ref_si_alt]
+# calibration_file = "reference-detector-alt.csv"
+# [[experiment.intervals]]
+# start_nm = 350.0
+# stop_nm = 700.0
+# detector = "ref_si_alt"
 
 [[experiment.intervals]]
 start_nm = 350.0
@@ -137,8 +162,13 @@ maximum = 750.0
 
 [experiment.settings.time_constant]
 default = 0.01
-minimum = 0.00001
-maximum = 30000.0
+choices = [
+    0.00001, 0.00003, 0.0001, 0.0003,
+    0.001, 0.003, 0.01, 0.03,
+    0.1, 0.3, 1.0, 3.0,
+    10.0, 30.0, 100.0, 300.0,
+    1000.0, 3000.0, 10000.0, 30000.0,
+]
 
 [experiment.settings.filter_order]
 default = 1
@@ -172,6 +202,21 @@ default = 0.0
 minimum = 0.0
 maximum = 0.02
 
+[experiment.leds.bias_light_2]
+voltage_limit = 5.0
+[experiment.leds.bias_light_2.current]
+default = 0.0
+minimum = 0.0
+maximum = 0.02
+
+[experiment.leds.bias_light_3]
+voltage_limit = 5.0
+[experiment.leds.bias_light_3.current]
+default = 0.0
+minimum = 0.0
+maximum = 0.02
+
+# Logical experiment slots map to configured multiplexor routes.
 [experiment.slots]
 left = "dut_a"
 right = "dut_b"
