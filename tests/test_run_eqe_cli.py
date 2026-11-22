@@ -5,8 +5,10 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
-from examples.run_eqe import parse_arguments
+from examples.run_eqe import main, parse_arguments
 
 
 class RunEQECLITests(unittest.TestCase):
@@ -92,3 +94,21 @@ class RunEQECLITests(unittest.TestCase):
         """Alignment command defaults are loaded from the overridden installation."""
         args, _ = parse_arguments(["--config", str(self.path), "chopper", "start"])
         self.assertEqual(args.frequency, 173)
+
+    def test_alignment_excludes_declared_led_roles(self) -> None:
+        """An alignment command assembles only its role despite configured LEDs."""
+        with (
+            patch(
+                "sys.argv",
+                ["run_eqe.py", "--config", str(self.path), "chopper", "stop"],
+            ),
+            patch("examples.run_eqe.build_instruments") as build,
+            patch("examples.run_eqe.InstrumentSession"),
+        ):
+            build.return_value.chopper.attributes = {
+                "enabled": SimpleNamespace(writable=True)
+            }
+            main()
+        selected = build.call_args.args[0]
+        self.assertEqual(selected.roles, {"chopper": "chopper"})
+        self.assertEqual(selected.led_driver_names, ())

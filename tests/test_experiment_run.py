@@ -25,55 +25,54 @@ CONFIG = """
 [experiment]
 output_directory = "out"
 reference_measurement_directory = "out"
-default_wavelength = 550
 
 [experiment.slots]
 slot-one = "mux-one"
 
-[experiment.settings.bias]
+[experiment.settings.converter.bias]
 default = 0
 minimum = -1
 maximum = 1
-[experiment.settings.start_nm]
+[experiment.settings.monochromator.start_nm]
 default = 500
 minimum = 500
 maximum = 600
-[experiment.settings.stop_nm]
+[experiment.settings.monochromator.stop_nm]
 default = 500
 minimum = 500
 maximum = 600
-[experiment.settings.step_nm]
+[experiment.settings.monochromator.step_nm]
 default = 1
 minimum = 1
 maximum = 100
-[experiment.settings.time_constant]
+[experiment.settings.lock_in.time_constant]
 default = 0.1
 choices = [0.01, 0.1, 0.3]
-[experiment.settings.filter_order]
+[experiment.settings.lock_in.filter_order]
 default = 4
 minimum = 1
 maximum = 4
-[experiment.settings.sample_rate]
+[experiment.settings.lock_in.sample_rate]
 default = 16
 choices = [1, 16, 128, 512]
-[experiment.settings.duration]
+[experiment.settings.lock_in.duration]
 default = 0.25
 minimum = 0
 maximum = 2
-[experiment.settings.auto_settle]
+[experiment.settings.lock_in.auto_settle]
 default = true
-[experiment.settings.settling_time_constants]
+[experiment.settings.lock_in.settling_time_constants]
 default = 0
 minimum = 0
 maximum = 10
-[experiment.settings.chopper_frequency]
+[experiment.settings.chopper.frequency]
 default = 80
 minimum = 1
 maximum = 200
 
-[experiment.leds.lamp]
+[experiment.settings.leds.lamp]
 voltage_limit = 5
-[experiment.leds.lamp.current]
+[experiment.settings.leds.lamp.current]
 default = 0
 minimum = 0
 maximum = 0.02

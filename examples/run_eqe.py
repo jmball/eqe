@@ -256,7 +256,11 @@ def main() -> None:
     role = "chopper" if args.command == "chopper" else "monochromator"
     if role not in config.system.roles:
         argument_parser.error(f"No {role} role is configured")
-    system = replace(config.system, roles={role: config.system.roles[role]})
+    system = replace(
+        config.system,
+        roles={role: config.system.roles[role]},
+        led_driver_names=(),
+    )
     instruments = build_instruments(system)
     with InstrumentSession(instruments):
         if args.command == "chopper":

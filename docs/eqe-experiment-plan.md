@@ -10,6 +10,11 @@ implementation lives in src/eqe/experiment/. See eqe-experiment.md for usage.
   global, not per slot.
 - Installation configuration and runtime requests are separate objects. Resolve
   defaults and validate requests before enabling outputs; save resolved settings.
+- Experiment settings are grouped under experiment.settings.lock_in, converter,
+  monochromator, chopper, and leds. Fixed setup values are scalars; variable
+  settings have default/limit tables. roles.led_drivers declares the LED collection.
+  Instruments normally inherit their driver identifier from their resource;
+  this inference does not imply settings inheritance between TOML tables.
 - TOML maps logical slots to multiplexor selections. Runtime supplies ordered
   DUT-name/slot pairs. Names are not installation configuration except for named
   reference detectors. A matching reference name identifies a reference scan.

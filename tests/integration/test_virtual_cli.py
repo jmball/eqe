@@ -31,8 +31,12 @@ class VirtualCLITests(unittest.TestCase):
         self.config_path = self.directory / "setup.toml"
         shutil.copy2(ROOT / "examples/virtual-experiment.toml", self.config_path)
         shutil.copy2(
-            ROOT / "examples/reference-detector.csv",
-            self.directory / "reference-detector.csv",
+            ROOT / "examples/reference-si.csv",
+            self.directory / "reference-si.csv",
+        )
+        shutil.copy2(
+            ROOT / "examples/reference-ge.csv",
+            self.directory / "reference-ge.csv",
         )
         self.config = load_experiment_config(self.config_path)
         self.assertEqual(len(self.config.system.roles), 5)
@@ -157,3 +161,62 @@ class VirtualCLITests(unittest.TestCase):
         self._run("monochromator", "--wavelength", "550")
         self._run("chopper", "stop")
         self.assertFalse(self.config.output_directory.exists())
+
+    def test_silicon_and_germanium_reference_boundary(self) -> None:
+        """The configured Si and Ge references calibrate their wavelength ranges."""
+        self._run(
+            "scan",
+            "--experiment-folder",
+            "operator/si-ge",
+            "--dut",
+            "ref_si:left",
+            "--start-nm",
+            "1099",
+            "--stop-nm",
+            "1100",
+            "--duration",
+            "0",
+        )
+        self._run(
+            "scan",
+            "--experiment-folder",
+            "operator/si-ge",
+            "--dut",
+            "ref_ge:left",
+            "--start-nm",
+            "1100",
+            "--stop-nm",
+            "1101",
+            "--duration",
+            "0",
+        )
+        self._run(
+            "scan",
+            "--experiment-folder",
+            "operator/si-ge",
+            "--dut",
+            "boundary_sample:third",
+            "--start-nm",
+            "1099",
+            "--stop-nm",
+            "1101",
+            "--duration",
+            "0",
+        )
+
+        parent = self.config.output_directory / "operator/si-ge"
+        dut = next(parent.glob("*_boundary_sample"))
+        metadata = json.loads((dut / "metadata.json").read_text())
+        self.assertEqual(set(metadata["references"]), {"ref_si", "ref_ge"})
+        with next(dut.glob("*.eqe.tsv")).open(newline="") as stream:
+            rows = list(csv.DictReader(stream, delimiter="\t"))
+        self.assertEqual(
+            [float(row["wavelength_nm"]) for row in rows], [1099, 1100, 1101]
+        )
+        self.assertEqual(
+            [row["reference_detector"] for row in rows],
+            ["ref_si", "ref_si", "ref_ge"],
+        )
+        for row in rows:
+            self.assertTrue(math.isfinite(float(row["eqe"])))
+            self.assertGreaterEqual(float(row["eqe"]), 0.0)

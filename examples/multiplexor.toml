@@ -10,7 +10,6 @@ timeout = 5.0
 max_response_bytes = 2048
 
 [instruments.multiplexor]
-driver = "snaith_mux"
 mode = "hardware"
 resource = "multiplexor"
 [instruments.multiplexor.properties.routes.dut_a]

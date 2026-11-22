@@ -208,8 +208,13 @@ is the configuration for the named resource referenced by the instrument, or
 `None` for an adapter without a resource. `resources` is an optional mutable
 cache keyed by resource name. A factory borrows a compatible cached resource or
 creates and stores one; this lets callers share a connection across adapters.
-`build_instruments(config, *, led_driver_names=(), overrides=None)` keeps its
-existing API and supplies one cache to all selected factories.
+`build_instruments(config, *, led_driver_names=None, overrides=None)` supplies
+one cache to all selected factories. Omitting led_driver_names selects the
+collection declared by roles.led_drivers; passing an empty tuple selects none.
+Each instrument references a resource. The optional instrument driver identifier
+defaults to that resource's driver, so normal installations declare it only once
+on the resource. Explicit identifiers remain supported for adapters with distinct
+identifiers and for resource-free instruments.
 
 For standalone construction, the caller can own the cache directly:
 

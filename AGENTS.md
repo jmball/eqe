@@ -33,6 +33,7 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   Virtual roles are uncoupled and selected through the ordinary role factories.
   CLI integration tests run this configuration and inspect its saved data;
   generated demonstration files under `examples/virtual-measurements/` are ignored.
+  The example includes illustrative Si and Ge calibration CSVs and a third mux route.
 - `pyproject.toml` defines all package metadata, dependencies, the `src` layout,
   and the setuptools build backend. The package requires Python >=3.13.
 - `examples/example.py` and `examples/config.ini` illustrate an older hardware
@@ -90,6 +91,12 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   through the concrete adapter without resetting instrument settings.
   Prefer Python properties for settings and methods for actions. Unsupported
   optional attributes are absent, and fixed attributes are read-only.
+- Instruments can omit their TOML driver field when referencing a resource;
+  the parser infers it from the resource driver. roles.led_drivers declares a
+  collection of LED instrument names, selected by assembly unless overridden.
+  Experiment settings are grouped under experiment.settings by lock_in,
+  converter, monochromator, chopper, and leds. Python scan request keys remain
+  unchanged; fixed settings and variable default/limit tables are distinct.
 - Chopper cleanup preserves motion for manual alignment. Stop it explicitly.
   Experiment cleanup disables LEDs, zeros/opens bias, and returns the
   monochromator to the configured alignment wavelength, including failure paths.

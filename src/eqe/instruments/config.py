@@ -42,7 +42,10 @@ class InstrumentConfig:
     Parameters
     ----------
     driver : str
-        Name of the registered instrument driver.
+        Name of the registered instrument driver. When omitted, the parser
+        uses the referenced resource's driver; a driver is required when no
+        resource is configured. An explicit driver may select an adapter
+        different from the resource driver.
     mode : Mode
         Implementation mode expected from the driver.
     properties : Mapping[str, object]
@@ -73,11 +76,14 @@ class SystemConfig:
         Instrument configurations keyed by logical name.
     roles : Mapping[str, str]
         Singular role names mapped to configured instrument names.
+    led_driver_names : tuple of str, optional
+        Instrument names selected for the plural LED driver role.
     """
 
     resources: Mapping[str, ResourceConfig]
     instruments: Mapping[str, InstrumentConfig]
     roles: Mapping[str, str]
+    led_driver_names: tuple[str, ...] = ()
 
 
 def validate_fields(
@@ -254,13 +260,11 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
             f"instruments.{name}",
             {"driver", "mode", "properties", "defaults", "resource"},
         )
-        for required in ("driver", "mode"):
-            if required not in entry:
-                raise ValueError(
-                    f"instruments.{name} is missing required key {required!r}"
-                )
-        driver, mode_value = entry["driver"], entry["mode"]
-        if not isinstance(driver, str):
+        if "mode" not in entry:
+            raise ValueError(f"instruments.{name} is missing required key 'mode'")
+        mode_value = entry["mode"]
+        explicit_driver = entry.get("driver")
+        if explicit_driver is not None and not isinstance(explicit_driver, str):
             raise TypeError(f"instruments.{name}.driver must be str")
         if not isinstance(mode_value, str):
             raise TypeError(f"instruments.{name}.mode must be str")
@@ -273,6 +277,19 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
         resource = entry.get("resource")
         if resource is not None and not isinstance(resource, str):
             raise TypeError(f"instruments.{name}.resource must be str")
+        if resource is not None and resource not in resources:
+            raise ValueError(
+                f"instruments.{name} references unknown resource {resource!r}"
+            )
+        if explicit_driver is None:
+            if resource is None:
+                raise ValueError(
+                    f"instruments.{name} is missing required key 'driver'; "
+                    "driver can be inferred only from a configured resource"
+                )
+            driver = resources[resource].driver
+        else:
+            driver = explicit_driver
         instruments[name] = InstrumentConfig(
             driver,
             mode,
@@ -282,6 +299,7 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
         )
 
     roles: dict[str, str] = {}
+    led_driver_names: tuple[str, ...] = ()
     allowed_roles = {
         "lock_in_amplifier",
         "monochromator",
@@ -290,6 +308,17 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
         "multiplexor",
     }
     for role, instrument in role_table.items():
+        if role == "led_drivers":
+            if not isinstance(instrument, list):
+                raise TypeError("roles.led_drivers must be a list of instrument names")
+            if any(not isinstance(name, str) for name in instrument):
+                raise TypeError("roles.led_drivers entries must be instrument names")
+            if len(instrument) != len(set(instrument)):
+                raise ValueError(
+                    "roles.led_drivers must contain unique instrument names"
+                )
+            led_driver_names = tuple(instrument)
+            continue
         if role not in allowed_roles:
             raise ValueError(
                 f"unknown role {role!r}; expected one of {', '.join(sorted(allowed_roles))}"
@@ -306,11 +335,17 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
     for role, name in roles.items():
         if name not in instruments:
             raise ValueError(f"roles.{role} references unknown instrument {name!r}")
+    for name in led_driver_names:
+        if name not in instruments:
+            raise ValueError(
+                f"roles.led_drivers references unknown instrument {name!r}"
+            )
 
     return SystemConfig(
         MappingProxyType(resources),
         MappingProxyType(instruments),
         MappingProxyType(roles),
+        led_driver_names,
     )
 
 

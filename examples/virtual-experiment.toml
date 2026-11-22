@@ -8,6 +8,7 @@ lock_in_amplifier = "lock_in"
 current_to_voltage_converter = "converter"
 chopper = "chopper"
 multiplexor = "multiplexor"
+led_drivers = ["bias_light", "bias_light_2", "bias_light_3"]
 
 [resources.monochromator]
 driver = "virtual_sp2150"
@@ -41,7 +42,6 @@ host = "virtual-multiplexor"
 slots = ["A"]
 
 [instruments.monochromator]
-driver = "virtual_sp2150"
 mode = "virtual"
 resource = "monochromator"
 [instruments.monochromator.properties]
@@ -49,35 +49,30 @@ grating_thresholds = []
 filter_thresholds = []
 
 [instruments.lock_in]
-driver = "virtual_sr830"
 mode = "virtual"
 resource = "lock_in"
 [instruments.lock_in.properties]
 max_record_samples = 16383
 
 [instruments.bias_light]
-driver = "virtual_dp800"
 mode = "virtual"
 resource = "led_supply"
 [instruments.bias_light.properties]
 channel = 1
 
 [instruments.bias_light_2]
-driver = "virtual_dp800"
 mode = "virtual"
 resource = "led_supply"
 [instruments.bias_light_2.properties]
 channel = 2
 
 [instruments.bias_light_3]
-driver = "virtual_dp800"
 mode = "virtual"
 resource = "led_supply"
 [instruments.bias_light_3.properties]
 channel = 3
 
 [instruments.converter]
-driver = "virtual_keithley_2400"
 mode = "virtual"
 resource = "converter"
 [instruments.converter.properties]
@@ -85,7 +80,6 @@ shunt_resistance = 1000.0
 current_compliance = 0.01
 
 [instruments.chopper]
-driver = "virtual_thorlabs_mc2000b"
 mode = "virtual"
 resource = "chopper"
 [instruments.chopper.properties]
@@ -98,7 +92,6 @@ expected_reference = "internal_outer"
 expected_reference_output = "target"
 
 [instruments.multiplexor]
-driver = "virtual_snaith_mux"
 mode = "virtual"
 resource = "multiplexor"
 [instruments.multiplexor.properties.routes.dut_a]
@@ -107,13 +100,31 @@ pixel = 1
 [instruments.multiplexor.properties.routes.dut_b]
 slot = "A"
 pixel = 2
+[instruments.multiplexor.properties.routes.dut_c]
+slot = "A"
+pixel = 3
 
 [experiment]
 output_directory = "virtual-measurements"
 reference_measurement_directory = "virtual-measurements"
-default_wavelength = 550.0
 
-[experiment.lock_in]
+[experiment.references.ref_si]
+calibration_file = "reference-si.csv"
+# Illustrative calibration data only; replace with measured detector EQE before use.
+[experiment.references.ref_ge]
+calibration_file = "reference-ge.csv"
+
+[[experiment.intervals]]
+start_nm = 300.0
+stop_nm = 1100.0
+detector = "ref_si"
+
+[[experiment.intervals]]
+start_nm = 1100.0
+stop_nm = 1500.0
+detector = "ref_ge"
+
+[experiment.settings.lock_in]
 input_mode = "differential"
 input_coupling = "ac"
 input_grounding = "floating"
@@ -121,46 +132,7 @@ reference_source = "external"
 harmonic = 1
 synchronous_filter_enabled = false
 
-[experiment.converter]
-remote_sense = true
-
-[experiment.references.ref_si]
-calibration_file = "reference-detector.csv"
-# A second detector can be configured with its own calibration file and
-# wavelength intervals, for example:
-# [experiment.references.ref_si_alt]
-# calibration_file = "reference-detector-alt.csv"
-# [[experiment.intervals]]
-# start_nm = 350.0
-# stop_nm = 700.0
-# detector = "ref_si_alt"
-
-[[experiment.intervals]]
-start_nm = 350.0
-stop_nm = 1100.0
-detector = "ref_si"
-
-[experiment.settings.bias]
-default = 0.0
-minimum = -1.0
-maximum = 1.0
-
-[experiment.settings.start_nm]
-default = 500.0
-minimum = 350.0
-maximum = 1100.0
-
-[experiment.settings.stop_nm]
-default = 501.0
-minimum = 350.0
-maximum = 1100.0
-
-[experiment.settings.step_nm]
-default = 1.0
-minimum = 0.1
-maximum = 750.0
-
-[experiment.settings.time_constant]
+[experiment.settings.lock_in.time_constant]
 default = 0.01
 choices = [
     0.00001, 0.00003, 0.0001, 0.0003,
@@ -170,48 +142,74 @@ choices = [
     1000.0, 3000.0, 10000.0, 30000.0,
 ]
 
-[experiment.settings.filter_order]
+[experiment.settings.lock_in.filter_order]
 default = 1
 choices = [1, 2, 3, 4]
 
-[experiment.settings.sample_rate]
+[experiment.settings.lock_in.sample_rate]
 default = 128.0
 choices = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0]
 
-[experiment.settings.duration]
+[experiment.settings.lock_in.duration]
 default = 0.02
 minimum = 0.0
 maximum = 262128.0
 
-[experiment.settings.auto_settle]
+[experiment.settings.lock_in.auto_settle]
 default = true
 
-[experiment.settings.settling_time_constants]
+[experiment.settings.lock_in.settling_time_constants]
 minimum = 0.0
 maximum = 100.0
 
-[experiment.settings.chopper_frequency]
+[experiment.settings.converter]
+remote_sense = true
+
+[experiment.settings.converter.bias]
+default = 0.0
+minimum = -1.0
+maximum = 1.0
+
+[experiment.settings.monochromator]
+default_wavelength = 550.0
+
+[experiment.settings.monochromator.start_nm]
+default = 500.0
+minimum = 300.0
+maximum = 1500.0
+
+[experiment.settings.monochromator.stop_nm]
+default = 501.0
+minimum = 300.0
+maximum = 1500.0
+
+[experiment.settings.monochromator.step_nm]
+default = 1.0
+minimum = 0.1
+maximum = 1200.0
+
+[experiment.settings.chopper.frequency]
 default = 137.0
 minimum = 20.0
 maximum = 1000.0
 
-[experiment.leds.bias_light]
+[experiment.settings.leds.bias_light]
 voltage_limit = 5.0
-[experiment.leds.bias_light.current]
+[experiment.settings.leds.bias_light.current]
 default = 0.0
 minimum = 0.0
 maximum = 0.02
 
-[experiment.leds.bias_light_2]
+[experiment.settings.leds.bias_light_2]
 voltage_limit = 5.0
-[experiment.leds.bias_light_2.current]
+[experiment.settings.leds.bias_light_2.current]
 default = 0.0
 minimum = 0.0
 maximum = 0.02
 
-[experiment.leds.bias_light_3]
+[experiment.settings.leds.bias_light_3]
 voltage_limit = 5.0
-[experiment.leds.bias_light_3.current]
+[experiment.settings.leds.bias_light_3.current]
 default = 0.0
 minimum = 0.0
 maximum = 0.02
@@ -220,3 +218,4 @@ maximum = 0.02
 [experiment.slots]
 left = "dut_a"
 right = "dut_b"
+third = "dut_c"

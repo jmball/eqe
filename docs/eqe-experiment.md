@@ -30,14 +30,40 @@ Paths in experiment are relative to that file. The experiment table contains:
 | --- | --- |
 | output_directory | Parent of runtime experiment folders |
 | reference_measurement_directory | Recursive search root for measured references |
-| default_wavelength | Alignment wavelength after scans; defaults to 550 nm |
+| settings.monochromator.default_wavelength | Alignment wavelength after scans; defaults to 550 nm |
 | slots | Logical slot names mapped to configured multiplexor route names |
 | references.NAME.calibration_file | Detector EQE calibration CSV |
 | intervals | Ordered inclusive start_nm/stop_nm/detector assignments |
-| settings | Defaults and limits for runtime measurement settings |
-| leds.NAME | Fixed voltage_limit in volts and current setting in amperes |
-| lock_in | Explicit TOML-only input/reference/synchronous-filter settings |
-| converter | Explicit TOML-only coupling and remote_sense settings |
+| settings | Fixed settings, defaults, and limits grouped by role |
+| settings.leds.NAME | Fixed voltage_limit in volts and current setting in amperes |
+| settings.lock_in | Explicit TOML-only input/reference/synchronous-filter settings |
+| settings.converter | Explicit TOML-only coupling and remote_sense settings |
+
+In TOML, runtime setting tables belong to lock_in, converter, monochromator,
+chopper, or leds beneath experiment.settings. For example:
+
+```toml
+[experiment.settings.lock_in.filter_order]
+default = 1
+choices = [1, 2, 3, 4]
+
+[experiment.settings.chopper.frequency]
+default = 137.0
+minimum = 20.0
+maximum = 1000.0
+
+[experiment.settings.leds.bias_light]
+voltage_limit = 5.0
+[experiment.settings.leds.bias_light.current]
+default = 0.0
+minimum = 0.0
+maximum = 0.02
+```
+
+The Python ScanRequest fields and CLI option names are unchanged; the loader
+resolves the role-grouped TOML into those existing request fields. Fixed input
+settings such as input_coupling are scalar values under settings.lock_in, whereas
+caller-variable settings have default/limit tables.
 
 Runtime settings are bias (V), start_nm, stop_nm, step_nm, time_constant (s),
 filter_order, sample_rate (samples/s), duration (s), auto_settle,
@@ -79,7 +105,7 @@ from eqe.instruments import InstrumentSession, build_instruments
 config = load_experiment_config("setup.toml")
 instruments = build_instruments(config.system, led_driver_names=config.leds)
 request = ScanRequest(
-    samples=(Sample("ref_si", "left"), Sample("cell_a", "right")),
+    samples=(Sample("ref_si", "left"), Sample("cell_a", "third")),
     experiment_folder="alice/experiment_a",
     settings={"start_nm": 400, "stop_nm": 700, "step_nm": 10, "duration": 2},
     led_currents={"bias_light": 0.01},
@@ -131,10 +157,14 @@ The all-virtual sample uses the same production CLI as a hardware scan:
 ```sh
 .venv/bin/python examples/run_eqe.py \
   --config examples/virtual-experiment.toml scan \
-  --experiment-folder demo --dut ref_si:left --dut sample:right
+  --experiment-folder demo --dut ref_si:left --dut sample:third
 ```
 
 It first records `ref_si`, then measures `sample` against that reference. The
+default 500–501 nm range uses Si. Ge is explicitly configured for 1100–1500 nm;
+measure ref_ge under that name before requesting DUT wavelengths needing Ge.
+The supplied reference-si.csv and reference-ge.csv contain illustrative values,
+not manufacturer calibrations. The
 resulting `.ref.tsv`, `.eqe.tsv`, sample records, metadata, and copied reference
 files are placed beneath `examples/virtual-measurements/demo/`. The TOML uses a
 positive duration for regular records; pass `--duration 0` for a one-shot X/Y
@@ -143,21 +173,37 @@ this configuration because every configured role is virtual. Do not use those
 alignment commands with a hardware configuration unless the hardware operation
 is intended.
 
-The virtual file puts roles first as a navigation aid. TOML tables do not inherit
+The virtual file puts roles first as a navigation aid. The led_drivers role is
+a collection of independently controlled instrument names, rather than a single
+controller. build_instruments() uses this configured selection by default.
+Explicit led_driver_names still permits a caller to choose a subset. TOML tables do not inherit
 from roles: the map links each experiment role to a named instruments entry,
 which in turn borrows a named resources entry. Forward references are allowed,
 so moving tables does not change their meaning.
 
 Three logical LEDs share the virtual DP800 resource on channels 1, 2, and 3.
 Their voltage_limit values are fixed installation settings. Each
-experiment.leds.NAME.current table defines default, minimum, and maximum in
+experiment.settings.leds.NAME.current table defines default, minimum, and maximum in
 amperes. The CLI exposes independent --led-NAME-current options. SR830
 time_constant choices are listed explicitly in seconds; values between those
 choices are not supported even when within the smallest and largest values.
 
 The experiment.slots table maps runtime positions to multiplexor route names.
-For example, --dut sample:left uses experiment.slots.left = "dut_a", then
-instruments.multiplexor.properties.routes.dut_a selects physical slot A, pixel 1.
+For example, --dut sample:left is resolved by two ordinary dictionary lookups:
+
+```toml
+[experiment.slots]
+left = "dut_a"
+
+[instruments.multiplexor.properties.routes.dut_a]
+slot = "A"
+pixel = 1
+```
+
+The experiment translates left to the route name dut_a and assigns that name
+as the multiplexor selection. The concrete adapter looks up dut_a in its routes,
+then calls the native driver to deselect all routes and select_pixel("A", 1).
+The word dut_a is an arbitrary route key; nothing decodes its spelling into A/1.
 These are two separate meanings of slot: left is an experiment position; A is
 the controller's physical slot identifier. The runtime sample name is used for
 file naming and reference-detector identification, not electrical routing.
@@ -167,23 +213,24 @@ physical runs. Add one named reference per detector and assign wavelength ranges
 
 ```toml
 [experiment.references.ref_si]
-calibration_file = "silicon-eqe.csv"
+calibration_file = "reference-si.csv"
 
-[experiment.references.ref_ir]
-calibration_file = "infrared-eqe.csv"
+[experiment.references.ref_ge]
+calibration_file = "reference-ge.csv"
 
 [[experiment.intervals]]
-start_nm = 350.0
-stop_nm = 700.0
+start_nm = 300.0
+stop_nm = 1100.0
 detector = "ref_si"
 
 [[experiment.intervals]]
-start_nm = 700.0
-stop_nm = 1100.0
-detector = "ref_ir"
+start_nm = 1100.0
+stop_nm = 1500.0
+detector = "ref_ge"
 ```
 
-Replace the example's reference/interval definitions when using this arrangement.
+The virtual configuration includes this arrangement with illustrative data.
+For physical measurements, replace those values with actual calibration data.
 Each CSV contains wavelength_nm and fractional eqe values covering its assigned
 range. Measure each reference under its configured name before measuring a DUT
 that needs it, using its actual slot. The newest measured scan for each selected

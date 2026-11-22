@@ -187,7 +187,7 @@ class Instruments:
 def build_instruments(
     config: SystemConfig,
     *,
-    led_driver_names: Iterable[str] = (),
+    led_driver_names: Iterable[str] | None = None,
     overrides: Mapping[str, Mapping[str, object]] | None = None,
 ) -> Instruments:
     """Assemble selected roles and LEDs using the explicit per-role factories.
@@ -200,8 +200,9 @@ def build_instruments(
     ----------
     config : SystemConfig
         Parsed resources, instruments, and singular role selections.
-    led_driver_names : iterable of str, optional
-        Logical LED output names selected in addition to the singular roles.
+    led_driver_names : iterable of str or None, optional
+        LED output names selected in addition to singular roles. None uses the
+        names in config; an explicit empty iterable selects no LED outputs.
     overrides : mapping, optional
         Per-instrument settings merged over defaults without being applied.
 
@@ -217,7 +218,9 @@ def build_instruments(
     TypeError
         If resource types or construction properties are incompatible.
     """
-    names = list(led_driver_names)
+    names = list(
+        config.led_driver_names if led_driver_names is None else led_driver_names
+    )
     if len(names) != len(set(names)):
         raise ValueError("Duplicate LED selections")
     selected: dict[str, str] = {}

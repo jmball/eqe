@@ -43,9 +43,87 @@ class ParseConfigTests(unittest.TestCase):
             cast(Any, config.roles)["current_to_voltage_converter"] = "other"
 
     def test_requires_explicit_instrument_mode(self):
-        """Require each configured instrument to specify its mode."""
+        """Require mode even when an instrument driver can be inferred."""
         with self.assertRaisesRegex(ValueError, "mode"):
-            parse_config({"instruments": {"x": {"driver": "fake"}}})
+            parse_config(
+                {
+                    "resources": {"shared": {"driver": "fake_resource"}},
+                    "instruments": {"x": {"resource": "shared"}},
+                }
+            )
+
+    def test_infers_driver_for_shared_resource_instruments(self):
+        """Infer the resource driver for several logical instruments sharing one resource."""
+        config = parse_config(
+            {
+                "resources": {"controller": {"driver": "usb"}},
+                "instruments": {
+                    f"led_{channel}": {
+                        "mode": "hardware",
+                        "resource": "controller",
+                        "properties": {"channel": channel},
+                    }
+                    for channel in (1, 2, 3)
+                },
+            }
+        )
+        self.assertEqual(
+            [config.instruments[f"led_{channel}"].driver for channel in (1, 2, 3)],
+            ["usb", "usb", "usb"],
+        )
+
+    def test_explicit_driver_overrides_resource_driver(self):
+        """Keep an explicit adapter choice when it differs from the resource driver."""
+        config = parse_config(
+            {
+                "resources": {"controller": {"driver": "usb"}},
+                "instruments": {
+                    "lockin": {
+                        "driver": "sr830",
+                        "mode": "hardware",
+                        "resource": "controller",
+                    }
+                },
+            }
+        )
+        self.assertEqual(config.instruments["lockin"].driver, "sr830")
+
+    def test_driver_is_required_without_resource(self):
+        """Require a driver when no resource can supply the default."""
+        with self.assertRaisesRegex(ValueError, "driver.*inferred only"):
+            parse_config({"instruments": {"x": {"mode": "hardware"}}})
+
+    def test_missing_resource_fails_before_driver_inference(self):
+        """Report an unknown referenced resource instead of masking it as a missing driver."""
+        with self.assertRaisesRegex(ValueError, "unknown resource"):
+            parse_config(
+                {"instruments": {"x": {"mode": "hardware", "resource": "missing"}}}
+            )
+
+    def test_parses_led_driver_collection_and_validates_references(self):
+        """Parse unique LED names separately from singular role assignments."""
+        config = parse_config(
+            {
+                "instruments": {
+                    "blue": {"driver": "fake", "mode": "virtual"},
+                    "white": {"driver": "fake", "mode": "virtual"},
+                },
+                "roles": {"led_drivers": ["blue", "white"]},
+            }
+        )
+        self.assertEqual(config.led_driver_names, ("blue", "white"))
+        self.assertEqual(config.roles, {})
+        with self.assertRaisesRegex(ValueError, "unique"):
+            parse_config(
+                {
+                    "instruments": {"blue": {"driver": "fake", "mode": "virtual"}},
+                    "roles": {"led_drivers": ["blue", "blue"]},
+                }
+            )
+        with self.assertRaisesRegex(ValueError, "unknown instrument"):
+            parse_config({"roles": {"led_drivers": ["missing"]}})
+        with self.assertRaisesRegex(TypeError, "list of instrument names"):
+            parse_config({"roles": {"led_drivers": "blue"}})
 
     def test_rejects_unknown_keys_and_roles(self):
         """Reject unknown configuration keys and role names."""

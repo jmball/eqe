@@ -30,34 +30,34 @@ reference_measurement_directory = "refs"
 left = "A"
 right = "B"
 
-[experiment.settings.bias]
+[experiment.settings.converter.bias]
 default = 0
 minimum = -5
 maximum = 5
-[experiment.settings.start_nm]
+[experiment.settings.monochromator.start_nm]
 default = 300
 minimum = 200
-[experiment.settings.stop_nm]
+[experiment.settings.monochromator.stop_nm]
 default = 301
 maximum = 1000
-[experiment.settings.step_nm]
+[experiment.settings.monochromator.step_nm]
 default = 0.3
 minimum = 0.1
-[experiment.settings.time_constant]
+[experiment.settings.lock_in.time_constant]
 default = 1
-[experiment.settings.filter_order]
+[experiment.settings.lock_in.filter_order]
 default = 2
-[experiment.settings.sample_rate]
+[experiment.settings.lock_in.sample_rate]
 default = 10
-[experiment.settings.duration]
+[experiment.settings.lock_in.duration]
 default = 0
 minimum = 0
 maximum = 262128
-[experiment.settings.auto_settle]
+[experiment.settings.lock_in.auto_settle]
 default = true
-[experiment.settings.settling_time_constants]
+[experiment.settings.lock_in.settling_time_constants]
 minimum = 0
-[experiment.settings.chopper_frequency]
+[experiment.settings.chopper.frequency]
 default = 100
 """,
             encoding="utf-8",
@@ -133,6 +133,34 @@ default = 100
         """Parse only instrument tables through the existing system parser."""
         config = load_experiment_config(self.path)
         self.assertIsNotNone(config.system)
+
+    def test_grouped_settings_map_to_canonical_request_keys(self) -> None:
+        """Nested role settings retain the flat scan request key names."""
+        config = load_experiment_config(self.path)
+        self.assertEqual(config.limits["filter_order"].default, 2)
+        self.assertEqual(config.limits["chopper_frequency"].default, 100)
+        self.assertEqual(config.limits["start_nm"].default, 300)
+
+    def test_rejects_old_flat_setting_and_unknown_group_fields(self) -> None:
+        """Reject deprecated flat keys and misspelled grouped setting names."""
+        flat = self.path.read_text(encoding="utf-8").replace(
+            "[experiment.settings.lock_in.filter_order]",
+            "[experiment.settings.filter_order]",
+        )
+        self.path.write_text(flat, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "unknown settings groups"):
+            load_experiment_config(self.path)
+
+        grouped = flat.replace(
+            "[experiment.settings.filter_order]",
+            "[experiment.settings.lock_in.filter_order]",
+        ).replace(
+            "[experiment.settings.lock_in.filter_order]\ndefault = 2",
+            "[experiment.settings.lock_in.filter_order]\ndefault = 2\n[experiment.settings.lock_in]\nfilter_oder = 3",
+        )
+        self.path.write_text(grouped, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "unknown settings.lock_in fields"):
+            load_experiment_config(self.path)
 
 
 if __name__ == "__main__":

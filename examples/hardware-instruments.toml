@@ -28,7 +28,6 @@ driver = "keithley_2400"
 resource_name = "GPIB0::24::INSTR"
 
 [instruments.monochromator]
-driver = "acton_sp2150"
 mode = "hardware"
 resource = "monochromator"
 [instruments.monochromator.properties]
@@ -36,21 +35,18 @@ grating_thresholds = []
 filter_thresholds = []
 
 [instruments.lock_in]
-driver = "srs_sr830"
 mode = "hardware"
 resource = "lock_in"
 [instruments.lock_in.properties]
 max_record_samples = 16383
 
 [instruments.bias_light]
-driver = "rigol_dp800"
 mode = "hardware"
 resource = "led_supply"
 [instruments.bias_light.properties]
 channel = 1
 
 [instruments.converter]
-driver = "keithley_2400"
 mode = "hardware"
 resource = "bias_source"
 [instruments.converter.properties]
@@ -59,7 +55,6 @@ shunt_resistance = 1000.0
 current_compliance = 0.01
 
 [instruments.chopper]
-driver = "thorlabs_mc2000b"
 mode = "hardware"
 resource = "chopper"
 [instruments.chopper.properties]

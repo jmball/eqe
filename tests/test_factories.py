@@ -11,8 +11,9 @@ from eqe.instruments.adapters.keithley2400 import Keithley2400Resource
 from eqe.instruments.adapters.mc2000b import MC2000BResource
 from eqe.instruments.adapters.sp2150 import SP2150Resource, VirtualSP2150Resource
 from eqe.instruments.adapters.sr830 import SR830Resource, VirtualSR830Resource
+from eqe.instruments.assembly import build_instruments
 from eqe.instruments.base import Resource
-from eqe.instruments.config import InstrumentConfig, Mode, ResourceConfig
+from eqe.instruments.config import InstrumentConfig, Mode, ResourceConfig, parse_config
 from eqe.instruments.factories import (
     _shared_resource,
     create_chopper,
@@ -275,6 +276,36 @@ class FactoryDispatchTests(unittest.TestCase):
                 instrument("rigol_dp800", properties={"channel": "1"}),
                 resource_config("rigol_dp800"),
             )
+
+    def test_build_uses_configured_led_names_by_default(self):
+        """Select the configured three-channel LED group unless explicitly overridden."""
+        config = parse_config(
+            {
+                "resources": {
+                    "supply": {
+                        "driver": "virtual_dp800",
+                        "properties": {"resource_name": "virtual-supply"},
+                    }
+                },
+                "instruments": {
+                    f"led_{channel}": {
+                        "mode": "virtual",
+                        "resource": "supply",
+                        "properties": {"channel": channel},
+                    }
+                    for channel in (1, 2, 3)
+                },
+                "roles": {"led_drivers": ["led_1", "led_2", "led_3"]},
+            }
+        )
+        selected = build_instruments(config)
+        self.assertEqual(set(selected.led_drivers), {"led_1", "led_2", "led_3"})
+        self.assertEqual(len(selected.resources), 1)
+        self.assertIs(
+            selected.adapters["led_1"].resource,
+            selected.adapters["led_3"].resource,
+        )
+        self.assertEqual(build_instruments(config, led_driver_names=()).led_drivers, {})
 
 
 if __name__ == "__main__":

@@ -19,6 +19,29 @@ adapters read the driver's public pixel map for route validation. None of these
 operations connects to hardware. Shared resource instances are cached by resource name, and a cached
 resource must have the class expected by the selected factory branch.
 
+The three configuration layers have distinct responsibilities:
+
+- A resource owns one native driver instance and its connection arguments.
+- An instrument is an adapter borrowing that resource, such as one DP800 channel.
+- A role selects the instrument used by the experiment. led_drivers selects a
+  collection of named LED instruments; the other roles each select one instrument.
+
+For example, three LED instruments share one resource and one connection:
+
+```text
+roles.led_drivers
+  -> instruments.bias_light   (channel 1) -> resources.led_supply
+  -> instruments.bias_light_2 (channel 2) -> resources.led_supply
+  -> instruments.bias_light_3 (channel 3) -> resources.led_supply
+```
+
+The resource's driver chooses its controller implementation. An instrument
+references that resource by name; its driver field is optional and defaults to
+the resource's driver. The selected role determines which adapter factory is
+used. An explicit instrument driver remains available when a distinct adapter
+identifier is required. The examples omit repeated instrument driver fields.
+Mode remains explicit to distinguish virtual and hardware operation.
+
 | Resource / adapter identifier | Role | Adapter | Main configuration |
 | --- | --- | --- | --- |
 | `acton_sp2150` | `monochromator` | SP-2150 wavelength, grating, and filter control | Optional `grating_thresholds` and `filter_thresholds`, in nm |

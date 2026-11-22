@@ -379,14 +379,10 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
     allowed = {
         "output_directory",
         "reference_measurement_directory",
-        "default_wavelength",
         "slots",
         "references",
         "intervals",
         "settings",
-        "leds",
-        "lock_in",
-        "converter",
     }
     if exp.keys() - allowed:
         raise ValueError(
@@ -442,29 +438,79 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
             raise ValueError(f"invalid reference interval {i}")
         intervals.append(ReferenceInterval(start, stop, entry["detector"]))
     settings_raw = _table(exp.get("settings", {}), "experiment.settings")
-    names = {
-        "bias",
-        "start_nm",
-        "stop_nm",
-        "step_nm",
+    allowed_groups = {"lock_in", "converter", "monochromator", "chopper", "leds"}
+    if settings_raw.keys() - allowed_groups:
+        raise ValueError(
+            f"unknown settings groups: {', '.join(sorted(settings_raw.keys() - allowed_groups))}"
+        )
+
+    def group(name: str, allowed_fields: set[str]) -> Mapping[str, object]:
+        """Return a settings group after rejecting unsupported fields."""
+        raw_group = _table(settings_raw.get(name, {}), f"settings.{name}")
+        if raw_group.keys() - allowed_fields:
+            raise ValueError(
+                f"unknown settings.{name} fields: "
+                f"{', '.join(sorted(raw_group.keys() - allowed_fields))}"
+            )
+        return raw_group
+
+    limits: dict[str, Setting] = {}
+
+    def add_setting(
+        raw_group: Mapping[str, object],
+        field_name: str,
+        canonical: str,
+        *,
+        allow_default: bool = False,
+    ) -> None:
+        """Parse a grouped runtime setting into the legacy request key."""
+        if field_name in raw_group:
+            limits[canonical] = _setting(
+                raw_group[field_name],
+                f"settings.{canonical}",
+                allow_default=allow_default,
+            )
+
+    lock_raw = group(
+        "lock_in",
+        {
+            "input_mode",
+            "input_coupling",
+            "input_grounding",
+            "reference_source",
+            "harmonic",
+            "synchronous_filter_enabled",
+            "time_constant",
+            "filter_order",
+            "sample_rate",
+            "duration",
+            "auto_settle",
+            "settling_time_constants",
+        },
+    )
+    for field_name in (
         "time_constant",
         "filter_order",
         "sample_rate",
         "duration",
-        "settling_time_constants",
         "auto_settle",
-        "chopper_frequency",
-    }
-    if settings_raw.keys() - names:
-        raise ValueError(
-            f"unknown settings: {', '.join(sorted(settings_raw.keys() - names))}"
+        "settling_time_constants",
+    ):
+        add_setting(
+            lock_raw,
+            field_name,
+            field_name,
+            allow_default=field_name == "settling_time_constants",
         )
-    limits = {
-        name: _setting(
-            value, f"settings.{name}", allow_default=name == "settling_time_constants"
-        )
-        for name, value in settings_raw.items()
-    }
+    converter_raw = group("converter", {"coupling", "remote_sense", "bias"})
+    add_setting(converter_raw, "bias", "bias")
+    mono_raw = group(
+        "monochromator", {"default_wavelength", "start_nm", "stop_nm", "step_nm"}
+    )
+    for field_name in ("start_nm", "stop_nm", "step_nm"):
+        add_setting(mono_raw, field_name, field_name)
+    chopper_raw = group("chopper", {"frequency"})
+    add_setting(chopper_raw, "frequency", "chopper_frequency")
     for name in {
         "bias",
         "start_nm",
@@ -485,8 +531,8 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
     if "bias" in limits and limits["bias"].default is None:
         limits["bias"] = Setting(0)
     leds: dict[str, LEDSettings] = {}
-    for name, value in _table(exp.get("leds", {}), "experiment.leds").items():
-        entry = _table(value, f"experiment.leds.{name}")
+    for name, value in _table(settings_raw.get("leds", {}), "settings.leds").items():
+        entry = _table(value, f"settings.leds.{name}")
         if entry.keys() != {"voltage_limit", "current"}:
             raise ValueError(f"LED {name} requires voltage_limit and current")
         voltage_limit = _finite(entry["voltage_limit"], f"leds.{name}.voltage_limit")
@@ -497,40 +543,29 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
             current = Setting(current.default, 0, current.maximum, current.choices)
         leds[name] = LEDSettings(voltage_limit, current)
 
-    def string_settings(key: str, allowed_keys: set[str]) -> Mapping[str, object]:
-        """Validate and freeze one instrument setup table.
-
-        Parameters
-        ----------
-        key : str
-            Experiment table name.
-        allowed_keys : set of str
-            Permitted setup fields.
-
-        Returns
-        -------
-        Mapping[str, object]
-            Read-only setup values.
-        """
-        result = dict(_table(exp.get(key, {}), f"experiment.{key}"))
-        if result.keys() - allowed_keys:
-            raise ValueError(f"unknown {key} settings")
-        return MappingProxyType(result)
-
-    lock = string_settings(
-        "lock_in",
-        {
+    lock_fixed = {
+        key: lock_raw[key]
+        for key in (
             "input_mode",
             "input_coupling",
             "input_grounding",
             "reference_source",
             "harmonic",
             "synchronous_filter_enabled",
-        },
+        )
+        if key in lock_raw
+    }
+    converter = MappingProxyType(
+        {
+            key: converter_raw[key]
+            for key in ("coupling", "remote_sense")
+            if key in converter_raw
+        }
     )
-    converter = string_settings("converter", {"coupling", "remote_sense"})
+    lock = MappingProxyType(lock_fixed)
     default_wave = _finite(
-        exp.get("default_wavelength", 550), "experiment.default_wavelength"
+        mono_raw.get("default_wavelength", 550),
+        "settings.monochromator.default_wavelength",
     )
     return ExperimentConfig(
         system,
