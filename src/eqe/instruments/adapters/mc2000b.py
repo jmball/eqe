@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from math import isfinite
+from math import isfinite, ulp
 from numbers import Real
 from typing import TYPE_CHECKING, Any, cast
 
@@ -97,6 +97,13 @@ class MC2000BChopper(Chopper):
             )
         self._optical_frequency_ratio = float(optical_frequency_ratio)
         super().__init__(name, mode, resource=resource)
+        frequency_range = self._expected_blade.frequency_range
+        if frequency_range is not None:
+            self.update_attribute(
+                "frequency",
+                minimum=frequency_range[0] * self._optical_frequency_ratio,
+                maximum=frequency_range[1] * self._optical_frequency_ratio,
+            )
 
     @property
     def resource(self) -> DriverResource[MC2000B | VirtualMC2000B]:
@@ -176,13 +183,24 @@ class MC2000BChopper(Chopper):
         Parameters
         ----------
         value : float
-            Requested optical modulation frequency in hertz.
+            Requested optical modulation frequency in hertz. The mapped internal
+            frequency must be accepted by the native driver. Conversion roundoff
+            within two floating-point steps of an integer is normalized; other
+            fractional values are left for the driver to reject.
         """
         driver = self._driver()
         self._validate_frequency_mode(driver)
         if value <= 0:
             raise ValueError("Optical modulation frequency must be positive")
-        driver.frequency = float(value) / self._optical_frequency_ratio
+        # The native setter validates integer Hz and blade-specific limits.
+        # Keep optical units here and let native validation reject values that
+        # cannot map to a supported internal frequency.
+        internal_frequency = float(value) / self._optical_frequency_ratio
+        if isfinite(internal_frequency):
+            nearest = round(internal_frequency)
+            if abs(internal_frequency - nearest) <= 2 * ulp(internal_frequency):
+                internal_frequency = float(nearest)
+        driver.frequency = internal_frequency
 
     @instrument_attribute(bool, optional=True)
     def enabled(self) -> bool:

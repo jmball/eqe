@@ -85,6 +85,55 @@ class FakeVisa:
         return self.response(command).split(",")
 
 
+class EchoedChopperVisa(FakeVisa):
+    """Supply firmware-style echoed MC2000B frames through write/read calls.
+
+    Parameters
+    ----------
+    response : callable
+        Reply payload for each command, excluding its echo and prompt. An
+        embedded greater-than sign splits the response into separate VISA reads.
+    """
+
+    def __init__(self, response: Callable[[str], str]) -> None:
+        super().__init__(response)
+        self._chunks: list[str] = []
+        self.resource.read.side_effect = self.read
+
+    def write(self, command: str, *args: Any, **kwargs: Any) -> int:
+        """Record a command and queue its echo and payload as VISA read chunks.
+
+        Parameters
+        ----------
+        command : str
+            Command sent by the native driver.
+        *args, **kwargs : object
+            Additional transport options accepted by the fake resource.
+
+        Returns
+        -------
+        int
+            Number of command characters written.
+        """
+        count = super().write(command, *args, **kwargs)
+        payload = self.response(command)
+        frame = f" {command}\r" + (f"{payload}\r" if payload else "")
+        self._chunks.extend(frame.split(">"))
+        return count
+
+    def read(self) -> str:
+        """Return the next chunk with the VISA greater-than terminator removed.
+
+        Returns
+        -------
+        str
+            One queued fragment of the echoed response.
+        """
+        if not self._chunks:
+            raise RuntimeError("No queued chopper response")
+        return self._chunks.pop(0)
+
+
 class FakeSocket:
     """Supply prompt-delimited TCP responses for the native SnaithMux driver.
 

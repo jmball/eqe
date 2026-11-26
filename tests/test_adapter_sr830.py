@@ -1,7 +1,8 @@
 """Hardware-free tests for the SR830 lock-in adapter."""
 
+import sys
 import unittest
-from enum import IntEnum
+from enum import IntEnum, IntFlag
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 from unittest.mock import patch
@@ -74,10 +75,20 @@ class FakeLowPassFilterSlope(IntEnum):
         }[self]
 
 
+class FakeLiaStatusFlag(IntFlag):
+    """Expose native LIAS fault masks to the adapter fake."""
+
+    INPUT_OVERLOAD = 1 << 0
+    FILTER_OVERLOAD = 1 << 1
+    OUTPUT_OVERLOAD = 1 << 2
+    REFERENCE_UNLOCK = 1 << 3
+
+
 FAKE_SETTINGS = SimpleNamespace(
     TimeConstant=FakeTimeConstant,
     SampleRate=FakeSampleRate,
     LowPassFilterSlope=FakeLowPassFilterSlope,
+    LiaStatusFlag=FakeLiaStatusFlag,
 )
 
 
@@ -99,6 +110,7 @@ class FakeSR830:
         self.harmonic_limits = (1, 123)
         self.synchronous_filter_active: bool | None = False
         self.auto_gain_available = True
+        self.auto_gain_error: Exception | None = None
         self.sync_filter_status = 0
         self.reference_frequency = 100.0
         self.sensitivity = 6
@@ -106,6 +118,8 @@ class FakeSR830:
         self.reference_phase_shift = 12.0
         self.reference_trigger = 1
         self.line_notch_filter_status = 0
+        self._lia_status = 0
+        self.lia_status_sequence: list[int] = []
         self.data_transfer_mode = 1
         self.trigger_start_mode = 1
         self.end_of_buffer_mode = 1
@@ -116,6 +130,18 @@ class FakeSR830:
         self.fail_status = False
         self.fail_buffer_read = False
         self.connected = False
+
+    @property
+    def lia_status(self) -> int:
+        """Return the next latched fake status, retaining the final value."""
+        if self.lia_status_sequence:
+            self._lia_status = self.lia_status_sequence.pop(0)
+        return self._lia_status
+
+    @lia_status.setter
+    def lia_status(self, value: int) -> None:
+        """Set the persistent fake status value."""
+        self._lia_status = value
 
     def __setattr__(self, name: str, value: object) -> None:
         """Record native setting writes after the call log is available."""
@@ -178,12 +204,6 @@ class FakeSR830:
         self.buffer_size_reads += 1
         return self.buffer_count
 
-    def check_measurement_status(self) -> None:
-        """Raise a configured fake storage failure."""
-        self.calls.append(("check_status",))
-        if self.fail_status:
-            raise RuntimeError("simulated storage failure")
-
     def get_ascii_buffer_data(
         self, channel: int, start_bin: int, bins: int
     ) -> tuple[float, ...]:
@@ -194,11 +214,21 @@ class FakeSR830:
         base = 10.0 * channel
         return tuple(base + index for index in range(bins))
 
-    def auto_gain(self) -> None:
-        """Record a native auto-gain request."""
-        self.calls.append(("auto_gain",))
+    def auto_gain(self, *, timeout: float = 300) -> None:
+        """Record a native auto-gain request and emulate native wait errors.
+
+        Parameters
+        ----------
+        timeout : float, optional
+            Simulated positive completion budget in seconds.
+        """
+        self.calls.append(("auto_gain",) if timeout == 300 else ("auto_gain", timeout))
         if not self.auto_gain_available:
             raise RuntimeError("native auto gain unavailable")
+        if timeout <= 0:
+            raise ValueError("timeout must be positive")
+        if self.auto_gain_error is not None:
+            raise self.auto_gain_error
 
     def wait_until_ready(self) -> None:
         """Record completion waiting."""
@@ -210,6 +240,12 @@ class SR830AdapterTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """Connect a fake native driver through the shared resource wrapper."""
+        package_patch = patch.dict(
+            sys.modules,
+            {"sr830": SimpleNamespace(InstrumentError=RuntimeError)},
+        )
+        package_patch.start()
+        self.addCleanup(package_patch.stop)
         settings_patch = patch(
             "eqe.instruments.adapters.sr830._settings", return_value=FAKE_SETTINGS
         )
@@ -291,6 +327,27 @@ class SR830AdapterTests(unittest.TestCase):
         self.assertEqual(record.settings["line_notch_filter_code"], 0)
         self.assertEqual(tuple(record.time), (0.0,))
 
+    def test_snapshot_checks_each_native_lia_measurement_fault(self) -> None:
+        """Discard old LIAS events and catch faults raised during each snapshot."""
+        for flag, message in (
+            (FakeLiaStatusFlag.INPUT_OVERLOAD, "Input or amplifier overload"),
+            (FakeLiaStatusFlag.FILTER_OVERLOAD, "Time constant filter overload"),
+            (FakeLiaStatusFlag.OUTPUT_OVERLOAD, "Output overload"),
+            (FakeLiaStatusFlag.REFERENCE_UNLOCK, "Reference unlock detected"),
+        ):
+            with self.subTest(flag=flag):
+                self.driver.calls.clear()
+                self.driver.lia_status_sequence = [0, flag]
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.lockin.acquire(settling_time_constants=0)
+                self.assertEqual(self.driver.calls, [("snapshot", (1, 2))])
+
+        self.driver.calls.clear()
+        self.driver.lia_status_sequence = [FakeLiaStatusFlag.INPUT_OVERLOAD, 0]
+        record = self.lockin.acquire(settling_time_constants=0)
+        self.assertEqual(tuple(record.x), (1.25,))
+        self.assertEqual(self.driver.calls, [("snapshot", (1, 2))])
+
     def test_buffered_record_clears_starts_pauses_and_reads_exact_count(self) -> None:
         """Timed acquisition returns exact regular samples and pauses storage."""
         self.lockin.sample_rate = 4.0
@@ -334,15 +391,26 @@ class SR830AdapterTests(unittest.TestCase):
         self.assertNotIn(("start",), self.driver.calls)
 
     def test_buffer_failure_still_leaves_storage_paused(self) -> None:
-        """A native status failure propagates after the finally pause."""
+        """A native LIAS overload failure propagates after the finally pause."""
         self.lockin.sample_rate = 1.0
         self.driver.calls.clear()
         self.driver.buffer_count = 1
-        self.driver.fail_status = True
-        with self.assertRaisesRegex(RuntimeError, "simulated storage failure"):
+        self.driver.lia_status_sequence = [0, 1, 1]
+        with self.assertRaisesRegex(RuntimeError, "Input or amplifier overload"):
             self.lockin.acquire(1.0, settling_time_constants=0)
         self.assertEqual(self.driver.calls[-1], ("pause",))
-        self.assertEqual(self.driver.calls[-1], ("pause",))
+
+    def test_buffered_acquisition_discards_stale_lia_events(self) -> None:
+        """Discard setup events before collection and reject new LIAS faults."""
+        self.lockin.sample_rate = 1.0
+        self.driver.buffer_count = 1
+        self.driver.lia_status_sequence = [FakeLiaStatusFlag.OUTPUT_OVERLOAD, 0]
+        record = self.lockin.acquire(1.0, settling_time_constants=0)
+        self.assertEqual(tuple(record.x), (10.0,))
+
+        self.driver.lia_status_sequence = [0, FakeLiaStatusFlag.FILTER_OVERLOAD]
+        with self.assertRaisesRegex(RuntimeError, "Time constant filter overload"):
+            self.lockin.acquire(1.0, settling_time_constants=0)
 
     def test_sync_filter_activity_comes_from_native_driver(self) -> None:
         """Expose the driver's synchronous-filter activity report."""
@@ -355,14 +423,36 @@ class SR830AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "activity is unknown"):
             _ = self.lockin.synchronous_filter_active
 
-    def test_autorange_requires_short_time_constant_and_waits_for_completion(
+    def test_autorange_uses_native_eligibility_and_completion_wait(
         self,
     ) -> None:
-        """Native auto gain decides eligibility and successful calls await readiness."""
+        """Native auto gain owns eligibility checks and completion waiting."""
         self.lockin.low_pass_filter = RCFilter(1.0, 1)
         self.driver.calls.clear()
         self.lockin.auto_range()
-        self.assertEqual(self.driver.calls, [("auto_gain",), ("wait_ready",)])
+        self.assertEqual(self.driver.calls, [("auto_gain",)])
+
+        self.driver.calls.clear()
+        self.lockin.auto_range(timeout=None)
+        self.assertEqual(self.driver.calls, [("auto_gain",)])
+
+    def test_autorange_timeout_is_forwarded_and_native_errors_propagate(self) -> None:
+        """Forward explicit budgets and propagate native validation/wait errors."""
+        self.driver.calls.clear()
+        self.lockin.auto_range(timeout=0.25)
+        self.assertEqual(self.driver.calls, [("auto_gain", 0.25)])
+
+        self.driver.calls.clear()
+        with self.assertRaisesRegex(ValueError, "positive"):
+            self.lockin.auto_range(timeout=0)
+        self.assertEqual(self.driver.calls, [("auto_gain", 0)])
+
+        self.driver.calls.clear()
+        self.driver.auto_gain_error = TimeoutError("native wait timed out")
+        with self.assertRaisesRegex(TimeoutError, "native wait timed out"):
+            self.lockin.auto_range(timeout=0.5)
+        self.assertEqual(self.driver.calls, [("auto_gain", 0.5)])
+        self.driver.auto_gain_error = None
 
         self.driver.auto_gain_available = False
         self.driver.calls.clear()
@@ -374,7 +464,7 @@ class SR830AdapterTests(unittest.TestCase):
         self.lockin.low_pass_filter = RCFilter(3.0, 1)
         self.driver.calls.clear()
         self.lockin.auto_range()
-        self.assertEqual(self.driver.calls, [("auto_gain",), ("wait_ready",)])
+        self.assertEqual(self.driver.calls, [("auto_gain",)])
 
     def test_adapter_construction_reads_native_capabilities_without_connecting(
         self,

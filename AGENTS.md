@@ -124,9 +124,12 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 For development, create a local environment and install the package:
 
 ```sh
-python3.13 -m venv .venv
-.venv/bin/python -m pip install -e '.[dev,hardware]'
+uv venv --python 3.13
+uv pip install -e '.[dev,hardware]'
 ```
+
+Run project commands through uv. The checks use --no-sync after the explicit
+installation above so the selected dependency extras are preserved.
 
 For documentation-only changes, review the diff and run `git diff --check`.
 For native type checking and installed-driver integration, install
@@ -138,13 +141,13 @@ runtime adapter choices, not sources of test fixtures.
 For Python or tooling changes, run the required checks (also enforced by `.github/workflows/quality.yml`):
 
 ```sh
-.venv/bin/ruff check .
-.venv/bin/ruff format --check .
-.venv/bin/ty check
-.venv/bin/python -m unittest discover -s tests
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync ty check
+uv run --no-sync python -m unittest discover -s tests
 ```
 
-Apply formatting with `.venv/bin/ruff format .`. ty excludes the legacy
+Apply formatting with `uv run --no-sync ruff format .`. ty excludes the legacy
 `examples/example.py` because it uses an outdated scan API. Keep suppressions
 narrow: the legacy optional centralcontrol import and the existing obsolete
 SciPy `simps` call have inline suppressions. Do not disable diagnostics globally to pass checks.
@@ -152,7 +155,7 @@ SciPy `simps` call have inline suppressions. Do not disable diagnostics globally
 When dependencies are installed, check package import with:
 
 ```sh
-.venv/bin/python -c 'import eqe; print(eqe.__version__)'
+uv run --no-sync python -c 'import eqe; print(eqe.__version__)'
 ```
 
 Add focused hardware-free regression tests for substantive behavior changes.
@@ -161,8 +164,8 @@ check fake-device calls, gain limits, wavelength transitions, handler behavior,
 and output cleanup as relevant. Report checks actually run and any limitations.
 Syntax or import checks do not establish instrument or numerical correctness.
 For changes to assembly or examples, also run
-`.venv/bin/python examples/instrument_setup.py` and, for lock-in changes,
-`.venv/bin/python examples/lock_in_acquisition.py`. CI runs quality checks, unittest,
+`uv run --no-sync python examples/instrument_setup.py` and, for lock-in changes,
+`uv run --no-sync python examples/lock_in_acquisition.py`. CI runs quality checks, unittest,
 and both demonstrations on Python 3.13. The separate SDK job runs ty,
 `python -m pip check`, and `python -m unittest discover -s tests/integration`
 against installed native driver packages, using this repo's fake transports.

@@ -43,7 +43,10 @@ class SR830LockInAmplifier(LockInAmplifier):
 
     Buffered acquisition selects X/Y display quantities without ratios, offsets,
     or expansion, disables trigger-start and fast transfer, and clears stale
-    records after settling. It leaves collection paused on success or failure.
+    records after settling. It discards latched LIAS events immediately before
+    each measurement and checks for new overload or unlock events afterward;
+    reading LIAS consumes its latched events. It leaves collection paused on
+    success or failure.
     These storage, display, and output-scaling settings remain in effect after
     acquisition and are not restored. The reference trigger edge and line-notch
     filters remain native settings;
@@ -388,16 +391,53 @@ class SR830LockInAmplifier(LockInAmplifier):
             raise RuntimeError("SR830 synchronous-filter activity is unknown")
         return active
 
-    def auto_range(self) -> None:
-        """Run native auto gain and wait for completion.
+    def auto_range(self, *, timeout: float | None = None) -> None:
+        """Run native auto gain and rely on its completion wait.
 
         Native validation reports when auto gain is unavailable for the current
         settings. This adapter does not duplicate eligibility rules or change
-        the filter to make the operation available.
+        the filter to make the operation available. A supplied timeout is a
+        positive completion-wait budget in seconds; timeout does not necessarily
+        abort auto gain. Acquisition settling is a separate operation.
+
+        Parameters
+        ----------
+        timeout : float or None, optional
+            Native completion-wait budget in seconds, or None to preserve the
+            driver's default.
         """
         driver = self.resource.driver
-        driver.auto_gain()
-        driver.wait_until_ready()
+        if timeout is None:
+            driver.auto_gain()
+        else:
+            driver.auto_gain(timeout=timeout)
+
+    def _check_measurement_status(self) -> None:
+        """Raise when the native LIAS register reports a measurement fault.
+
+        The driver exposes LIAS as a diagnostic property and leaves the policy
+        for overload and reference unlock to its caller.
+        """
+        from sr830 import InstrumentError
+
+        LiaStatusFlag = _settings().LiaStatusFlag
+        status = self.resource.driver.lia_status
+        errors = [
+            message
+            for flag, message in (
+                (LiaStatusFlag.INPUT_OVERLOAD, "Input or amplifier overload"),
+                (LiaStatusFlag.FILTER_OVERLOAD, "Time constant filter overload"),
+                (LiaStatusFlag.OUTPUT_OVERLOAD, "Output overload"),
+                (LiaStatusFlag.REFERENCE_UNLOCK, "Reference unlock detected"),
+            )
+            if status & flag
+        ]
+        if errors:
+            raise InstrumentError("; ".join(errors))
+
+    def _discard_measurement_status(self) -> None:
+        """Read and consume LIAS events predating the next measurement."""
+        _ = self.resource.driver.lia_status
 
     def _wait_to_settle(self, time_constants: float | None = None) -> None:
         """Wait native RC recommendations plus one period for active sync filtering.
@@ -438,7 +478,10 @@ class SR830LockInAmplifier(LockInAmplifier):
         driver = self.resource.driver
         self.input_mode  # Verify X/Y are voltage quantities before collecting.
         if sample_rate is None:
+            # Discard latched configuration and settling events before SNAP.
+            self._discard_measurement_status()
             x, y = driver.measure_multiple((1, 2))
+            self._check_measurement_status()
             xs, ys = (x,), (y,)
         else:
             driver.pause()
@@ -451,17 +494,19 @@ class SR830LockInAmplifier(LockInAmplifier):
                 for parameter in (1, 2):
                     driver.set_output_offset_expand(parameter, 0.0, 0)
                 driver.reset_data_buffers()
+                # Ignore setup events, then monitor events from this acquisition.
+                self._discard_measurement_status()
                 driver.start()
                 deadline = monotonic() + count / sample_rate + max(5.0, 2 / sample_rate)
                 while driver.buffer_size < count:
-                    driver.check_measurement_status()
+                    self._check_measurement_status()
                     if monotonic() >= deadline:
                         raise TimeoutError(
                             "SR830 storage stopped progressing before the requested record completed"
                         )
                     sleep(min(0.05, 1 / sample_rate))
                 driver.pause()
-                driver.check_measurement_status()
+                self._check_measurement_status()
                 xs = driver.get_ascii_buffer_data(1, 0, count)
                 ys = driver.get_ascii_buffer_data(2, 0, count)
             finally:

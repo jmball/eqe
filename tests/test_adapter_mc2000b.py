@@ -128,6 +128,32 @@ class MC2000BChopperTests(unittest.TestCase):
         self.assertEqual(self.driver.frequency, 60.0)
         self.assertEqual(self.driver.frequency_writes, [60.0])
 
+    def test_frequency_metadata_scales_native_blade_limits(self):
+        """Publish driver blade limits in optical frequency units."""
+        self.driver.blade = Blade.MC2F47
+        self.driver.reference_input_mode = ReferenceInputMode.INTERNAL
+        self.driver.reference_output_mode = ReferenceOutputMode.ACTUAL
+        adapter = MC2000BChopper(
+            "chopper",
+            self.resource,
+            optical_frequency_ratio=0.5,
+            expected_blade="MC2F47",
+            expected_reference="internal",
+            expected_reference_output="actual",
+        )
+
+        self.assertEqual(adapter.attributes["frequency"].minimum, 7.0)
+        self.assertEqual(adapter.attributes["frequency"].maximum, 350.0)
+        adapter.frequency = 7.0
+        self.assertEqual(self.driver.frequency_writes, [14.0])
+        with self.assertRaisesRegex(ValueError, "Expected value <= 350.0"):
+            adapter.frequency = 350.5
+
+    def test_frequency_integer_validation_is_delegated_to_native_driver(self):
+        """Pass mapped fractional internal hertz to native validation unchanged."""
+        self.chopper.frequency = 121.0
+        self.assertEqual(self.driver.frequency_writes, [60.5])
+
     def test_frequency_rejects_unsupported_reference_configuration(self):
         """Reject unknown blade or mode instead of changing native settings."""
         self.driver.reference_output_mode = ReferenceOutputMode.ACTUAL

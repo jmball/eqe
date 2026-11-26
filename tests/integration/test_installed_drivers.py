@@ -18,7 +18,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 from pyvisa.constants import InterfaceType
 
-from tests.integration.support import FakeSocket, FakeVisa
+from tests.integration.support import EchoedChopperVisa, FakeSocket, FakeVisa
 
 
 class InstalledDriverTests(unittest.TestCase):
@@ -181,16 +181,25 @@ class InstalledDriverTests(unittest.TestCase):
                 "blade?": "6",
                 "ref?": "0",
                 "output?": "2",
-            }.get(command, "ok")
+            }.get(command, "")
 
-        visa = FakeVisa(response)
+        visa = EchoedChopperVisa(response)
         resource = MC2000BResource(
             "ASRL1::INSTR", connect_options={"resource_manager": visa.manager}
         )
         resource.connect()
         adapter = MC2000BChopper("chopper", resource, optical_frequency_ratio=1)
         adapter.frequency = 10
-        self.assertIn(("query", "freq=10"), visa.commands)
+        self.assertIn(("write", "freq=10"), visa.commands)
+        with self.assertRaises(ValueError):
+            adapter.frequency = 10.5
+        self.assertNotIn(("write", "freq=10.5"), visa.commands)
+        scaled = MC2000BChopper("inner_beam", resource, optical_frequency_ratio=0.1)
+        scaled.frequency = 13.7
+        self.assertIn(("write", "freq=137"), visa.commands)
+        with self.assertRaises(ValueError):
+            scaled.frequency = 13.75
+        self.assertNotIn(("write", "freq=137.5"), visa.commands)
         resource.disconnect()
 
     def test_rigol_adapter_uses_native_channel_protocol(self) -> None:
@@ -354,6 +363,45 @@ class InstalledDriverTests(unittest.TestCase):
             self.assertIn(("write", "REST"), visa.commands)
         finally:
             adapter.cleanup()
+            resource.disconnect()
+
+    def test_sr830_autorange_delegates_completion_timeout_to_native_driver(
+        self,
+    ) -> None:
+        """Forward the budget, propagate timeout, and leave VISA timing to the SDK."""
+        from eqe.instruments.adapters.sr830 import SR830LockInAmplifier, SR830Resource
+
+        visa = FakeVisa()
+        visa.manager.resource_info.return_value = SimpleNamespace(
+            interface_type=InterfaceType.gpib
+        )
+        visa.resource.read_stb.return_value = int(
+            self.sr_module.SerialPollFlag.NO_COMMAND_IN_PROGRESS
+        )
+        resource = SR830Resource(
+            "GPIB0::8::INSTR", connect_options={"resource_manager": visa.manager}
+        )
+        adapter = SR830LockInAmplifier("lia", resource)
+        resource.connect()
+        try:
+            previous_timeout = visa.resource.timeout
+            visa.resource.read_stb.reset_mock()
+            adapter.auto_range(timeout=3.25)
+            self.assertEqual(visa.commands.count(("write", "AGAN")), 1)
+            self.assertEqual(visa.resource.read_stb.call_count, 1)
+            self.assertEqual(visa.resource.timeout, previous_timeout)
+
+            before_invalid = list(visa.commands)
+            with self.assertRaises(ValueError):
+                adapter.auto_range(timeout=0)
+            self.assertEqual(visa.commands, before_invalid)
+
+            visa.resource.read_stb.return_value = 0
+            with self.assertRaises(TimeoutError):
+                adapter.auto_range(timeout=0.001)
+            self.assertEqual(visa.commands.count(("write", "AGAN")), 2)
+            self.assertEqual(visa.resource.timeout, previous_timeout)
+        finally:
             resource.disconnect()
 
 

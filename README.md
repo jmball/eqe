@@ -33,8 +33,8 @@ python -m pip install .
 For development, use a virtual environment and an editable installation:
 
 ```sh
-python3.13 -m venv .venv
-.venv/bin/python -m pip install -e '.[dev,hardware]'
+uv venv --python 3.13
+uv pip install -e '.[dev,hardware]'
 ```
 
 Install the optional drivers for the concrete hardware adapters with
@@ -50,20 +50,20 @@ require Python 3.13 or newer.
 To build a source distribution and wheel:
 
 ```sh
-python -m pip install build
-python -m build
+uv build
 ```
 
 ## Code quality
 
-Use ty for type checking and Ruff for linting and formatting. Run these checks
+Use ty for type checking and Ruff for linting and formatting. Run them through
+uv; --no-sync uses the environment prepared by uv pip install above. Run these checks
 before committing Python changes; CI runs the same checks on pushes and pull requests:
 
 ```sh
-.venv/bin/ruff check .
-.venv/bin/ruff format --check .
-.venv/bin/ty check
-.venv/bin/python -m unittest discover -s tests
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync ty check
+uv run --no-sync python -m unittest discover -s tests
 ```
 
 A unit-test-only environment can install `.[dev]` without the native drivers.
@@ -71,9 +71,9 @@ The full development environment above supports native type checking and
 installed-driver integration:
 
 ```sh
-.venv/bin/python -m pip install -e '.[dev,hardware]'
-.venv/bin/ty check
-.venv/bin/python -m unittest discover -s tests/integration
+uv pip install -e '.[dev,hardware]'
+uv run --no-sync ty check
+uv run --no-sync python -m unittest discover -s tests/integration
 ```
 
 CI runs two Python 3.13 jobs: unit tests without driver packages, and native-driver
@@ -81,7 +81,7 @@ integration with those packages installed. All test fixtures, fake transports,
 and contract assertions live in this repository under `tests/support/` and
 `tests/integration/`; no driver repository's test infrastructure is imported.
 
-Apply formatting with `.venv/bin/ruff format .`. Tool versions and configuration
+Apply formatting with `uv run --no-sync ruff format .`. Tool versions and configuration
 are maintained in `pyproject.toml`. Ruff checks the library and examples. ty
 excludes the legacy `examples/example.py`, whose scan API is outdated. Narrow
 inline suppressions cover the legacy optional centralcontrol import and the
@@ -90,5 +90,5 @@ existing obsolete SciPy `simps` call; these do not establish hardware or numeric
 Run the new hardware-free configuration example with:
 
 ```sh
-.venv/bin/python examples/instrument_setup.py
+uv run --no-sync python examples/instrument_setup.py
 ```

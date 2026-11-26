@@ -117,8 +117,15 @@ class DemoLockInAmplifier(LockInAmplifier):
         """Mark the fake disconnected without saving pending writes."""
         self._connected = False
 
-    def auto_range(self) -> None:
-        """Leave the synthetic signal unchanged; no hardware ranging is needed."""
+    def auto_range(self, *, timeout: float | None = None) -> None:
+        """Leave the synthetic signal unchanged and complete immediately.
+
+        Parameters
+        ----------
+        timeout : float or None, optional
+            Completion budget in seconds; ignored because this demo completes
+            immediately.
+        """
 
     def _wait_to_settle(self, time_constants: float | None = None) -> None:
         """Validate an override without sleeping in this synthetic example.

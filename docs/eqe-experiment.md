@@ -85,6 +85,13 @@ has adapter/driver restrictions, including its time-constant restriction; see
 [concrete adapter notes](concrete-adapters.md). Long time constants may therefore
 be rejected by native auto-ranging even if valid low-pass settings.
 
+The experiment calls auto_range() without a timeout override, so it uses the
+driver's completion budget (currently 300 seconds for the SR830). Direct callers
+can use lock_in.auto_range(timeout=45.0) to request a different budget in seconds.
+This does not disable auto-ranging or change the communication timeout. Expiry
+raises TimeoutError and may leave the native function running; the adapter does
+not retry it or reconnect automatically. Acquisition settling remains separate.
+
 Scans require start <= stop and positive step. Decimal step generation includes
 stop only when reached exactly; no shorter final step is inserted. Default and
 requested settings are validated before enabling outputs. Each sample uses the
@@ -145,8 +152,8 @@ TOML defaults; help shows those defaults, choices, and numeric limits.
 To inspect a different installation without connecting to hardware:
 
 ```sh
-python examples/run_eqe.py --config setup.toml --help
-python examples/run_eqe.py --config setup.toml scan --help
+uv run --no-sync python examples/run_eqe.py --config setup.toml --help
+uv run --no-sync python examples/run_eqe.py --config setup.toml scan --help
 ```
 
 The configuration must be readable even for help. With no --config override, the
@@ -155,7 +162,7 @@ example loads experiment.toml beside the script.
 The all-virtual sample uses the same production CLI as a hardware scan:
 
 ```sh
-.venv/bin/python examples/run_eqe.py \
+uv run --no-sync python examples/run_eqe.py \
   --config examples/virtual-experiment.toml scan \
   --experiment-folder demo --dut ref_si:left --dut sample:third
 ```
@@ -242,13 +249,13 @@ currently accepts one calibration_file.
 After adapting the template, commands include:
 
 ```sh
-python examples/run_eqe.py --config setup.toml chopper start --frequency 137
-python examples/run_eqe.py --config setup.toml monochromator --wavelength 550
-python examples/run_eqe.py --config setup.toml scan \
+uv run --no-sync python examples/run_eqe.py --config setup.toml chopper start --frequency 137
+uv run --no-sync python examples/run_eqe.py --config setup.toml monochromator --wavelength 550
+uv run --no-sync python examples/run_eqe.py --config setup.toml scan \
   --experiment-folder alice/experiment_a \
   --dut ref_si:left --dut cell_a:right \
   --start-nm 400 --stop-nm 700 --step-nm 10 --duration 2
-python examples/run_eqe.py --config setup.toml chopper stop
+uv run --no-sync python examples/run_eqe.py --config setup.toml chopper stop
 ```
 
 Omit the runtime experiment folder to use a UTC timestamp. Nested relative folders

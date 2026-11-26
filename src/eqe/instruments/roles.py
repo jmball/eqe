@@ -525,7 +525,7 @@ class LockInAmplifier(Instrument):
         ...
 
     @abstractmethod
-    def auto_range(self) -> None:
+    def auto_range(self, *, timeout: float | None = None) -> None:
         """Select suitable acquisition ranges once and wait for adjustment to finish.
 
         Concrete adapters use native commands or a software algorithm to select
@@ -539,11 +539,22 @@ class LockInAmplifier(Instrument):
         Subsequent acquire() performs settling unless explicitly disabled.
         Implementation-specific sampling for range selection is permitted.
 
+        Parameters
+        ----------
+        timeout : float or None, optional
+            Positive maximum completion-wait budget in seconds. None leaves the
+            native driver's default budget in effect. A timeout does not
+            necessarily stop the instrument's auto-ranging operation. This wait
+            is separate from acquisition settling.
+
         Raises
         ------
         RuntimeError
             If suitable acquisition settings cannot be established. Driver and
             communication errors propagate rather than being treated as success.
+        TimeoutError
+            If the native completion wait exceeds its budget. The instrument may
+            continue auto-ranging after this exception.
         """
 
     @abstractmethod

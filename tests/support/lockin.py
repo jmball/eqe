@@ -112,8 +112,15 @@ class FakeLockInAmplifier(LockInAmplifier):
         """Leave the fake adapter unchanged during initialization."""
         pass
 
-    def auto_range(self) -> None:
-        """Record one autorange request."""
+    def auto_range(self, *, timeout: float | None = None) -> None:
+        """Record one autorange request with immediate synthetic completion.
+
+        Parameters
+        ----------
+        timeout : float or None, optional
+            Completion budget in seconds; ignored because this fake completes
+            immediately.
+        """
         self.ranges += 1
 
     def _read_samples(

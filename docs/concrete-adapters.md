@@ -174,9 +174,19 @@ The SR830 adapter obtains fixed buffer capacity and harmonic bounds from its
 owned native driver before connection. The resource's native_driver accessor
 constructs that instance without connecting; driver remains the guarded accessor
 for connected operations. Connecting reuses the same native instance. Native
-auto_gain() validates eligibility, and synchronous_filter_active reports activity
+auto_gain() validates eligibility and waits for completion; the adapter does not
+repeat that wait. synchronous_filter_active reports activity
 or an unknown state. The adapter rejects unknown activity rather than inventing
 a boolean for acquisition records or settling.
+
+auto_range(timeout=...) passes a positive completion budget in seconds to native
+auto_gain(). Omitting timeout, or passing None, preserves the driver's default
+(currently 300 seconds for SR830 auto gain). This budget is separate from the
+VISA communication timeout and the subsequent filter-settling delay. The driver
+owns waiting, temporary I/O timeouts, validation, and fault checking after command
+completion; the adapter does not add another wait or retry. TimeoutError propagates
+and does not mean that the instrument stopped auto-ranging. Depending on the
+transport, the driver may require reconnection before further I/O.
 
 DP800 available_channels and channel current_limits/voltage_limits supply the
 model-dependent capabilities. Initialization updates attribute bounds, including
@@ -193,6 +203,12 @@ expected_reference_output = "inner"
 ```
 
 Numeric indices in older configurations must be replaced with these names.
+Blade.frequency_range supplies internal-frequency limits where documented. The
+adapter scales those bounds into optical units for its attribute metadata;
+it does not maintain another blade-limit table. The native driver rejects
+fractional internal hertz. Optical frequencies can be fractional when the
+configured ratio maps them to integer internal hertz; the adapter removes only
+binary arithmetic roundoff during that unit conversion, not genuine fractions.
 The driver also exposes blade geometry, but it does not identify the beam path
 used by the experiment. External shunt gain, grating/filter switching thresholds,
 and the chosen optical frequency ratio remain installation configuration.
@@ -211,6 +227,11 @@ and the chosen optical frequency ratio remain installation configuration.
   acquisition selects X/Y displays with ratios and offsets off, unity expansion,
   and periodic one-shot storage with trigger-start and fast transfer off. These
   native storage/display/output-scaling settings remain in effect afterward.
+  The driver exposes raw, latched LIAS events and leaves measurement acceptance
+  to callers. After settling, the adapter discards events from earlier setup,
+  then rejects input/filter/output overload and reference-unlock events observed
+  during the new snapshot or buffered record. These reads consume the LIAS events;
+  ordinary trigger and time-constant events are not measurement failures.
 - Each DP800 adapter controls only its configured channel. Setters wait for the
   driver's completion operation; native instrument errors propagate.
 - The Keithley converter assumes an external shunt in series with the DUT and
@@ -267,8 +288,8 @@ as runtime instruments, and verify the generated reference and DUT records.
 Run the installed-driver checks from the repository root:
 
 ```sh
-python -m pip install -e '.[dev,hardware]'
-python -m pip check
-ty check
-python -m unittest discover -s tests/integration
+uv pip install -e '.[dev,hardware]'
+uv pip check
+uv run --no-sync ty check
+uv run --no-sync python -m unittest discover -s tests/integration
 ```

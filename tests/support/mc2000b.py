@@ -11,6 +11,17 @@ class Blade(IntEnum):
     MC2F47 = 11
 
     @property
+    def frequency_range(self):
+        """Return the fixture blade's native internal-frequency range.
+
+        Returns
+        -------
+        tuple of int or None
+            Inclusive internal-frequency limits in hertz, or unknown bounds.
+        """
+        return {Blade.MC1F10HP: None, Blade.MC2F47: (14, 700)}[self]
+
+    @property
     def reference_input_modes(self):
         """Return supported semantic inputs for this blade.
 

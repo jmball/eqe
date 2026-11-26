@@ -191,7 +191,8 @@ maximum = 1200.0
 [experiment.settings.chopper.frequency]
 default = 137.0
 minimum = 20.0
-maximum = 1000.0
+# MC1F2 native internal-frequency range ends at 200 Hz; optical ratio is 1.
+maximum = 200.0
 
 [experiment.settings.leds.bias_light]
 voltage_limit = 5.0
