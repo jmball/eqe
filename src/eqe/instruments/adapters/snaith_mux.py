@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING, cast
 
 from ..base import Resource
-from ..config import Mode, validate_fields
+from ..config import Mode
 from ..filters import positive_number
-from ..roles import Multiplexor
+from ..roles import DeviceSelector
 
 if TYPE_CHECKING:
     from snaith_mux import SnaithMux
@@ -196,14 +197,14 @@ class VirtualSnaithMuxResource(SnaithMuxResource):
         return SnaithMux(max_response_bytes=max_response_bytes, slots=self._slots)
 
 
-class SnaithMuxMultiplexor(Multiplexor):
-    """Select one named DUT using acknowledged Snaith slot/pixel commands.
+class SnaithMuxDeviceSelector(DeviceSelector):
+    """Map logical sample letters/devices to acknowledged physical Snaith routes.
 
-    Each assignment acknowledges all-off before commanding the requested pixel.
+    Each assignment acknowledges all-off before commanding its mapped pixel.
     Returning means both commands were acknowledged; the driver provides no
-    contact readback or proof of physical settling. The selection getter reports
-    only a configured route matching the driver's last acknowledged command.
-    Unknown, all-off, or unmapped state raises instead of returning a stale name.
+    contact readback or proof of physical settling. The selection getter reverse
+    maps the driver's last acknowledged physical command. Unknown,
+    all-off, or unmapped state raises instead of returning a stale value.
     No presence probe is made because native presence probing can alter state.
 
     The experiment must set DUT bias to zero and disable illumination before
@@ -216,12 +217,12 @@ class SnaithMuxMultiplexor(Multiplexor):
         Logical instrument name.
     resource : SnaithMuxResource
         Borrowed physical or virtual controller resource.
-    routes : mapping
-        DUT names mapped to tables containing slot (uppercase A..Z) and pixel
-        (a nonzero number from the driver's PIXEL_MASKS). Names and physical
-        targets must be unique. Construction validates without I/O.
     mode : Mode, optional
         Hardware mode by default; the factory selects virtual mode explicitly.
+    mapping : mapping
+        Logical uppercase sample letters and one-based device numbers to physical
+        slot/pixel pairs. Device keys may be integers or decimal strings. Each
+        physical pixel is one-based.
     """
 
     def __init__(
@@ -229,35 +230,128 @@ class SnaithMuxMultiplexor(Multiplexor):
         name: str,
         resource: SnaithMuxResource,
         *,
-        routes: Mapping[str, Mapping[str, object]],
         mode: Mode = Mode.HARDWARE,
+        mapping: Mapping[object, object],
     ) -> None:
-        if not isinstance(routes, Mapping) or not routes:
-            raise ValueError("routes must be a nonempty mapping of DUT names")
-        masks = _pixel_masks()
-        self._targets: dict[str, tuple[str, int]] = {}
-        self._names: dict[tuple[str, int], str] = {}
-        for dut, route in routes.items():
-            if not isinstance(dut, str) or not dut.strip():
-                raise ValueError("route names must be nonempty strings")
-            if not isinstance(route, Mapping):
-                raise TypeError(f"routes.{dut} must be a table")
-            validate_fields(route, {"slot": str, "pixel": int})
-            slot = cast(str, route["slot"])
-            pixel = cast(int, route["pixel"])
-            if len(slot) != 1 or not "A" <= slot <= "Z":
-                raise ValueError(f"routes.{dut}.slot must be uppercase A..Z")
-            if pixel == 0 or pixel not in masks:
-                raise ValueError(
-                    f"routes.{dut}.pixel must be a supported nonzero pixel"
-                )
-            target = slot, masks[pixel]
-            if target in self._names:
-                raise ValueError(f"routes.{dut}: duplicate slot/pixel target")
-            self._targets[dut] = slot, pixel
-            self._names[target] = dut
+        self._mapping = self._validate_mapping(mapping)
+        self._reverse_mapping = {
+            target: (sample, device)
+            for sample, devices in self._mapping.items()
+            for device, target in devices.items()
+        }
         super().__init__(name, mode, resource=resource)
-        self.update_attribute("selection", choices=tuple(self._targets))
+
+    @staticmethod
+    def _device_number(value: object, field: str) -> int:
+        """Normalize a positive device number from Python or TOML.
+
+        Parameters
+        ----------
+        value : object
+            Positive integer or its decimal string representation.
+        field : str
+            Field name used in validation errors.
+
+        Returns
+        -------
+        int
+            Normalized positive number.
+
+        Raises
+        ------
+        TypeError
+            If the value is not an integer or decimal string, or is a boolean.
+        ValueError
+            If the value is less than one.
+        """
+        if isinstance(value, bool):
+            raise TypeError(f"{field} must be a positive integer")
+        if isinstance(value, int):
+            index = value
+        elif isinstance(value, str) and value.isdecimal():
+            index = int(value)
+        else:
+            raise TypeError(f"{field} must be a positive integer")
+        if index < 1:
+            raise ValueError(f"{field} must be at least 1")
+        return index
+
+    @classmethod
+    def _validate_mapping(
+        cls, mapping: Mapping[object, object]
+    ) -> Mapping[str, Mapping[int, tuple[str, int]]]:
+        """Copy and validate logical routes without performing hardware I/O.
+
+        Parameters
+        ----------
+        mapping : mapping
+            Nested sample/device index mapping to physical slot/pixel pairs.
+
+        Returns
+        -------
+        mapping
+            Immutable normalized mapping.
+
+        Raises
+        ------
+        TypeError
+            If indexes, nested mappings, or route pairs have invalid types.
+        ValueError
+            If indexes or physical targets conflict or are unsupported.
+        """
+        native_pixels = _pixel_masks()
+        source: Mapping[object, object]
+        if isinstance(mapping, Mapping):
+            source = mapping
+        else:
+            raise TypeError("mapping must be a nested mapping")
+        normalized: dict[str, Mapping[int, tuple[str, int]]] = {}
+        used_targets: set[tuple[str, int]] = set()
+        seen_samples: set[str] = set()
+        for raw_sample, raw_devices in source.items():
+            if not isinstance(raw_sample, str):
+                raise TypeError("mapping sample must be an uppercase letter")
+            if len(raw_sample) != 1 or not "A" <= raw_sample <= "Z":
+                raise ValueError("mapping sample must be an uppercase letter A..Z")
+            sample = raw_sample
+            if sample in seen_samples:
+                raise ValueError(f"duplicate mapping sample {sample}")
+            seen_samples.add(sample)
+            if not isinstance(raw_devices, Mapping):
+                raise TypeError("each mapping sample must contain a device mapping")
+            devices: dict[int, tuple[str, int]] = {}
+            for raw_device, raw_target in raw_devices.items():
+                device = cls._device_number(raw_device, "mapping device")
+                if device in devices:
+                    raise ValueError(
+                        f"duplicate mapping device {device} in sample {sample}"
+                    )
+                if not isinstance(raw_target, (tuple, list)) or len(raw_target) != 2:
+                    raise TypeError("mapping target must be a (slot, pixel) pair")
+                slot, pixel = raw_target
+                if (
+                    not isinstance(slot, str)
+                    or len(slot) != 1
+                    or not "A" <= slot <= "Z"
+                ):
+                    raise ValueError("mapping target slot must be uppercase A..Z")
+                if isinstance(pixel, bool) or not isinstance(pixel, int):
+                    raise TypeError("mapping target pixel must be an integer")
+                if pixel < 1 or pixel not in native_pixels:
+                    raise ValueError(
+                        "mapping target pixel is unsupported by the Snaith mux"
+                    )
+                target = (slot, pixel)
+                if target in used_targets:
+                    raise ValueError(f"duplicate physical mapping target {target!r}")
+                used_targets.add(target)
+                devices[device] = target
+            if not devices:
+                raise ValueError(f"mapping sample {sample} has no devices")
+            normalized[sample] = MappingProxyType(devices)
+        if not normalized:
+            raise ValueError("mapping must contain at least one sample")
+        return MappingProxyType(normalized)
 
     @property
     def resource(self) -> SnaithMuxResource:
@@ -274,39 +368,72 @@ class SnaithMuxMultiplexor(Multiplexor):
         """Require a connection without probing, resetting, or changing relays."""
         self.resource.driver
 
-    @Multiplexor.selection.getter
-    def selection(self) -> str:
-        """Return the route matching the last acknowledged native selection.
+    @DeviceSelector.selection.getter
+    def selection(self) -> tuple[str, int]:
+        """Return logical indexes matching the last acknowledged physical command.
 
         Returns
         -------
-        str
-            Commanded DUT name; this is not physical contact readback.
+        tuple of str and int
+            Logical selection; this is not contact readback.
 
         Raises
         ------
         RuntimeError
-            If disconnected, unknown, all-off, or not a configured target.
+            If disconnected, unknown, all-off, or the relay mask has no pixel mapping.
         """
         commanded = self.resource.driver.commanded_selection
         if commanded is None:
-            raise RuntimeError("No configured DUT selection is known")
+            raise RuntimeError("No physical DUT selection is known")
         slot, mask = commanded
-        if slot is None or (slot, mask) not in self._names:
-            raise RuntimeError("No configured DUT selection is known")
-        return self._names[(slot, mask)]
+        reverse_masks = {
+            mask_value: pixel for pixel, mask_value in _pixel_masks().items()
+        }
+        if slot is None or not mask or mask not in reverse_masks:
+            raise RuntimeError("No physical DUT selection is known")
+        physical = (slot, reverse_masks[mask])
+        try:
+            return self._reverse_mapping[physical]
+        except KeyError as exc:
+            raise RuntimeError("No logical DUT selection is known") from exc
 
-    @selection.setter
-    def selection(self, value: str) -> None:
-        """Acknowledge all-off and then the named DUT selection.
+    def validate_selection(self, value: object) -> tuple[str, int]:
+        """Validate a logical selection against the installed route mapping.
 
         Parameters
         ----------
-        value : str
-            Configured DUT name. Unsupported names fail before any command.
+        value : object
+            Sample letter and device number tuple to validate.
+
+        Returns
+        -------
+        tuple of str and int
+            Validated logical selection.
+
+        Raises
+        ------
+        TypeError
+            If tuple fields have incompatible types.
+        ValueError
+            If the logical indexes have no configured physical route.
         """
+        sample, device = super().validate_selection(value)
+        if sample not in self._mapping or device not in self._mapping[sample]:
+            raise ValueError("selection has no configured physical route")
+        return sample, device
+
+    @selection.setter
+    def selection(self, value: tuple[str, int]) -> None:
+        """Acknowledge all-off and then the mapped physical selection.
+
+        Parameters
+        ----------
+        value : tuple of str and int
+            Logical sample and device. Unsupported selections fail before I/O.
+        """
+        sample, device = self.validate_selection(value)
+        slot, pixel = self._mapping[sample][device]
         driver = self.resource.driver
-        slot, pixel = self._targets[value]
         driver.deselect_all()
         driver.select_pixel(slot, pixel)
 

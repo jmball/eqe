@@ -63,12 +63,11 @@ class AdapterDispatchTests(unittest.TestCase):
         settings_patcher.start()
         self.addCleanup(settings_patcher.stop)
 
-    def build(self, config=None, *, leds=("bias_light",), overrides=None):
+    def build(self, config=None, *, leds=("bias_light",)):
         """Assemble the configured singular roles and selected LED outputs."""
         return build_instruments(
             config or self.config,
             led_driver_names=leds,
-            overrides=overrides,
         )
 
     def replace_instrument(self, name, *, properties=None, resource=None, mode=None):
@@ -205,25 +204,24 @@ class AdapterDispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate LED channel"):
             build_instruments(duplicate, led_driver_names=("red", "blue"))
 
-    def test_configured_record_limit_and_raw_defaults_and_overrides(self):
-        """Installation limits are enforced while defaults and overrides remain inputs."""
+    def test_resource_reset_selection_and_configured_record_limit(self):
+        """Assembly selects configured resources for reset and enforces installation limits."""
         config = self.replace_instrument(
             "lock_in", properties={"max_record_samples": 100}
         )
         config = replace(
             config,
-            instruments={
-                **config.instruments,
-                "lock_in": replace(
-                    config.instruments["lock_in"], defaults={"sample_rate": "raw"}
-                ),
+            resources={
+                **config.resources,
+                "lock_in": replace(config.resources["lock_in"], reset=True),
             },
         )
-        assembled = self.build(
-            config, overrides={"lock_in": {"sample_rate": "override"}}
-        )
+        assembled = self.build(config)
         self.assertEqual(assembled.lock_in_amplifier.max_record_samples, 100)
-        self.assertEqual(assembled.settings["lock_in"], {"sample_rate": "override"})
+        self.assertEqual(
+            set(assembled.reset_resources),
+            {"lock_in", "bias_source", "led_supply"},
+        )
         self.assertFalse(assembled.resources["lock_in"].connected)
         invalid = self.replace_instrument(
             "lock_in", properties={"max_record_samples": -1}
@@ -301,7 +299,7 @@ class AdapterDispatchTests(unittest.TestCase):
                 "thorlabs_mc2000b",
                 "MC2000B",
                 create_chopper,
-                {"optical_frequency_ratio": 1},
+                {},
             ),
             (
                 "keithley_2400",
@@ -333,9 +331,7 @@ class AdapterDispatchTests(unittest.TestCase):
                 mode = (
                     Mode.VIRTUAL if identifier.startswith("virtual_") else Mode.HARDWARE
                 )
-                instrument = InstrumentConfig(
-                    identifier, mode, properties, {}, "device"
-                )
+                instrument = InstrumentConfig(identifier, mode, properties, "device")
                 resource_config = ResourceConfig(
                     identifier,
                     {

@@ -10,8 +10,8 @@ class InstrumentSession:
     """Manage connection, initialization, and cleanup for an assembled setup.
 
     A session takes an Instruments collection, connects its shared resources,
-    and initializes its adapters. It does not validate configuration inputs,
-    apply settings, reset instruments, or run the measurement procedure.
+    resets those explicitly configured for reset, and initializes its adapters.
+    It does not apply measurement settings or run the measurement procedure.
     Callers continue to use the collection's adapters to control instruments.
 
     Use a with block for automatic cleanup, or call connect() and close()
@@ -40,7 +40,7 @@ class InstrumentSession:
         self._closed = False
 
     def connect(self) -> None:
-        """Connect resources and initialize adapters without inspecting settings.
+        """Connect resources, perform configured resets, then initialize adapters.
 
         Repeated calls while connected are harmless. Settings are never applied.
         Failed startup triggers cleanup of every resource or adapter attempted.
@@ -62,6 +62,13 @@ class InstrumentSession:
             for resource in self.instruments.resources.values():
                 self._resources.append(resource)
                 resource.connect()
+            for name in self.instruments.reset_resources:
+                resource = self.instruments.resources[name]
+                try:
+                    resource.reset()
+                except BaseException as error:
+                    error.add_note(f"Resetting resource {name}")
+                    raise
             for adapter in self.instruments.adapters.values():
                 self._adapters.append(adapter)
                 adapter.initialize()

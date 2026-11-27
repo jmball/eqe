@@ -67,13 +67,22 @@ class InstalledDriverTests(unittest.TestCase):
         self.assertTrue(callable(self.kt_module.keithley2400))
         self.assertTrue(callable(self.mux_module.SnaithMux))
         self.assertTrue(tuple(self.sr_module.settings.SampleRate))
+        self.assertEqual(
+            tuple(member.name for member in self.sr_module.settings.ReferenceTrigger),
+            ("ZERO_CROSSING", "TTL_RISING_EDGE", "TTL_FALLING_EDGE"),
+        )
+        self.assertEqual(
+            tuple(member.name for member in self.sr_module.settings.LineNotchFilter),
+            ("OFF", "LINE", "SECOND_HARMONIC", "BOTH"),
+        )
+        self.assertTrue(callable(self.sr_module.SR830.get_aux_in))
         self.assertTrue(tuple(self.mc_module.Blade))
         self.assertTrue(self.mux_module.PIXEL_MASKS)
 
     def test_snaith_mux_adapter_uses_native_tcp_driver(self) -> None:
         """Exercise native connection, routed writes, and cleanup over a fake socket."""
         from eqe.instruments.adapters.snaith_mux import (
-            SnaithMuxMultiplexor,
+            SnaithMuxDeviceSelector,
             SnaithMuxResource,
         )
 
@@ -85,20 +94,22 @@ class InstalledDriverTests(unittest.TestCase):
             return_value=fake_socket,
         ) as create_connection:
             resource = SnaithMuxResource("192.0.2.1", port=23, timeout=5)
-            adapter = SnaithMuxMultiplexor(
+            adapter = SnaithMuxDeviceSelector(
                 "mux",
                 resource,
-                routes={
-                    "dut_a": {"slot": "A", "pixel": 1},
-                    "dut_b": {"slot": "B", "pixel": 2},
+                mapping={
+                    "A": {"1": ["A", 1], "2": ["A", 2]},
+                    "B": {"1": ["B", 1], "2": ["B", 2]},
                 },
             )
             resource.connect()
             self.assertIsInstance(resource.native_driver, self.mux_module.SnaithMux)
             self.assertTrue(resource.connected)
             adapter.initialize()
-            adapter.selection = "dut_a"
-            adapter.selection = "dut_b"
+            adapter.selection = ("A", 1)
+            self.assertEqual(adapter.selection, ("A", 1))
+            adapter.selection = ("B", 2)
+            self.assertEqual(adapter.selection, ("B", 2))
             adapter.cleanup()
 
         create_connection.assert_called_once()
@@ -114,7 +125,7 @@ class InstalledDriverTests(unittest.TestCase):
     def test_snaith_mux_native_error_marks_resource_disconnected(self) -> None:
         """Propagate native controller errors and avoid cleanup retries."""
         from eqe.instruments.adapters.snaith_mux import (
-            SnaithMuxMultiplexor,
+            SnaithMuxDeviceSelector,
             SnaithMuxResource,
         )
 
@@ -126,14 +137,14 @@ class InstalledDriverTests(unittest.TestCase):
             return_value=fake_socket,
         ):
             resource = SnaithMuxResource("192.0.2.1")
-            adapter = SnaithMuxMultiplexor(
+            adapter = SnaithMuxDeviceSelector(
                 "mux",
                 resource,
-                routes={"dut_a": {"slot": "A", "pixel": 1}},
+                mapping={"A": {"1": ["A", 1]}},
             )
             resource.connect()
             with self.assertRaises(self.mux_module.ProtocolError):
-                adapter.selection = "dut_a"
+                adapter.selection = ("A", 1)
             self.assertFalse(resource.connected)
             with self.assertRaises(RuntimeError):
                 _ = adapter.selection
@@ -188,18 +199,12 @@ class InstalledDriverTests(unittest.TestCase):
             "ASRL1::INSTR", connect_options={"resource_manager": visa.manager}
         )
         resource.connect()
-        adapter = MC2000BChopper("chopper", resource, optical_frequency_ratio=1)
+        adapter = MC2000BChopper("chopper", resource)
         adapter.frequency = 10
         self.assertIn(("write", "freq=10"), visa.commands)
         with self.assertRaises(ValueError):
             adapter.frequency = 10.5
         self.assertNotIn(("write", "freq=10.5"), visa.commands)
-        scaled = MC2000BChopper("inner_beam", resource, optical_frequency_ratio=0.1)
-        scaled.frequency = 13.7
-        self.assertIn(("write", "freq=137"), visa.commands)
-        with self.assertRaises(ValueError):
-            scaled.frequency = 13.75
-        self.assertNotIn(("write", "freq=137.5"), visa.commands)
         resource.disconnect()
 
     def test_rigol_adapter_uses_native_channel_protocol(self) -> None:

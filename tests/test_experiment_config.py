@@ -3,10 +3,11 @@
 import tempfile
 import unittest
 from pathlib import Path
+from typing import cast
 
 from eqe.experiment.config import (
-    Sample,
     ScanRequest,
+    ScanTarget,
     load_experiment_config,
     resolve_request,
 )
@@ -25,10 +26,6 @@ class ExperimentConfigTests(unittest.TestCase):
 [experiment]
 output_directory = "out"
 reference_measurement_directory = "refs"
-
-[experiment.slots]
-left = "A"
-right = "B"
 
 [experiment.settings.converter.bias]
 default = 0
@@ -71,7 +68,7 @@ default = 100
         """Resolve configured defaults and avoid cumulative float drift."""
         config = load_experiment_config(self.path)
         resolved = resolve_request(
-            config, ScanRequest((Sample("device", "left"),), "batch/run")
+            config, ScanRequest((ScanTarget("device", "A", 1),), "batch/run")
         )
         self.assertEqual(
             resolved.experiment_folder, (self.root / "out/batch/run").resolve()
@@ -88,7 +85,7 @@ default = 100
         resolved = resolve_request(
             config,
             ScanRequest(
-                (Sample("d", "right"),), "run", {"settling_time_constants": -5}
+                (ScanTarget("d", "B", 2),), "run", {"settling_time_constants": -5}
             ),
         )
         self.assertIsNone(resolved.settings["settling_time_constants"])
@@ -100,7 +97,7 @@ default = 100
             resolve_request(
                 config,
                 ScanRequest(
-                    (Sample("d", "right"),),
+                    (ScanTarget("d", "B", 2),),
                     "run",
                     {"auto_settle": False, "settling_time_constants": -1},
                 ),
@@ -116,7 +113,7 @@ default = 100
         with self.assertRaisesRegex(ValueError, "settling_time_constants is required"):
             resolve_request(
                 config,
-                ScanRequest((Sample("d", "right"),), "run", {"auto_settle": False}),
+                ScanRequest((ScanTarget("d", "B", 2),), "run", {"auto_settle": False}),
             )
 
     def test_rejects_traversal_and_unsafe_names(self) -> None:
@@ -127,12 +124,42 @@ default = 100
                 self.subTest(folder=folder, sample=sample),
                 self.assertRaises(ValueError),
             ):
-                resolve_request(config, ScanRequest((Sample(sample, "left"),), folder))
+                resolve_request(
+                    config, ScanRequest((ScanTarget(sample, "A", 1),), folder)
+                )
 
     def test_filters_experiment_before_system_config_parse(self) -> None:
         """Parse only instrument tables through the existing system parser."""
         config = load_experiment_config(self.path)
         self.assertIsNotNone(config.system)
+
+    def test_accepts_unselected_target_and_requires_coordinate_pair(self) -> None:
+        """Allow direct targets and require selector coordinates as a pair."""
+        config = load_experiment_config(self.path)
+        resolved = resolve_request(config, ScanRequest((ScanTarget("direct"),), "run"))
+        self.assertEqual(resolved.samples, (ScanTarget("direct"),))
+        for sample in (
+            ScanTarget("device", "A"),
+            ScanTarget("device", None, 1),
+        ):
+            with self.subTest(sample=sample), self.assertRaises(ValueError):
+                resolve_request(config, ScanRequest((sample,), "run"))
+
+    def test_rejects_invalid_physical_coordinates(self) -> None:
+        """Reject invalid sample letters and nonpositive or boolean devices."""
+        config = load_experiment_config(self.path)
+        for sample in (
+            ScanTarget("device", "a", 1),
+            ScanTarget("device", "AA", 1),
+            ScanTarget("device", cast(str, 1), 1),
+            ScanTarget("device", "A", 0),
+            ScanTarget("device", "A", False),
+        ):
+            with (
+                self.subTest(sample=sample),
+                self.assertRaises((TypeError, ValueError)),
+            ):
+                resolve_request(config, ScanRequest((sample,), "run"))
 
     def test_grouped_settings_map_to_canonical_request_keys(self) -> None:
         """Nested role settings retain the flat scan request key names."""
@@ -140,6 +167,48 @@ default = 100
         self.assertEqual(config.limits["filter_order"].default, 2)
         self.assertEqual(config.limits["chopper_frequency"].default, 100)
         self.assertEqual(config.limits["start_nm"].default, 300)
+
+    def test_parses_fixed_chopper_settings(self) -> None:
+        """Preserve configured chopper installation settings as strings."""
+        content = self.path.read_text(encoding="utf-8").replace(
+            "[experiment.settings.chopper.frequency]\ndefault = 100",
+            "[experiment.settings.chopper]\n"
+            'blade = "MC1F10HP"\n'
+            'reference_input_mode = "internal_outer"\n'
+            'reference_output_mode = "inner"\n'
+            "[experiment.settings.chopper.frequency]\ndefault = 100",
+        )
+        self.path.write_text(content, encoding="utf-8")
+        config = load_experiment_config(self.path)
+        self.assertEqual(
+            dict(config.chopper_settings),
+            {
+                "blade": "MC1F10HP",
+                "reference_input_mode": "internal_outer",
+                "reference_output_mode": "inner",
+            },
+        )
+
+    def test_rejects_unknown_or_non_string_chopper_settings(self) -> None:
+        """Reject misspelled chopper fields and invalid fixed setting values."""
+        content = self.path.read_text(encoding="utf-8").replace(
+            "[experiment.settings.chopper.frequency]",
+            '[experiment.settings.chopper]\nblade = "MC1F10HP"\n'
+            "[experiment.settings.chopper.frequency]",
+        )
+        self.path.write_text(
+            content.replace('blade = "MC1F10HP"', 'blade_name = "MC1F10HP"'),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "unknown settings.chopper fields"):
+            load_experiment_config(self.path)
+
+        self.path.write_text(
+            content.replace('blade = "MC1F10HP"', "blade = 3"),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(TypeError, "blade must be a nonempty string"):
+            load_experiment_config(self.path)
 
     def test_rejects_old_flat_setting_and_unknown_group_fields(self) -> None:
         """Reject deprecated flat keys and misspelled grouped setting names."""
@@ -165,3 +234,15 @@ default = 100
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_sr830_trigger_and_notch_setup_settings(self) -> None:
+        """Retain SR830-specific setup values for explicit property assignment."""
+        text = self.path.read_text()
+        text += '\n[experiment.settings.lock_in]\nreference_trigger = "TTL_RISING_EDGE"\nline_notch_filter = "BOTH"\nauto_range_mode = "custom"\n'
+        self.path.write_text(text)
+        config = load_experiment_config(self.path)
+        self.assertEqual(
+            config.lock_in_settings["reference_trigger"], "TTL_RISING_EDGE"
+        )
+        self.assertEqual(config.lock_in_settings["line_notch_filter"], "BOTH")
+        self.assertEqual(config.lock_in_settings["auto_range_mode"], "custom")

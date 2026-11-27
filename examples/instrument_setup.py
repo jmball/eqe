@@ -236,27 +236,25 @@ def main() -> None:
     converter = PassiveConverter(
         "passive_converter", converter_config.mode, converter_gain
     )
-    # Defaults and overrides remain inputs until explicitly assigned below.
+    # Keep desired values as ordinary caller data and assign them explicitly.
     settings = {
-        "blue": {**blue_config.defaults, "current": 0.02},
-        "white": dict(white_config.defaults),
-        "passive_converter": dict(converter_config.defaults),
+        "blue": {"current": 0.02, "enabled": False},
+        "white": {"current": 0.01, "enabled": False},
     }
     instruments = Instruments(
         adapters={"blue": blue, "white": white, "passive_converter": converter},
         resources={"demo_controller": resource},
         roles=dict(config.roles),
         led_drivers={"blue": blue, "white": white},
-        requested=settings,
     )
 
     with InstrumentSession(instruments):
         # Apply ordinary input values explicitly; setters validate and write them.
         for name, led in instruments.led_drivers.items():
-            settings = instruments.settings[name]
+            values = settings[name]
             demo_led = cast(DemoLED, led)
-            demo_led.current = cast(float, settings["current"])
-            demo_led.enabled = cast(bool, settings["enabled"])
+            demo_led.current = values["current"]
+            demo_led.enabled = cast(bool, values["enabled"])
             print(f"{name}: channel={demo_led.channel}, current={demo_led.current} A")
 
         converter = instruments.current_to_voltage_converter

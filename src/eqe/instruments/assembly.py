@@ -9,33 +9,31 @@ from .config import InstrumentConfig, Mode, SystemConfig
 from .factories import (
     create_chopper,
     create_current_to_voltage_converter,
+    create_device_selector,
     create_led_driver,
     create_lock_in_amplifier,
     create_monochromator,
-    create_multiplexor,
 )
 from .roles import (
     Chopper,
     CurrentToVoltageConverter,
+    DeviceSelector,
     LEDDriver,
     LockInAmplifier,
     Monochromator,
-    Multiplexor,
 )
 
 
 class Instruments:
-    """Collect the adapters, shared resources, and settings selected for a run.
+    """Collect the adapters, shared resources, and reset choices for a run.
 
     build_instruments() normally creates this collection from configuration and
     explicit driver dispatch. Callers access singular roles through properties such
     as lock_in_amplifier and monochromator, and iterate over the named outputs in led_drivers.
     Unassigned singular roles return None.
 
-    The collection also exposes adapters and resources by name, resolved setting
-    inputs, and implementation modes for recording run provenance. Defaults and
-    overrides remain ordinary input data; validation happens on property assignment.
-    The caller controls application and ordering.
+    The collection also exposes adapters and resources by name, resources selected
+    for reset, and implementation modes for recording run provenance.
 
     Creating a collection performs no connection or measurement. An
     InstrumentSession manages its resources and adapters through a connection
@@ -48,9 +46,9 @@ class Instruments:
         resources: Mapping[str, Resource],
         roles: Mapping[str, str],
         led_drivers: Mapping[str, LEDDriver],
-        requested: Mapping[str, Mapping[str, object]],
+        reset_resources: tuple[str, ...] = (),
     ):
-        """Store assembled adapters and ordinary configuration inputs without I/O.
+        """Store assembled adapters and reset choices without I/O.
 
         Parameters
         ----------
@@ -62,17 +60,19 @@ class Instruments:
             Singular role names mapped to logical instrument names.
         led_drivers : Mapping[str, LEDDriver]
             Selected LED outputs keyed by logical instrument name.
-        requested : Mapping[str, Mapping[str, object]]
-            Defaults and overrides for explicit application by the caller. These values
-            are not validated against adapter capabilities or applied here.
+        reset_resources : tuple of str, optional
+            Constructed resource names to reset explicitly during session startup.
         """
         self.adapters = MappingProxyType(dict(adapters))
         self.resources = MappingProxyType(dict(resources))
         self.roles = MappingProxyType(dict(roles))
         self.led_drivers = MappingProxyType(dict(led_drivers))
-        self._settings = MappingProxyType(
-            {name: MappingProxyType(dict(values)) for name, values in requested.items()}
-        )
+        if len(reset_resources) != len(set(reset_resources)):
+            raise ValueError("Duplicate reset resource names")
+        unknown = set(reset_resources) - self.resources.keys()
+        if unknown:
+            raise ValueError(f"Unknown reset resources: {sorted(unknown)}")
+        self.reset_resources = tuple(reset_resources)
 
     @property
     def lock_in_amplifier(self) -> LockInAmplifier | None:
@@ -121,15 +121,15 @@ class Instruments:
         return cast(Chopper | None, self._role("chopper"))
 
     @property
-    def multiplexor(self) -> Multiplexor | None:
-        """Selected multiplexor adapter, or None when unassigned.
+    def device_selector(self) -> DeviceSelector | None:
+        """Selected device selector adapter, or None when unassigned.
 
         Returns
         -------
-        Multiplexor or None
-            Adapter assigned to the multiplexor role.
+        DeviceSelector or None
+            Adapter assigned to the device_selector role.
         """
-        return cast(Multiplexor | None, self._role("multiplexor"))
+        return cast(DeviceSelector | None, self._role("device_selector"))
 
     def _role(self, name: str) -> Instrument | None:
         """Look up a singular role's adapter.
@@ -146,18 +146,6 @@ class Instruments:
         """
         selected = self.roles.get(name)
         return self.adapters[selected] if selected is not None else None
-
-    @property
-    def settings(self) -> Mapping[str, Mapping[str, object]]:
-        """Unapplied configuration inputs keyed by logical instrument name.
-
-        Returns
-        -------
-        Mapping[str, Mapping[str, object]]
-            Read-only mapping of raw defaults merged with overrides. Values are not
-            instrument state and are not checked against hardware until assigned.
-        """
-        return self._settings
 
     @property
     def modes(self) -> Mapping[str, Mode]:
@@ -188,13 +176,11 @@ def build_instruments(
     config: SystemConfig,
     *,
     led_driver_names: Iterable[str] | None = None,
-    overrides: Mapping[str, Mapping[str, object]] | None = None,
 ) -> Instruments:
     """Assemble selected roles and LEDs using the explicit per-role factories.
 
     Only resources referenced by selected adapters are constructed, once per
     resource name. Construction validates installation properties without I/O.
-    Defaults and overrides remain ordinary inputs for explicit later assignment.
 
     Parameters
     ----------
@@ -203,13 +189,10 @@ def build_instruments(
     led_driver_names : iterable of str or None, optional
         LED output names selected in addition to singular roles. None uses the
         names in config; an explicit empty iterable selects no LED outputs.
-    overrides : mapping, optional
-        Per-instrument settings merged over defaults without being applied.
-
     Returns
     -------
-    Instruments
-        Disconnected adapters, shared resources, and unapplied setting inputs.
+        Instruments
+        Disconnected adapters, shared resources, and configured reset choices.
 
     Raises
     ------
@@ -230,7 +213,7 @@ def build_instruments(
             "monochromator",
             "current_to_voltage_converter",
             "chopper",
-            "multiplexor",
+            "device_selector",
         }:
             raise ValueError(f"Unknown role: {role}")
         if name in selected:
@@ -240,11 +223,6 @@ def build_instruments(
         if name in selected:
             raise ValueError(f"LED {name!r} also assigned to a singular role")
         selected[name] = "led_driver"
-    if unknown := (overrides or {}).keys() - selected.keys():
-        raise ValueError(
-            f"Overrides reference unselected instruments: {sorted(unknown)}"
-        )
-
     configs: dict[str, InstrumentConfig] = {}
     for name in selected:
         if name not in config.instruments:
@@ -253,7 +231,6 @@ def build_instruments(
 
     resources: dict[str, Resource] = {}
     adapters: dict[str, Instrument] = {}
-    requested: dict[str, Mapping[str, object]] = {}
     channels: set[tuple[str, object]] = set()
     for name, role in selected.items():
         item = configs[name]
@@ -277,8 +254,8 @@ def build_instruments(
             )
         elif role == "chopper":
             adapter = create_chopper(name, item, resource_config, resources=resources)
-        elif role == "multiplexor":
-            adapter = create_multiplexor(
+        elif role == "device_selector":
+            adapter = create_device_selector(
                 name, item, resource_config, resources=resources
             )
         else:
@@ -294,12 +271,10 @@ def build_instruments(
                     )
                 channels.add(key)
         adapters[name] = adapter
-        requested[name] = {**item.defaults, **(overrides or {}).get(name, {})}
-
     return Instruments(
         adapters,
         resources,
         config.roles,
         {name: cast(LEDDriver, adapters[name]) for name in names},
-        requested,
+        tuple(name for name in resources if config.resources[name].reset),
     )

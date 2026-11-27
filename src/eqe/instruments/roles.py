@@ -762,12 +762,13 @@ class LEDDriver(Instrument):
         self._cleanup_values({"enabled": False})
 
 
-class Multiplexor(Instrument):
-    """Define the interface for switching the measurement path between named DUTs.
+class DeviceSelector(Instrument):
+    """Define the interface for switching the measurement path to a DUT.
 
-    A multiplexor routes the connected instruments to a selected device under
-    test (DUT). Concrete adapters translate a logical DUT name into configured
-    channel or relay settings and wait for their documented completion condition.
+    A device selector routes the connected instruments to a selected device under
+    test (DUT). Callers supply an uppercase sample letter and one-based device number;
+    adapters map them to physical routes and wait for their documented
+    completion condition.
     They implement the selection property, initialization, and any device-specific
     interlocks. Completion may be command acknowledgement rather than contact
     readback; concrete adapters document which state they report.
@@ -778,20 +779,53 @@ class Multiplexor(Instrument):
 
     Attributes
     ----------
-    selection : str
-        Logical name of the selected DUT connection. Assignment blocks until
+    selection : tuple of str and int
+        Uppercase sample letter and one-based device number. Assignment blocks until
         the adapter's documented completion condition is met, which may be
         acknowledgement rather than physical contact readback.
     """
 
-    @instrument_attribute(str)
+    @instrument_attribute(tuple)
     @abstractmethod
-    def selection(self) -> str:
-        """Return the selected DUT name using the adapter's documented state source.
+    def selection(self) -> tuple[str, int]:
+        """Return the selected logical sample letter and one-based device.
 
         Returns
         -------
-        str
-            Current named DUT selection.
+        tuple of str and int
+            Current logical sample and device.
         """
         ...
+
+    def validate_selection(self, value: object) -> tuple[str, int]:
+        """Validate logical selection shape without performing I/O.
+
+        Parameters
+        ----------
+        value : object
+            Requested tuple containing an uppercase sample letter and positive device number.
+
+        Returns
+        -------
+        tuple of str and int
+            Validated sample letter and device number.
+
+        Raises
+        ------
+        TypeError
+            If value has the wrong shape or a field has the wrong type.
+        ValueError
+            If sample is not A..Z or device is less than one.
+        """
+        if not isinstance(value, tuple) or len(value) != 2:
+            raise TypeError("selection must be a (sample, device) tuple")
+        sample, device = value
+        if not isinstance(sample, str):
+            raise TypeError("selection sample must be an uppercase letter")
+        if len(sample) != 1 or not "A" <= sample <= "Z":
+            raise ValueError("selection sample must be an uppercase letter A..Z")
+        if isinstance(device, bool) or not isinstance(device, int):
+            raise TypeError("selection device must be an integer")
+        if device < 1:
+            raise ValueError("selection device must be at least 1")
+        return sample, device

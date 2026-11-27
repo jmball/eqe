@@ -31,13 +31,18 @@ Paths in experiment are relative to that file. The experiment table contains:
 | output_directory | Parent of runtime experiment folders |
 | reference_measurement_directory | Recursive search root for measured references |
 | settings.monochromator.default_wavelength | Alignment wavelength after scans; defaults to 550 nm |
-| slots | Logical slot names mapped to configured multiplexor route names |
 | references.NAME.calibration_file | Detector EQE calibration CSV |
 | intervals | Ordered inclusive start_nm/stop_nm/detector assignments |
 | settings | Fixed settings, defaults, and limits grouped by role |
 | settings.leds.NAME | Fixed voltage_limit in volts and current setting in amperes |
 | settings.lock_in | Explicit TOML-only input/reference/synchronous-filter settings |
 | settings.converter | Explicit TOML-only coupling and remote_sense settings |
+| settings.chopper | Explicit TOML-only blade and reference input/output modes, plus frequency limits |
+
+Chopper setup values are applied through ordinary adapter properties after
+connecting. Scans and the chopper-start alignment command stop the motor before
+applying blade and reference modes, then set frequency and start it. The stop
+command only stops the motor. These settings are not constructor arguments.
 
 In TOML, runtime setting tables belong to lock_in, converter, monochromator,
 chopper, or leds beneath experiment.settings. For example:
@@ -46,6 +51,11 @@ chopper, or leds beneath experiment.settings. For example:
 [experiment.settings.lock_in.filter_order]
 default = 1
 choices = [1, 2, 3, 4]
+
+[experiment.settings.chopper]
+blade = "MC1F10HP"
+reference_input_mode = "internal_outer"
+reference_output_mode = "inner"
 
 [experiment.settings.chopper.frequency]
 default = 137.0
@@ -85,8 +95,10 @@ has adapter/driver restrictions, including its time-constant restriction; see
 [concrete adapter notes](concrete-adapters.md). Long time constants may therefore
 be rejected by native auto-ranging even if valid low-pass settings.
 
-The experiment calls auto_range() without a timeout override, so it uses the
-driver's completion budget (currently 300 seconds for the SR830). Direct callers
+The experiment calls auto_range() without a timeout override. In native mode
+it uses the driver's completion budget (currently 300 seconds for SR830 Auto
+Gain). In custom mode the search visits a bounded number of sensitivity settings
+and each Auto Reserve uses its driver's default command budget. Direct callers
 can use lock_in.auto_range(timeout=45.0) to request a different budget in seconds.
 This does not disable auto-ranging or change the communication timeout. Expiry
 raises TimeoutError and may leave the native function running; the adapter does
@@ -102,7 +114,7 @@ separate invocations under the same runtime experiment folder.
 
 ```python
 from eqe.experiment import (
-    Sample,
+    ScanTarget,
     ScanRequest,
     load_experiment_config,
     run_experiment,
@@ -112,7 +124,7 @@ from eqe.instruments import InstrumentSession, build_instruments
 config = load_experiment_config("setup.toml")
 instruments = build_instruments(config.system, led_driver_names=config.leds)
 request = ScanRequest(
-    samples=(Sample("ref_si", "left"), Sample("cell_a", "third")),
+    samples=(ScanTarget("ref_si", "A", 1), ScanTarget("cell_a", "A", 3)),
     experiment_folder="alice/experiment_a",
     settings={"start_nm": 400, "stop_nm": 700, "step_nm": 10, "duration": 2},
     led_currents={"bias_light": 0.01},
@@ -121,8 +133,12 @@ with InstrumentSession(instruments):
     results = run_experiment(instruments, config, request)
 ```
 
-Configure the logical slots in TOML for this example. With direct wiring, omit
-the slots table and pass an empty slot string. A sample name matching a configured
+For a device_selector, supply an uppercase logical sample letter from A through Z
+and a positive, one-based device number on each ScanTarget. The instrument's
+`properties.mapping` explicitly maps each logical pair to a physical slot and
+pixel. Logical names and numbers are independent of physical wiring, even when the
+example happens to map A:1 to slot A, pixel 1. With direct wiring, supply only
+the sample name. A sample name matching a configured
 reference name produces a raw reference measurement. Other names produce EQE
 measurements and require references. References measured earlier in the invocation
 become available to subsequent DUTs, provided their files are under the configured
@@ -130,7 +146,7 @@ reference search directory. All scans are saved under the output parent and
 runtime folder; the reference search path does not redirect reference output.
 
 The caller owns connections. The experiment turns LEDs off and zeros/opens bias
-before multiplexor selection, applies settings, enables requested outputs, and
+before device_selector selection, applies settings, enables requested outputs, and
 completes the full wavelength scan before moving to the next sample. On success
 or failure it attempts electrical shutdown and return to the alignment wavelength.
 The chopper remains running, including after session exit. Stopping it is explicit.
@@ -164,7 +180,7 @@ The all-virtual sample uses the same production CLI as a hardware scan:
 ```sh
 uv run --no-sync python examples/run_eqe.py \
   --config examples/virtual-experiment.toml scan \
-  --experiment-folder demo --dut ref_si:left --dut sample:third
+  --experiment-folder demo --dut ref_si:A:1 --dut sample:A:2
 ```
 
 It first records `ref_si`, then measures `sample` against that reference. The
@@ -195,25 +211,12 @@ amperes. The CLI exposes independent --led-NAME-current options. SR830
 time_constant choices are listed explicitly in seconds; values between those
 choices are not supported even when within the smallest and largest values.
 
-The experiment.slots table maps runtime positions to multiplexor route names.
-For example, --dut sample:left is resolved by two ordinary dictionary lookups:
-
-```toml
-[experiment.slots]
-left = "dut_a"
-
-[instruments.multiplexor.properties.routes.dut_a]
-slot = "A"
-pixel = 1
-```
-
-The experiment translates left to the route name dut_a and assigns that name
-as the multiplexor selection. The concrete adapter looks up dut_a in its routes,
-then calls the native driver to deselect all routes and select_pixel("A", 1).
-The word dut_a is an arbitrary route key; nothing decodes its spelling into A/1.
-These are two separate meanings of slot: left is an experiment position; A is
-the controller's physical slot identifier. The runtime sample name is used for
-file naming and reference-detector identification, not electrical routing.
+The runtime CLI accepts `--dut NAME` for direct wiring and
+`--dut NAME:SAMPLE:DEVICE` when a device_selector is configured. For example,
+`--dut sample:A:1` selects the target mapped by logical pair (A, 1). Python
+callers pass `ScanTarget("sample", "A", 1)`. Configure explicit mappings under
+`[instruments.NAME.properties.mapping]`; logical sample letters and positive
+one-based device numbers are independent of the physical slot and pixel values. The sample name remains the file name and identifies reference detectors.
 
 Multiple detector calibration files use the same configuration in virtual and
 physical runs. Add one named reference per detector and assign wavelength ranges:
@@ -253,7 +256,7 @@ uv run --no-sync python examples/run_eqe.py --config setup.toml chopper start --
 uv run --no-sync python examples/run_eqe.py --config setup.toml monochromator --wavelength 550
 uv run --no-sync python examples/run_eqe.py --config setup.toml scan \
   --experiment-folder alice/experiment_a \
-  --dut ref_si:left --dut cell_a:right \
+  --dut ref_si:A:1 --dut cell_a:A:2 \
   --start-nm 400 --stop-nm 700 --step-nm 10 --duration 2
 uv run --no-sync python examples/run_eqe.py --config setup.toml chopper stop
 ```
@@ -312,3 +315,31 @@ Sample files are written first, then metadata and the summary are updated at eac
 point. Atomic summary replacement prevents readers seeing partially appended rows.
 This protects completed points during ordinary interruptions; it is not a guarantee
 against storage hardware failure. Each scan folder is newly created, never reused.
+
+The SR830 example configurations explicitly set reference_trigger to
+TTL_RISING_EDGE and line_notch_filter to BOTH under experiment.settings.lock_in.
+Review these against the actual reference signal and measurement frequencies.
+Per-point auxiliary metadata contains aux1 through aux4 in volts, read after
+collecting X/Y rather than as simultaneous buffered channels.
+
+Integrated short-circuit current density is demonstrated separately in
+examples/integrated_jsc.py. Its spectrum must be expressed in W/m²/nm on the
+same wavelength grid as fractional EQE; the result is in mA/cm². This calculation
+is post-processing and does not change the measurement or reference selection.
+
+SR830 setup can select auto_range_mode = "native" or "custom" under
+experiment.settings.lock_in. The adapter defaults to native; the example scan
+configurations select custom. Custom mode starts at the largest full-scale range,
+uses Auto Reserve at each candidate, waits for settling, and targets 20--80% of
+full scale. It accepts weak signals at minimum full scale and full-scale signals
+at the maximum range. If a range reversal revisits a candidate, it rechecks the
+larger range and stops rather than oscillating. Unresolved overload, reference
+unlock, nonfinite measurements, or an instrument-forced RC filter change fail
+explicitly. Each candidate needs settling; long time constants can make this
+search slow. Final acquisition still performs its configured settling.
+
+A supplied custom auto_range timeout is an overall budget checked between
+operations; remaining time is passed to Auto Reserve. Native settling sleeps and
+transport calls cannot be interrupted. Without an override, search steps remain
+bounded but there is no overall duration budget. Both modes are recorded in
+per-point acquisition settings.

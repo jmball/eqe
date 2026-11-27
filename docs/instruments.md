@@ -24,7 +24,7 @@ python examples/instrument_setup.py
 ## Role naming
 
 The public roles are LockInAmplifier, CurrentToVoltageConverter, LEDDriver,
-Monochromator, Chopper, and Multiplexor. CurrentToVoltageConverter covers active
+Monochromator, Chopper, and DeviceSelector. CurrentToVoltageConverter covers active
 TIAs, passive shunts, and SMU-based conversion; gain remains in V/A and unsupported
 controls remain absent. Each LEDDriver represents one independently controlled
 logical channel, even when several channels share a physical power supply.
@@ -53,6 +53,9 @@ it represents acquired data. The legacy scan interface is unchanged.
 Load a file with `load_config(path)`, or pass a decoded mapping to `parse_config()`.
 Both return dataclasses. Top-level tables are `resources`, `instruments`, and
 `roles`. Unknown keys, invalid types, and unresolved references are rejected.
+DeviceSelector selections use logical sample letters A through Z and positive,
+one-based device numbers; explicit instrument mappings connect those identifiers
+to physical wiring.
 
 ```toml
 [resources.controller]
@@ -68,10 +71,6 @@ resource = "controller"
 
 [instruments.red.properties]
 channel = 1
-
-[instruments.red.defaults]
-current = 0.02
-enabled = false
 
 [instruments.converter_a]
 driver = "my_passive_converter"
@@ -90,17 +89,16 @@ factories.
 - `properties` contains installation parameters consumed by the selected driver's
   validator and constructor, such as channel number or fixed gain. Validators
   return driver-specific configuration dataclasses and reject unknown fields.
-- `defaults` contains desired instrument attribute values. Runtime overrides are
-  keyed by logical instrument name and take precedence. Values remain ordinary
-  configuration input: assembly and session entry neither validate them against
-  the instrument nor apply them. Explicit property assignments validate and write.
+- Instrument configuration contains installation properties only. Keep desired
+  runtime values in caller-owned data and assign them explicitly through adapter
+  properties after connection; assignments validate and write the values.
 - `mode` is required for each instrument and must be supported by its selected
   factory branch: `hardware`, `virtual`, or `disabled`. There is no fallback on
   hardware failure.
 - `resource` optionally refers to a named shared controller. Register each physical
   connection once; reuse that name across its logical adapters. A passive adapter
   need not reference a resource.
-- Singular roles are `lock_in_amplifier`, `monochromator`, `current_to_voltage_converter`, `chopper`, and `multiplexor`.
+- Singular roles are `lock_in_amplifier`, `monochromator`, `current_to_voltage_converter`, `chopper`, and `device_selector`.
   A role maps to one named adapter. Missing roles remain `None` in the collection;
   measurement code must require the roles it needs. A disabled role is an actual
   selected adapter, rather than `None`.
@@ -208,7 +206,7 @@ is the configuration for the named resource referenced by the instrument, or
 `None` for an adapter without a resource. `resources` is an optional mutable
 cache keyed by resource name. A factory borrows a compatible cached resource or
 creates and stores one; this lets callers share a connection across adapters.
-`build_instruments(config, *, led_driver_names=None, overrides=None)` supplies
+`build_instruments(config, *, led_driver_names=None)` supplies
 one cache to all selected factories. Omitting led_driver_names selects the
 collection declared by roles.led_drivers; passing an empty tuple selects none.
 Each instrument references a resource. The optional instrument driver identifier
@@ -263,41 +261,41 @@ retain their native driver type, enabling ty to check adapter calls against the
 installed SDK. Native reset and completion calls are explicit resource methods.
 
 Factories construct disconnected adapters. Resources remain shared by name
-and are explicitly connected, reset, cleaned up, and disconnected through the
-resource/session lifecycle; reset is never implicit.
+and are explicitly connected and disconnected through the resource/session
+lifecycle. Session startup resets a resource only when its configuration opts in.
 
 ## Assembly, settings, and sessions
 
 ```python
 from typing import cast
 
-instruments = build_instruments(
-    config,
-    led_driver_names=["red"],
-    overrides={"red": {"current": 0.03}},
-)
+instruments = build_instruments(config, led_driver_names=["red"])
+settings = {"red": {"current": 0.03, "enabled": False}}
 
 with InstrumentSession(instruments):
     for name, led in instruments.led_drivers.items():
-        settings = instruments.settings[name]
+        values = settings[name]
         # Explicit assignments in the order chosen by the experiment.
-        led.current = cast(float, settings["current"])
-        led.enabled = cast(bool, settings["enabled"])
+        led.current = cast(float, values["current"])
+        led.enabled = cast(bool, values["enabled"])
 ```
 
-The executable demo includes typed assignments. The generic settings mapping has
-object-valued entries because attribute types differ. Narrow/cast those values
-according to your experiment's expected input types. A cast is only a type-checker
-hint: each property assignment performs runtime validation. Construct enums and
-filter values explicitly from configuration data. Fixed read-only values belong
-in installation properties, not defaults for assignment.
+The executable demo includes typed assignments. Keep caller-owned setting data
+typed for the expected attributes. A cast only affects type checking; each
+property assignment performs runtime validation. Construct enums and filter values
+explicitly from input data. Fixed read-only values belong in installation
+properties, not runtime assignments.
 
 The collection exposes role properties, `led_drivers`, named `adapters`, `resources`,
-unapplied input `settings`, `modes`, and `contains_simulation`. Use the last two in future
+`modes`, and `contains_simulation`. Use the last two in future
 measurement provenance; they distinguish disabled adapters from simulated ones.
 
-A session connects each resource, initializes every adapter (including passive and
-bypass adapters). It neither validates nor applies measurement settings. `connect()` is idempotent while open. `close()` is idempotent;
+A session connects each resource, resets each resource configured with `reset = true`
+once, then initializes every adapter (including passive and bypass adapters). Reset
+defaults to false; requesting reset from a resource that does not support it fails
+session setup. Reset can disable outputs or affect other shared channels, so review
+each driver's reset behavior before opting in. The session does not apply runtime
+settings. `connect()` is idempotent while open. `close()` is idempotent;
 a closed or failed session is not reusable. Construct a new session for another
 connection cycle, with adapters/resources that support reinitialization.
 
@@ -320,8 +318,9 @@ hardware failure or when no disable control exists.
 ### Explicit resource reset and acquisition buffers
 
 Resource.reset() is a whole-physical-instrument action, separate from connect()
-and disconnect(). Sessions never invoke it automatically, including on startup,
-cleanup, or error recovery. Concrete resource wrappers must also disable native
+and disconnect(). A session invokes it after connecting all resources only when
+the resource configuration explicitly sets `reset = true`; it is never used during
+cleanup or error recovery. Concrete resource wrappers must also disable native
 reset-on-connect defaults where available. The base reset() raises
 NotImplementedError so an unsupported operation cannot silently appear successful.
 A supporting wrapper delegates to the driver's native reset, requires connection,
@@ -360,7 +359,7 @@ sampling configuration.
 | current-to-voltage converter | `gain` (V/A), `coupling`, `bias` (V), `bias_enabled`, `remote_sense` | Bias assignment blocks; disabling bias opens the circuit without changing the stored voltage |
 | Chopper | `frequency` (Hz), `enabled` | Driver-specific completion; lock-in reference source remains independent |
 | LED output | `current` (A), `voltage_limit` (V), `enabled` | Independent output; disable blocks without resetting siblings |
-| Multiplexor | `selection` (named DUT) | Selection assignment blocks; relay mapping/interlocks belong to the adapter |
+| DeviceSelector | `selection` (logical sample/device tuple) | Selection assignment blocks; per-instrument mapping and relay interlocks belong to the adapter |
 
 Enums are `Coupling.AC/DC`, `InputMode.SINGLE_ENDED/DIFFERENTIAL`,
 `InputGrounding.GROUNDED/FLOATING`, and
@@ -442,31 +441,17 @@ The getter returns an immutable configuration. The setter checks connection
 state and supported time constants/orders before writing hardware. Acquisition
 reads this same public property; there are no separate filter read/write hooks.
 
-TOML defaults can contain ordinary input tables:
-
-```toml
-[instruments.lock_in_amplifier.defaults.low_pass_filter]
-type = "rc"
-time_constant = 0.1
-order = 4
-```
-
-These are not automatically parsed or applied by the LockInAmplifier role. Callers
-explicitly interpret their expected configuration and assign a value after
+Keep the requested filter as caller-owned Python data and assign it after
 connection, for example:
 
 ```python
-values = instruments.settings["lock_in_amplifier"]["low_pass_filter"]
-if values["type"] != "rc":
-    raise ValueError("This experiment expects an RC filter")
-lock_in.low_pass_filter = RCFilter(
-    time_constant=values["time_constant"], order=values["order"]
-)
+filter_settings = {"time_constant": 0.1, "order": 4}
+lock_in.low_pass_filter = RCFilter(**filter_settings)
 ```
 
 RCFilter construction validates basic consistency; the assignment checks actual
-instrument support. Fields are not merged with hardware state. Defaults and
-overrides are never cached as pending instrument state or replayed on connection.
+instrument support. The filter is not merged with hardware state or applied
+during connection.
 
 `acquire(duration=None)` takes one X/Y pair with no meaningful sampling rate.
 A positive finite duration selects regular buffered or streamed acquisition;
@@ -493,14 +478,12 @@ not a queued hardware setting. Intermediate streaming buffers must still be
 drained regularly; their size is not the complete-record limit.
 
 For a selected adapter, the configured ceiling belongs to installation
-properties, while sample rate remains an explicitly applied default/input:
+properties. Keep sample rate in caller-owned input data and assign it explicitly:
 
 ```toml
 [instruments.lock_in_amplifier.properties]
 max_record_samples = 4096
 
-[instruments.lock_in_amplifier.defaults]
-sample_rate = 128.0
 ```
 
 Each concrete driver's properties validator accepts the appropriate schema and

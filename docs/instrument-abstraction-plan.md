@@ -27,7 +27,7 @@ not introduce simulation physics or coupling between virtual devices.
 
 | Component | Responsibility |
 | --- | --- |
-| Role | Instrument function: lock-in, monochromator, current-to-voltage converter, chopper, LED output, or multiplexor |
+| Role | Instrument function: lock-in, monochromator, current-to-voltage converter, chopper, LED output, or device_selector |
 | Driver | Existing hardware communication code or virtual-device implementation |
 | Adapter | Presents a role's common interface and translates to a concrete driver |
 | Role factory | Explicitly dispatches adapter identifiers, selects the matching resource implementation, and constructs one disconnected adapter |
@@ -80,11 +80,10 @@ callers explicitly construct Python enums, and adapters translate to driver code
 
 ## Configuration and construction
 
-Separate immutable installation `properties` from adjustable `defaults`.
-Explicit runtime inputs override defaults. Preserve these as ordinary unapplied
-configuration data, not pending instrument state. Validate instrument support only
-on explicit property assignment; there is no bulk configure() method or separate
-requested-settings validation workflow.
+Keep immutable installation `properties` in instrument configuration. Runtime
+settings are caller-owned input data and are assigned explicitly through adapter
+properties after connection. Validate instrument support on assignment; there is
+no generic defaults table, bulk configure() method, or pending setting workflow.
 
 For example, a manually interchangeable passive current-to-voltage converter can take its fixed gain
 from installation properties. Validate the value before connection, establish a
@@ -114,10 +113,6 @@ resource = "led_controller"
 
 [instruments.blue_led.properties]
 channel = 1
-
-[instruments.blue_led.defaults]
-current = 0.02
-enabled = false
 
 [instruments.passive_converter]
 driver = "example_passive_converter"
@@ -178,7 +173,7 @@ currently bundled; unknown identifiers and unsupported modes are rejected:
 
 Disabled adapters support only meaningful bypass behavior and reject incompatible
 requests; they do not indiscriminately ignore calls or fabricate measurements.
-For example, a disabled multiplexor can represent one directly wired DUT, not
+For example, a disabled device_selector can represent one directly wired DUT, not
 pretend to switch among several DUTs.
 
 Hardware failures never silently select another mode. Mixed hardware and virtual
@@ -190,10 +185,11 @@ adapters where needed. Production mode implementations remain follow-up work.
 
 ## Session lifecycle and ownership
 
-Session entry connects shared resources once and initializes all adapters,
-including passive and disabled ones. Their lifecycle methods may perform no I/O.
-Initialization establishes communication and capabilities; it does not apply
-measurement defaults or enable outputs.
+Session entry connects shared resources once, performs any explicitly configured
+resource resets, and initializes all adapters, including passive and disabled
+ones. Their lifecycle methods may perform no I/O. Initialization establishes
+communication and capabilities; it does not apply runtime settings or enable
+outputs.
 
 Support a context manager and explicit `connect()` / `close()` operations.
 Adapters expose `cleanup()` rather than `safe_state()`. Both adapter cleanup and
@@ -283,8 +279,9 @@ ideal vector magnitude. No common phase-setting or auto-phase command is require
 for the magnitude-based EQE workflow. Line-notch filters remain adapter-specific;
 the reviewed instruments do not all expose the SR830's input line-notch controls.
 
-Whole-instrument reset is an explicit Resource.reset() method, never an automatic
-session step or per-role/channel action. Supporting resources require connection,
+Whole-instrument reset is an explicit Resource.reset() method controlled at session
+startup by a resource's `reset = true` configuration; it is never a per-role/channel
+action. Supporting resources require connection,
 wait for native completion, document effects on all shared roles, and propagate
 failures. The base method raises NotImplementedError for unsupported resources.
 Disable native reset-on-connect behaviour. Call reset before initializing and
@@ -331,17 +328,20 @@ without resetting instrument settings.
 - Disabling an output blocks until complete. Channel operations must not reset
   siblings or close their shared connection.
 
-### Multiplexor
+### DeviceSelector
 
-- `selection` identifies a named DUT connection. Configuration translates names
-  into channels or relay patterns, potentially involving several switches.
+- `selection` uses a logical sample letter A through Z and a positive, one-based
+  device number. An explicit per-instrument mapping translates each logical pair
+  to physical (slot, pixel) connections; the logical values are independent of
+  physical wiring, and physical pixels remain one-based. The adapter translates
+  this mapping into required relay commands.
 - Selection assignment blocks until switching completes; the adapter owns local
   switching details and interlocks.
 
 ## Future experiment integration requirements
 
 These inform interfaces but are not a request to rewrite `scan()` in phase one.
-The experiment, not a factory or multiplexor adapter, coordinates instruments:
+The experiment, not a factory or device_selector adapter, coordinates instruments:
 
 1. Disable the run's LED outputs.
 2. Set current-to-voltage converter bias explicitly to zero and wait for assignment to complete.

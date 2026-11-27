@@ -48,8 +48,8 @@ Mode remains explicit to distinguish virtual and hardware operation.
 | `srs_sr830` | `lock_in_amplifier` | SR830 voltage input and timed X/Y acquisition | Optional `max_record_samples`; buffer holds 16,383 pairs per channel |
 | `rigol_dp800` | `led_drivers` | One independently controlled output per adapter | Required one-based `channel` from 1 through 3 |
 | `keithley_2400` | `current_to_voltage_converter` | DUT bias with external current-sensing shunt | Required `shunt_resistance` in ohms and `current_compliance` in amperes |
-| `thorlabs_mc2000b` | `chopper` | MC2000B motor and optical frequency mapping | Required `optical_frequency_ratio`; optional expected blade/reference/output indices |
-| `snaith_mux` | `multiplexor` | TCP controlled routing of DUT pixels to measurement channels | Required `routes` mapping DUT names to a slot and pixel |
+| `thorlabs_mc2000b` | `chopper` | MC2000B motor and frequency control | Writable `blade`, `reference_input_mode`, and `reference_output_mode` |
+| `snaith_mux` | `device_selector` | TCP controlled routing of DUT pixels to measurement channels | Logical sample letters and one-based device numbers map to physical slots and pixels in instrument properties |
 
 The identifier in the table is used for both the resource driver and the
 corresponding role adapter. The five VISA-based resources accept `resource_name`
@@ -62,14 +62,17 @@ The Snaith multiplexer uses a different resource schema: `host`, optional
 `max_response_bytes` (default 2048). It does not use VISA. `virtual_snaith_mux`
 selects the hardware-free resource, whose available slots default to A. Set `slots = ["A", "B"]` on the virtual
 resource to use both slots in the example.
-The `multiplexor` role supports both hardware and virtual modes. Configure
-routes as nested TOML tables, with each DUT mapped to a slot and a nonzero
-pixel from the driver's public `PIXEL_MASKS`. Physical slot/pixel targets must
-be unique; aliases are rejected.
+The `device_selector` role supports both hardware and virtual modes. The resource
+contains connection settings and, for virtual resources, the supported slot
+inventory. Configure each instrument's `properties.mapping` from logical sample letters
+A through Z and positive one-based device numbers to physical slots and pixels.
+The logical selection is independent of physical wiring; the adapter validates
+mapped pixels against the driver's public `PIXEL_MASKS`.
 
-The hardware example is in [multiplexor.toml](../examples/multiplexor.toml).
-It defines two DUT routes and selects the multiplexor role. Replace the
-placeholder hostname with the address configured for the instrument.
+The hardware example is in [device_selector.toml](../examples/device_selector.toml).
+It selects the device_selector role and includes an illustrative logical mapping.
+Replace the placeholder hostname with the address configured for the instrument,
+then provide each DUT target as `NAME:SAMPLE:DEVICE`, such as `cell_1:A:1`.
 
 ## Virtual resources
 
@@ -86,9 +89,10 @@ The Keithley resource imports the public `keithley2400.virtual_keithley2400`
 class; the Thorlabs resource imports `thorlabs_mc2000b.VirtualMC2000B`. Both
 accept the same `resource_name` and `connect_options` fields as physical resources
 but never open external connections. Converter properties remain
-`shunt_resistance` and `current_compliance`; chopper properties retain their
-optical-frequency mapping and expected blade/reference/output checks. The
-example matches the virtual chopper preset MC1F2 / internal_outer / target.
+`shunt_resistance` and `current_compliance`. The virtual experiment selects
+the chopper's blade, reference input mode, and reference output mode as ordinary
+experiment settings. It matches the virtual chopper preset MC1F2 /
+internal_outer / target.
 Install `.[hardware]` for the native driver distributions, including their
 virtual implementations; the dependency group is unchanged.
 
@@ -97,14 +101,11 @@ physical driver's connection interface. Names such as virtual-dp800 are
 placeholders; no VISA resource is opened. The virtual multiplexer instead
 retains its driver's host argument, which is also ignored for external I/O.
 
-The MC2000B expected_blade, expected_reference, and expected_reference_output
-properties are assertions about existing driver settings, not commands to change
-them. Their values come from TOML, with adapter defaults if omitted. The concrete
-adapter checks them during initialization and frequency access so its configured
-optical-frequency ratio is not used with a different blade or reference mode.
-This applies to physical and virtual instruments. The virtual example matches
-the public virtual driver's preset; changing only an expected value will cause
-a mismatch error rather than reconfigure the driver.
+The MC2000B `blade`, `reference_input_mode`, and `reference_output_mode`
+properties are writable settings. Assign them after connecting and before
+setting frequency or enabling the motor. Keep these choices in caller-owned data
+and assign them through the properties; instrument TOML has no generic settings
+or defaults table. Experiment-specific settings remain in experiment config.
 
 These simulations do not model optical spectra or connect instrument behavior:
 the converter gain does not change the lock-in signal, and the virtual SR830
@@ -116,11 +117,15 @@ locations.
 ## Connection and configuration sequence
 
 Create the system and adapters while disconnected, then open an
-`InstrumentSession`. The session connects each shared resource once, initializes
-its adapters, and calls adapter cleanup before disconnecting. It does not reset
-instruments or apply configured defaults automatically. Assign measurement
-settings through adapter properties after the session connects; setters reject
-disconnected hardware access instead of queuing writes.
+`InstrumentSession`. The session connects each shared resource once, resets
+resources configured with `reset = true`, initializes its adapters, and calls
+adapter cleanup before disconnecting. Reset defaults to false; unsupported reset
+requests fail setup. The hardware example opts into reset for the SR830, DP800,
+and Keithley. The SP-2150, MC2000B, and Snaith multiplexer do not support reset.
+Review reset effects before enabling it; reset may disable outputs or affect all
+channels sharing a controller. Assign measurement settings through adapter
+properties after the session connects; setters reject disconnected hardware
+access instead of queuing writes.
 
 Adapter initialization is device-specific. The SP-2150 initializer verifies
 the connection. The SR830 initializer discovers periodic sample-rate choices
@@ -130,8 +135,9 @@ converter requires output off, then selects fixed voltage sourcing, high
 impedance output-off behavior, and the configured current compliance. It does
 not enable bias or change the programmed voltage. A resource's explicit
 `reset()` is separate from initialization; it affects every adapter sharing
-that physical device. Reset is unsupported for the SP-2150 and MC2000B resources
-and is never called automatically.
+that physical device. Reset is unsupported for the SP-2150, MC2000B, and Snaith
+multiplexer resources. Supported resources reset only when `reset = true` is
+configured.
 
 For example, after editing the template for your installation:
 
@@ -152,12 +158,19 @@ with InstrumentSession(instruments):
     assert lock_in is not None
     lock_in.low_pass_filter = RCFilter(time_constant=0.3, order=4)
     lock_in.sample_rate = 128.0
-    # Configure the remaining instruments explicitly before measurement.
+    chopper = instruments.chopper
+    assert chopper is not None
+    chopper.enabled = False
+    chopper.blade = "MC1F10HP"
+    chopper.reference_input_mode = "internal_outer"
+    chopper.reference_output_mode = "inner"
+    chopper.frequency = 137.0
+    # Configure and enable the remaining instruments explicitly.
 ```
 
 Opening this session communicates with hardware. The template is not used by
-the hardware-free demonstrations or automated checks. Defaults in TOML remain
-ordinary input data and are not applied automatically.
+the hardware-free demonstrations or automated checks. Runtime settings remain
+caller-owned input data and are assigned explicitly.
 
 ## Native setting metadata
 
@@ -179,7 +192,7 @@ repeat that wait. synchronous_filter_active reports activity
 or an unknown state. The adapter rejects unknown activity rather than inventing
 a boolean for acquisition records or settling.
 
-auto_range(timeout=...) passes a positive completion budget in seconds to native
+In native mode, auto_range(timeout=...) passes a positive completion budget in seconds to native
 auto_gain(). Omitting timeout, or passing None, preserves the driver's default
 (currently 300 seconds for SR830 auto gain). This budget is separate from the
 VISA communication timeout and the subsequent filter-settling delay. The driver
@@ -194,24 +207,19 @@ negative output voltages where the driver reports them. Reinitialize after
 changing the supply's output range outside the adapter to refresh these bounds.
 
 MC2000B Blade, ReferenceInputMode, and ReferenceOutputMode supply named,
-blade-specific choices. For example, the hardware template uses:
+blade-specific choices. Assign the desired settings after connection:
 
 ```toml
-expected_blade = "MC1F10HP"
-expected_reference = "internal_outer"
-expected_reference_output = "inner"
+blade = "MC1F10HP"
+reference_input_mode = "internal_outer"
+reference_output_mode = "inner"
 ```
 
-Numeric indices in older configurations must be replaced with these names.
-Blade.frequency_range supplies internal-frequency limits where documented. The
-adapter scales those bounds into optical units for its attribute metadata;
-it does not maintain another blade-limit table. The native driver rejects
-fractional internal hertz. Optical frequencies can be fractional when the
-configured ratio maps them to integer internal hertz; the adapter removes only
-binary arithmetic roundoff during that unit conversion, not genuine fractions.
-The driver also exposes blade geometry, but it does not identify the beam path
-used by the experiment. External shunt gain, grating/filter switching thresholds,
-and the chosen optical frequency ratio remain installation configuration.
+Use the named values exposed by the driver. The chopper frequency is passed
+directly to the native driver in hertz; the adapter does not scale frequency or
+maintain blade-specific limits. The native driver owns setting validation and
+restrictions. External shunt gain and grating/filter switching thresholds remain
+installation configuration.
 
 ## Hardware-specific behavior
 
@@ -240,16 +248,14 @@ and the chosen optical frequency ratio remain installation configuration.
   current compliance for the circuit, account for shunt drop and frequency
   response, and verify polarity. Output off uses the driver's high-impedance
   mode; it does not itself guarantee a safe circuit.
-- The MC2000B driver's frequency is its internal reference frequency. The
-  adapter requires an explicit positive optical-frequency ratio and verifies
-  the configured blade, internal reference mode, and reference output against
-  `expected_blade`, `expected_reference`, and `expected_reference_output`.
-  Defaults (MC1F10HP, internal_outer, inner) match the driver's example.
-  Choose and verify the ratio for the actual installed blade and optical path.
-  The adapter does not select the blade or mode and does not automatically start
-  the motor; explicit assignments and cleanup can stop it when connected.
+- The MC2000B adapter passes frequency values directly in native hertz. Its
+  `blade`, `reference_input_mode`, and `reference_output_mode` properties are
+  writable; assign them after connecting and before frequency or enable
+  operations. The native driver enforces supported choices and restrictions.
+  The adapter does not automatically start the motor. Cleanup preserves motion
+  for alignment; set `enabled = False` explicitly to stop it.
 
-- The Snaith multiplexor checks connection during initialization without
+- The Snaith device_selector checks connection during initialization without
   probing hardware presence or resetting it. Selecting a route always sends
   deselect-all and waits for acknowledgement, then selects the requested pixel
   and waits for its acknowledgement. There is no configurable delay. The
@@ -259,7 +265,7 @@ and the chosen optical frequency ratio remain installation configuration.
   Cleanup requests all-off and waits for acknowledgement when connected.
   Resource reset remains
   unsupported because the native reset closes its connection without waiting;
-  reset is never performed automatically. The experiment remains responsible
+  configured reset requests therefore fail session setup. The experiment remains responsible
   for explicitly setting DUT bias to 0 V and disabling LEDs before selection
   or mux cleanup, including before leaving the session. The session does not
   infer this cross-instrument sequence from configuration.
@@ -293,3 +299,53 @@ uv pip check
 uv run --no-sync ty check
 uv run --no-sync python -m unittest discover -s tests/integration
 ```
+
+### SR830 setup and auxiliary inputs
+
+The concrete adapter exposes reference_trigger and line_notch_filter as writable
+properties using the native driver's enum names. The EQE experiment applies them
+after connecting from experiment.settings.lock_in:
+
+```toml
+[experiment.settings.lock_in]
+reference_trigger = "TTL_RISING_EDGE"
+line_notch_filter = "BOTH"
+```
+
+Reference trigger choices are ZERO_CROSSING, TTL_RISING_EDGE, and
+TTL_FALLING_EDGE. Line-notch choices are OFF, LINE, SECOND_HARMONIC, and BOTH.
+These are SR830-specific settings; they do not extend the common lock-in role.
+
+Each acquisition also reads auxiliary inputs 1 through 4, saved as aux1 through
+aux4 in volts in the acquisition's auxiliary mapping and scan point metadata.
+These are individual readings after the X/Y acquisition, not synchronous buffered
+auxiliary records over the acquisition interval.
+
+The monochromator's filter_thresholds construction parameter contains wavelength
+boundaries in nm. For thresholds [370, 640], position 1 is used through 370 nm,
+position 2 above 370 through 640 nm, and position 3 above 640 nm. The adapter
+selects the filter before moving to the requested wavelength. An empty list
+selects position 1 throughout; configure boundaries for the installed filters.
+
+### SR830 custom ranging and FA-2448 setup
+
+The concrete auto_range_mode property selects native or custom ranging and is
+set explicitly after connection. Its default is native; the experiment TOMLs use
+custom. Custom searches driver-declared sensitivity values, calls Auto Reserve
+and settles for each candidate, and targets 20--80% of full scale. A range
+reversal causes a fresh check at the larger range instead of unbounded cycling.
+Weak signals at the smallest range are accepted. Reference unlock, unresolved
+overload, or a forced RC filter change raises rather than yielding a reading.
+Requested timeouts are checked between operations; custom settling cannot be
+interrupted. Acquisition metadata records the selected mode and actual native
+sensitivity and reserve codes.
+
+The manufacturer identifies the FA-2448-F set as nominal 320, 590, 665, and
+715 nm filters. These are filter labels, not documented switching boundaries:
+[manufacturer filter-set listing](https://www.teledynevisionsolutions.com/products/order-sorting-filters/?model=FA-2448-F&vertical=tvs-princeton-instruments&segment=tvs).
+
+The hardware examples explicitly preserve the legacy switching thresholds
+370, 640, 715, and 765 nm, as requested for this installation. They assume position
+1 is open and positions 2--5 contain those filters in order. This is an
+installation setting, not a manufacturer-specified universal schedule. The
+virtual example keeps an empty list because it models no optical filter wheel.

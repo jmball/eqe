@@ -7,7 +7,7 @@ monochromator = "monochromator"
 lock_in_amplifier = "lock_in"
 current_to_voltage_converter = "converter"
 chopper = "chopper"
-multiplexor = "multiplexor"
+device_selector = "device_selector"
 led_drivers = ["bias_light", "bias_light_2", "bias_light_3"]
 
 [resources.monochromator]
@@ -17,16 +17,19 @@ resource_name = "virtual-sp2150"
 
 [resources.lock_in]
 driver = "virtual_sr830"
+reset = true
 [resources.lock_in.properties]
 resource_name = "virtual-sr830"
 
 [resources.led_supply]
 driver = "virtual_dp800"
+reset = true
 [resources.led_supply.properties]
 resource_name = "virtual-dp800"
 
 [resources.converter]
 driver = "virtual_keithley_2400"
+reset = true
 [resources.converter.properties]
 resource_name = "virtual-keithley-2400"
 
@@ -35,10 +38,10 @@ driver = "virtual_thorlabs_mc2000b"
 [resources.chopper.properties]
 resource_name = "virtual-mc2000b"
 
-[resources.multiplexor]
+[resources.device_selector]
 driver = "virtual_snaith_mux"
-[resources.multiplexor.properties]
-host = "virtual-multiplexor"
+[resources.device_selector.properties]
+host = "virtual-device_selector"
 slots = ["A"]
 
 [instruments.monochromator]
@@ -82,27 +85,12 @@ current_compliance = 0.01
 [instruments.chopper]
 mode = "virtual"
 resource = "chopper"
-[instruments.chopper.properties]
-# Matches the public virtual driver's preset; no physical optical path is modeled.
-optical_frequency_ratio = 1.0
-expected_blade = "MC1F2"
-# These expected values assert the native virtual driver's preset; they do not
-# issue setting commands.
-expected_reference = "internal_outer"
-expected_reference_output = "target"
 
-[instruments.multiplexor]
+[instruments.device_selector]
 mode = "virtual"
-resource = "multiplexor"
-[instruments.multiplexor.properties.routes.dut_a]
-slot = "A"
-pixel = 1
-[instruments.multiplexor.properties.routes.dut_b]
-slot = "A"
-pixel = 2
-[instruments.multiplexor.properties.routes.dut_c]
-slot = "A"
-pixel = 3
+resource = "device_selector"
+[instruments.device_selector.properties.mapping]
+A = { 1 = ["A", 1], 2 = ["A", 2], 3 = ["A", 3] }
 
 [experiment]
 output_directory = "virtual-measurements"
@@ -129,6 +117,9 @@ input_mode = "differential"
 input_coupling = "ac"
 input_grounding = "floating"
 reference_source = "external"
+reference_trigger = "TTL_RISING_EDGE"
+line_notch_filter = "BOTH"
+auto_range_mode = "custom"
 harmonic = 1
 synchronous_filter_enabled = false
 
@@ -188,10 +179,15 @@ default = 1.0
 minimum = 0.1
 maximum = 1200.0
 
+[experiment.settings.chopper]
+# Matches the virtual driver preset; no physical optical path is modeled.
+blade = "MC1F2"
+reference_input_mode = "internal_outer"
+reference_output_mode = "target"
+
 [experiment.settings.chopper.frequency]
 default = 137.0
 minimum = 20.0
-# MC1F2 native internal-frequency range ends at 200 Hz; optical ratio is 1.
 maximum = 200.0
 
 [experiment.settings.leds.bias_light]
@@ -214,9 +210,3 @@ voltage_limit = 5.0
 default = 0.0
 minimum = 0.0
 maximum = 0.02
-
-# Logical experiment slots map to configured multiplexor routes.
-[experiment.slots]
-left = "dut_a"
-right = "dut_b"
-third = "dut_c"

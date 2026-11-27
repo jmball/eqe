@@ -28,7 +28,7 @@ from tests.support.mc2000b import mock_native_package
 
 def instrument(driver, mode=Mode.HARDWARE, properties=None, resource="resource"):
     """Create a compact instrument configuration for dispatch cases."""
-    return InstrumentConfig(driver, mode, properties or {}, {}, resource)
+    return InstrumentConfig(driver, mode, properties or {}, resource)
 
 
 def resource_config(driver):
@@ -112,7 +112,7 @@ class FactoryDispatchTests(unittest.TestCase):
                 create_chopper,
                 "thorlabs_mc2000b",
                 MC2000BResource,
-                {"optical_frequency_ratio": 1},
+                {},
             ),
             (
                 create_current_to_voltage_converter,
@@ -164,7 +164,7 @@ class FactoryDispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires a resource reference"):
             create_lock_in_amplifier(
                 "lock",
-                InstrumentConfig("srs_sr830", Mode.HARDWARE, {}, {}, None),
+                InstrumentConfig("srs_sr830", Mode.HARDWARE, {}, None),
                 resource_config("srs_sr830"),
             )
         with self.assertRaisesRegex(ValueError, "configured resource driver"):

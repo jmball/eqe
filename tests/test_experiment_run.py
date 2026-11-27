@@ -8,15 +8,15 @@ import unittest
 from collections.abc import Mapping
 from pathlib import Path
 
-from eqe.experiment.config import Sample, ScanRequest, load_experiment_config
+from eqe.experiment.config import ScanRequest, ScanTarget, load_experiment_config
 from eqe.experiment.run import run_experiment
 from eqe.instruments import (
     CurrentToVoltageConverter,
+    DeviceSelector,
     Instruments,
     LEDDriver,
     Mode,
     Monochromator,
-    Multiplexor,
     instrument_attribute,
 )
 from tests.support.lockin import FakeLockInAmplifier
@@ -25,9 +25,6 @@ CONFIG = """
 [experiment]
 output_directory = "out"
 reference_measurement_directory = "out"
-
-[experiment.slots]
-slot-one = "mux-one"
 
 [experiment.settings.converter.bias]
 default = 0
@@ -280,34 +277,36 @@ class FakeLED(LEDDriver):
         """Initialize the fake adapter without connecting hardware."""
 
 
-class FakeMultiplexor(Multiplexor):
+class FakeDeviceSelector(DeviceSelector):
     """Record route selection for a fake device under test."""
 
     def __init__(self) -> None:
-        """Initialize fake route state and event recording."""
+        """Initialize fake physical selection state and event recording."""
         super().__init__("mux", Mode.VIRTUAL)
-        self._selection = ""
+        self._selection: tuple[str, int] | None = None
         self.events: list[tuple[str, object]] = []
 
-    @instrument_attribute(str)
-    def selection(self) -> str:
-        """Return the currently selected fake route.
+    @instrument_attribute(tuple)
+    def selection(self) -> tuple[str, int]:
+        """Return the currently selected fake physical address.
 
         Returns
         -------
-        str
-            Selected route name.
+        tuple of int and int
+            Selected physical slot and pixel.
         """
+        if self._selection is None:
+            raise RuntimeError("No fake physical selection is known")
         return self._selection
 
     @selection.setter
-    def selection(self, value: str) -> None:
-        """Select a fake route.
+    def selection(self, value: tuple[str, int]) -> None:
+        """Select a fake physical address.
 
         Parameters
         ----------
-        value : str
-            Route name to select.
+        value : tuple of int and int
+            Physical slot letter and pixel number to select.
         """
         self._selection = value
         self.events.append(("selection", value))
@@ -335,7 +334,7 @@ class ExperimentRunnerTests(unittest.TestCase):
         self.mono = FakeMonochromator()
         self.converter = FakeConverter()
         self.led = FakeLED()
-        self.mux = FakeMultiplexor()
+        self.mux = FakeDeviceSelector()
         self.events: list[tuple[str, object]] = []
         self.converter.events = self.events
         self.led.events = self.events
@@ -353,15 +352,14 @@ class ExperimentRunnerTests(unittest.TestCase):
                 "lock_in_amplifier": "lockin",
                 "monochromator": "mono",
                 "current_to_voltage_converter": "tia",
-                "multiplexor": "mux",
+                "device_selector": "mux",
             },
             {"lamp": self.led},
-            {},
         )
 
     def request(
         self,
-        *samples: Sample,
+        *samples: ScanTarget,
         settings: Mapping[str, object] | None = None,
         led_currents: Mapping[str, float] | None = None,
     ) -> ScanRequest:
@@ -369,7 +367,7 @@ class ExperimentRunnerTests(unittest.TestCase):
 
         Parameters
         ----------
-        *samples : Sample
+        *samples : ScanTarget
             Ordered sample names and configured slots for the invocation.
         settings : mapping of str to object or None, optional
             Runtime settings overrides.
@@ -398,7 +396,7 @@ class ExperimentRunnerTests(unittest.TestCase):
             self.instruments,
             self.config,
             self.request(
-                Sample("ref_a", "slot-one"),
+                ScanTarget("ref_a", "A", 1),
                 settings={"start_nm": 500, "stop_nm": 501, "step_nm": 1},
             ),
         )
@@ -411,7 +409,7 @@ class ExperimentRunnerTests(unittest.TestCase):
         results = run_experiment(
             self.instruments,
             self.config,
-            self.request(Sample("ref_a", "slot-one"), Sample("device", "slot-one")),
+            self.request(ScanTarget("ref_a", "A", 1), ScanTarget("device", "A", 1)),
         )
         self.assertEqual(len(results), 2)
         reference, dut = results
@@ -451,13 +449,12 @@ class ExperimentRunnerTests(unittest.TestCase):
                 "lock_in_amplifier": "lockin",
                 "monochromator": "mono",
                 "current_to_voltage_converter": "tia",
-                "multiplexor": "mux",
+                "device_selector": "mux",
             },
             {"lamp": self.led},
-            {},
         )
         request = self.request(
-            Sample("device", "slot-one"),
+            ScanTarget("device", "A", 1),
             settings={"duration": 1.0},
             led_currents={"lamp": 0.01},
         )
@@ -480,7 +477,7 @@ class ExperimentRunnerTests(unittest.TestCase):
             raise RuntimeError("callback failed")
 
         request = self.request(
-            Sample("device", "slot-one"),
+            ScanTarget("device", "A", 1),
             settings={"bias": 0.2, "start_nm": 500, "stop_nm": 501, "step_nm": 1},
             led_currents={"lamp": 0.01},
         )
@@ -504,7 +501,7 @@ class ExperimentRunnerTests(unittest.TestCase):
     ) -> None:
         """Check automatic settling and the explicit manual zero-wait override."""
         base = self.request(
-            Sample("ref_a", "slot-one"),
+            ScanTarget("ref_a", "A", 1),
             settings={"auto_settle": True, "settling_time_constants": 7},
         )
         run_experiment(self.instruments, self.config, base)
@@ -514,7 +511,7 @@ class ExperimentRunnerTests(unittest.TestCase):
             self.instruments,
             self.config,
             self.request(
-                Sample("ref_a", "slot-one"),
+                ScanTarget("ref_a", "A", 1),
                 settings={"auto_settle": False, "settling_time_constants": 0},
             ),
         )
@@ -525,7 +522,7 @@ class ExperimentRunnerTests(unittest.TestCase):
     ) -> None:
         """Autorange every point and retain a one-pair snapshot at zero duration."""
         request = self.request(
-            Sample("ref_a", "slot-one"),
+            ScanTarget("ref_a", "A", 1),
             settings={"start_nm": 500, "stop_nm": 502, "step_nm": 1, "duration": 0},
         )
         (result,) = run_experiment(self.instruments, self.config, request)
@@ -535,7 +532,7 @@ class ExperimentRunnerTests(unittest.TestCase):
             tuple(row["wavelength_nm"] for row in result.rows), (500.0, 501.0, 502.0)
         )
 
-    def test_outputs_are_off_before_each_multiplexor_selection(self) -> None:
+    def test_outputs_are_off_before_each_device_selector_selection(self) -> None:
         """Keep bias at zero and every LED disabled at route changes."""
         self.seed_reference()
         self.events.clear()
@@ -543,7 +540,7 @@ class ExperimentRunnerTests(unittest.TestCase):
             self.instruments,
             self.config,
             self.request(
-                Sample("device-one", "slot-one"), Sample("device-two", "slot-one")
+                ScanTarget("device-one", "A", 1), ScanTarget("device-two", "A", 1)
             ),
         )
         bias = 0.0
@@ -564,6 +561,35 @@ class ExperimentRunnerTests(unittest.TestCase):
                 selections += 1
         self.assertEqual(selections, 2)
 
+    def test_physical_selection_without_device_selector_fails_before_storage(
+        self,
+    ) -> None:
+        """Reject a physical address when this setup has no device_selector."""
+        instruments = Instruments(
+            {"lockin": self.lockin, "mono": self.mono, "tia": self.converter},
+            {},
+            {
+                "lock_in_amplifier": "lockin",
+                "monochromator": "mono",
+                "current_to_voltage_converter": "tia",
+            },
+            {"lamp": self.led},
+        )
+        with self.assertRaisesRegex(ValueError, "without a device selector"):
+            run_experiment(
+                instruments, self.config, self.request(ScanTarget("device", "A", 1))
+            )
+        self.assertFalse(self.config.output_directory.exists())
+
+    def test_missing_physical_pixel_fails_before_selection_or_storage(self) -> None:
+        """Reject an incomplete physical address before creating scan data."""
+        with self.assertRaises(ValueError):
+            run_experiment(
+                self.instruments, self.config, self.request(ScanTarget("device", "A"))
+            )
+        self.assertEqual(self.mux.events, [])
+        self.assertFalse(self.config.output_directory.exists())
+
     def test_missing_reference_coverage_fails_before_output_enable(self) -> None:
         """Reject a reference without requested wavelength coverage safely."""
         self.config.references["ref_a"].calibration_file.write_text(
@@ -573,7 +599,7 @@ class ExperimentRunnerTests(unittest.TestCase):
         run_experiment(
             self.instruments,
             self.config,
-            self.request(Sample("ref_a", "slot-one")),
+            self.request(ScanTarget("ref_a", "A", 1)),
         )
         self.events.clear()
         with self.assertRaisesRegex(ValueError, "does not cover 501 nm"):
@@ -581,7 +607,7 @@ class ExperimentRunnerTests(unittest.TestCase):
                 self.instruments,
                 self.config,
                 self.request(
-                    Sample("device", "slot-one"),
+                    ScanTarget("device", "A", 1),
                     settings={"start_nm": 501, "stop_nm": 501},
                     led_currents={"lamp": 0.01},
                 ),
@@ -601,7 +627,7 @@ class ExperimentRunnerTests(unittest.TestCase):
                 self.instruments,
                 self.config,
                 self.request(
-                    Sample("device", "slot-one"),
+                    ScanTarget("device", "A", 1),
                     settings={"bias": 0.2},
                     led_currents={"lamp": 0.01},
                 ),

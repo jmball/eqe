@@ -92,8 +92,6 @@ class ExperimentConfig:
         Resolved source TOML file path.
     output_directory, reference_measurement_directory : pathlib.Path
         Resolved output and recorded-reference parent directories.
-    slots : Mapping[str, str]
-        Logical sample slot names mapped to multiplexor selections.
     references : Mapping[str, ReferenceDetector]
         Named detector calibration files.
     intervals : tuple of ReferenceInterval
@@ -104,6 +102,8 @@ class ExperimentConfig:
         LED voltage and current settings by logical name.
     lock_in_settings, converter_settings : Mapping[str, object]
         Explicit instrument setup values from TOML.
+    chopper_settings : Mapping[str, str]
+        Chopper properties explicitly applied after connecting, from TOML.
     default_wavelength : float, optional
         Return wavelength in nanometres, defaulting to 550.
     """
@@ -112,7 +112,6 @@ class ExperimentConfig:
     source: Path
     output_directory: Path
     reference_measurement_directory: Path
-    slots: Mapping[str, str]
     references: Mapping[str, ReferenceDetector]
     intervals: tuple[ReferenceInterval, ...]
     limits: Mapping[str, Setting]
@@ -120,22 +119,29 @@ class ExperimentConfig:
     lock_in_settings: Mapping[str, object]
     converter_settings: Mapping[str, object]
     default_wavelength: float = 550.0
+    chopper_settings: Mapping[str, str] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
 
 @dataclass(frozen=True)
-class Sample:
-    """One sample name and its configured multiplexor slot.
+class ScanTarget:
+    """One named scan target and its optional logical selector address.
 
     Parameters
     ----------
     name : str
-        Safe single path component used to identify the sample.
-    slot : str
-        Configured multiplexor selection, or an empty string for direct use.
+        Safe single path component used to identify the scan target.
+    sample : str or None, optional
+        Logical sample letter A..Z, defaulting to None for direct wiring.
+    device : int or None, optional
+        One-based logical device number. Both sample and device must be supplied
+        together, or both omitted for a direct connection.
     """
 
     name: str
-    slot: str
+    sample: str | None = None
+    device: int | None = None
 
 
 @dataclass(frozen=True)
@@ -144,8 +150,8 @@ class ScanRequest:
 
     Parameters
     ----------
-    samples : tuple of Sample
-        Samples in scan order.
+    samples : tuple of ScanTarget
+        ScanTargets in scan order.
     experiment_folder : str
         Relative output folder beneath the configured output directory.
     settings : Mapping[str, object], optional
@@ -154,7 +160,7 @@ class ScanRequest:
         LED current overrides in amperes.
     """
 
-    samples: tuple[Sample, ...]
+    samples: tuple[ScanTarget, ...]
     experiment_folder: str
     settings: Mapping[str, object] = field(default_factory=dict)
     led_currents: Mapping[str, float] = field(default_factory=dict)
@@ -166,7 +172,7 @@ class ResolvedRequest:
 
     Parameters
     ----------
-    samples : tuple of Sample
+    samples : tuple of ScanTarget
         Validated ordered samples.
     experiment_folder : pathlib.Path
         Resolved output path contained by the configured output directory.
@@ -178,7 +184,7 @@ class ResolvedRequest:
         Increasing scan wavelengths in nanometres.
     """
 
-    samples: tuple[Sample, ...]
+    samples: tuple[ScanTarget, ...]
     experiment_folder: Path
     settings: Mapping[str, float | int | bool | None]
     led_currents: Mapping[str, float]
@@ -379,7 +385,6 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
     allowed = {
         "output_directory",
         "reference_measurement_directory",
-        "slots",
         "references",
         "intervals",
         "settings",
@@ -396,12 +401,6 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         exp.get("reference_measurement_directory"),
         "experiment.reference_measurement_directory",
     )
-    slots_raw = _table(exp.get("slots", {}), "experiment.slots")
-    if any(not isinstance(v, str) for v in slots_raw.values()):
-        raise TypeError("experiment.slots values must be strings")
-    slots: dict[str, str] = {
-        key: value for key, value in slots_raw.items() if isinstance(value, str)
-    }
     refs: dict[str, ReferenceDetector] = {}
     for name, value in _table(
         exp.get("references", {}), "experiment.references"
@@ -478,6 +477,9 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
             "input_coupling",
             "input_grounding",
             "reference_source",
+            "reference_trigger",
+            "line_notch_filter",
+            "auto_range_mode",
             "harmonic",
             "synchronous_filter_enabled",
             "time_constant",
@@ -509,8 +511,25 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
     )
     for field_name in ("start_nm", "stop_nm", "step_nm"):
         add_setting(mono_raw, field_name, field_name)
-    chopper_raw = group("chopper", {"frequency"})
+    chopper_raw = group(
+        "chopper",
+        {
+            "frequency",
+            "blade",
+            "reference_input_mode",
+            "reference_output_mode",
+        },
+    )
     add_setting(chopper_raw, "frequency", "chopper_frequency")
+    chopper_fixed: dict[str, str] = {}
+    for field_name in ("blade", "reference_input_mode", "reference_output_mode"):
+        if field_name in chopper_raw:
+            value = chopper_raw[field_name]
+            if not isinstance(value, str) or not value:
+                raise TypeError(
+                    f"settings.chopper.{field_name} must be a nonempty string"
+                )
+            chopper_fixed[field_name] = value
     for name in {
         "bias",
         "start_nm",
@@ -550,6 +569,9 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
             "input_coupling",
             "input_grounding",
             "reference_source",
+            "reference_trigger",
+            "line_notch_filter",
+            "auto_range_mode",
             "harmonic",
             "synchronous_filter_enabled",
         )
@@ -572,7 +594,6 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         source,
         output,
         refdir,
-        MappingProxyType(slots),
         MappingProxyType(refs),
         tuple(intervals),
         MappingProxyType(limits),
@@ -580,6 +601,7 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         lock,
         converter,
         default_wave,
+        MappingProxyType(chopper_fixed),
     )
 
 
@@ -615,11 +637,23 @@ def resolve_request(config: ExperimentConfig, request: ScanRequest) -> ResolvedR
             or any(ord(c) < 32 for c in sample.name)
         ):
             raise ValueError(f"unsafe sample name {sample.name!r}")
-        if config.slots:
-            if sample.slot not in config.slots:
-                raise ValueError(f"unknown slot {sample.slot!r}")
-        elif sample.slot:
-            raise ValueError("slot must be empty when no slots are configured")
+        if (sample.sample is None) != (sample.device is None):
+            raise ValueError(
+                "sample letter and device number must be supplied together"
+            )
+        if sample.sample is not None:
+            if (
+                not isinstance(sample.sample, str)
+                or len(sample.sample) != 1
+                or not "A" <= sample.sample <= "Z"
+            ):
+                raise ValueError("sample must be an uppercase letter A..Z")
+            if (
+                isinstance(sample.device, bool)
+                or not isinstance(sample.device, int)
+                or sample.device < 1
+            ):
+                raise ValueError("device number must be a positive integer")
     folder = Path(request.experiment_folder)
     if folder.is_absolute():
         raise ValueError("experiment_folder must be relative")

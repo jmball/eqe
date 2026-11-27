@@ -81,8 +81,9 @@ class Resource(ABC):
 
         This is not acquisition-buffer clearing. Acquisition may clear or discard
         stale samples internally without changing the instrument configuration.
-        There is no automatic reset during connection, initialization, acquisition,
-        or cleanup. Unsupported resources must fail rather than imply success.
+        Resource.connect() never resets. A session can explicitly request reset
+        through resource configuration before adapter initialization. No reset occurs
+        implicitly during acquisition or cleanup. Unsupported resources must fail rather than imply success.
 
         Raises
         ------

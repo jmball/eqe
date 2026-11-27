@@ -111,7 +111,7 @@ class FakeInstrument(Instrument):
             raise self.cleanup_error
 
 
-def make_instruments(adapters=(), resources=(), requested=None) -> Instruments:
+def make_instruments(adapters=(), resources=(), reset_resources=()) -> Instruments:
     """Build an instrument collection from named adapters and resources.
 
     Parameters
@@ -120,8 +120,8 @@ def make_instruments(adapters=(), resources=(), requested=None) -> Instruments:
         Named adapters to include.
     resources : iterable of (str, Resource)
         Named resources to include.
-    requested : mapping or None
-        Optional requested settings, defaulting to empty settings per adapter.
+    reset_resources : iterable of str
+        Resource names that the session should reset after connecting all resources.
 
     Returns
     -------
@@ -134,7 +134,7 @@ def make_instruments(adapters=(), resources=(), requested=None) -> Instruments:
         dict(resources),
         {},
         {},
-        requested or {name: {} for name in adapters},
+        tuple(reset_resources),
     )
 
 
@@ -182,9 +182,7 @@ class InstrumentSessionTests(unittest.TestCase):
                 self.update_attribute("sensitivity", maximum=1.0)
 
         adapter = DiscoveringInstrument("a", resource, events)
-        instruments = make_instruments(
-            [("a", adapter)], [("r", resource)], {"a": {"sensitivity": 2.0}}
-        )
+        instruments = make_instruments([("a", adapter)], [("r", resource)])
         with self.assertRaisesRegex(RuntimeError, "disconnected"):
             adapter.sensitivity = 0.5
         with InstrumentSession(instruments):
@@ -217,8 +215,48 @@ class InstrumentSessionTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "disconnected"):
             resource.reset()
 
-    def test_reset_failure_propagates_and_session_still_cleans_up(self):
-        """Treat reset failures as explicit body errors, preserving normal cleanup."""
+    def test_requested_resource_reset_happens_after_all_connects_before_initialize(
+        self,
+    ):
+        """Reset a shared requested resource once after connections and before init."""
+        events: list[str] = []
+        first_resource = FakeResource("first", events)
+        shared = FakeResource("shared", events)
+        first = FakeInstrument("first_adapter", shared, events)
+        second = FakeInstrument("second_adapter", shared, events)
+        session = InstrumentSession(
+            make_instruments(
+                [("first", first), ("second", second)],
+                [("first", first_resource), ("shared", shared)],
+                reset_resources=("shared",),
+            )
+        )
+
+        session.connect()
+
+        self.assertEqual(
+            events,
+            [
+                "connect:first",
+                "connect:shared",
+                "reset:shared",
+                "initialize:first_adapter",
+                "initialize:second_adapter",
+            ],
+        )
+        session.close()
+
+    def test_omitted_reset_policy_skips_reset(self):
+        """Skip native reset unless the resource name is explicitly selected."""
+        events: list[str] = []
+        resource = FakeResource("r", events)
+        adapter = FakeInstrument("a", resource, events)
+
+        with InstrumentSession(make_instruments([("a", adapter)], [("r", resource)])):
+            self.assertEqual(events, ["connect:r", "initialize:a"])
+
+    def test_requested_reset_failure_disconnects_all_resources_without_init(self):
+        """Disconnect all attempted resources after reset fails, without adapter init."""
         events: list[str] = []
         failure = OSError("native reset failed")
 
@@ -226,15 +264,33 @@ class InstrumentSessionTests(unittest.TestCase):
             """Resource whose native reset fails after connection."""
 
             def reset(self) -> None:
-                """Report a native failure without retrying or reconnecting."""
+                """Raise the configured native reset failure."""
+                events.append(f"reset:{self.name}")
                 raise failure
 
-        resource = FailingResetResource("r", events)
+        first = FakeResource("first", events)
+        failing = FailingResetResource("failing", events)
+        adapter = FakeInstrument("a", failing, events)
+        session = InstrumentSession(
+            make_instruments(
+                [("a", adapter)],
+                [("first", first), ("failing", failing)],
+                reset_resources=("failing",),
+            )
+        )
         with self.assertRaises(OSError) as caught:
-            with InstrumentSession(make_instruments(resources=[("r", resource)])):
-                resource.reset()
+            session.connect()
         self.assertIs(caught.exception, failure)
-        self.assertEqual(events, ["connect:r", "disconnect:r"])
+        self.assertEqual(
+            events,
+            [
+                "connect:first",
+                "connect:failing",
+                "reset:failing",
+                "disconnect:failing",
+                "disconnect:first",
+            ],
+        )
 
     def test_unsupported_reset_is_not_a_silent_noop(self):
         """Keep existing resources constructible while explicitly rejecting reset."""
@@ -252,6 +308,39 @@ class InstrumentSessionTests(unittest.TestCase):
             NotImplementedError, "does not support instrument reset"
         ):
             UnsupportedResource().reset()
+
+    def test_unsupported_requested_reset_disconnects_without_adapter_init(self):
+        """Disconnect attempted resources when an explicitly requested reset is unsupported."""
+        events: list[str] = []
+
+        class UnsupportedResource(FakeResource):
+            """Connected fake resource that does not provide native reset."""
+
+            reset = Resource.reset
+
+        first = FakeResource("first", events)
+        unsupported = UnsupportedResource("unsupported", events)
+        adapter = FakeInstrument("a", unsupported, events)
+        session = InstrumentSession(
+            make_instruments(
+                [("a", adapter)],
+                [("first", first), ("unsupported", unsupported)],
+                reset_resources=("unsupported",),
+            )
+        )
+
+        with self.assertRaisesRegex(NotImplementedError, "does not support"):
+            session.connect()
+
+        self.assertEqual(
+            events,
+            [
+                "connect:first",
+                "connect:unsupported",
+                "disconnect:unsupported",
+                "disconnect:first",
+            ],
+        )
 
     def test_startup_failure_preserves_primary_and_all_cleanup_failures(self):
         """Preserve startup and cleanup failures together, then make close idempotent."""
@@ -316,16 +405,18 @@ class InstrumentSessionTests(unittest.TestCase):
         self.assertEqual(events, ["connect:r", "disconnect:r"])
 
     def test_repeat_connect_is_noop(self):
-        """Make repeated connect calls a no-op."""
+        """Make repeated connect calls a no-op, including requested resets."""
         events: list[str] = []
         resource = FakeResource("r", events)
         adapter = FakeInstrument("a", resource, events)
         session = InstrumentSession(
-            make_instruments([("a", adapter)], [("r", resource)])
+            make_instruments(
+                [("a", adapter)], [("r", resource)], reset_resources=("r",)
+            )
         )
         session.connect()
         session.connect()
-        self.assertEqual(events, ["connect:r", "initialize:a"])
+        self.assertEqual(events, ["connect:r", "reset:r", "initialize:a"])
 
     def test_failed_resource_connect_still_disconnects_partial_resource(self):
         """Disconnect a resource even when its connection attempt fails."""
@@ -400,13 +491,13 @@ class InstrumentSessionTests(unittest.TestCase):
         self.assertIs(caught.exception.exceptions[0], body_error)
         self.assertEqual(len(caught.exception.exceptions), 2)
 
-    def test_successful_context_does_not_apply_settings(self):
-        """Connect and clean up in a context without applying configured settings."""
+    def test_successful_context_connects_and_cleans_up(self):
+        """Connect and clean up in a context without resetting resources."""
         events: list[str] = []
         resource = FakeResource("r", events)
         adapter = FakeInstrument("a", resource, events)
         session = InstrumentSession(
-            make_instruments([("a", adapter)], [("r", resource)], {"a": {}})
+            make_instruments([("a", adapter)], [("r", resource)])
         )
         with session as active:
             self.assertIs(active, session)

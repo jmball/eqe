@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from math import isclose, isfinite
+from math import hypot, isclose, isfinite
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, cast
 
 from ..acquisition import LockInAcquisition
+from ..attributes import instrument_attribute
 from ..config import Mode
-from ..filters import RCFilter
+from ..filters import RCFilter, positive_number
 from ..roles import (
     Coupling,
     InputGrounding,
@@ -48,9 +49,10 @@ class SR830LockInAmplifier(LockInAmplifier):
     reading LIAS consumes its latched events. It leaves collection paused on
     success or failure.
     These storage, display, and output-scaling settings remain in effect after
-    acquisition and are not restored. The reference trigger edge and line-notch
-    filters remain native settings;
-    callers can configure them explicitly through the connected resource driver.
+    acquisition and are not restored. Reference trigger edge and line-notch
+    filters are writable through native enum names. Each acquisition also
+    records four sequential AUX input readings; they are not simultaneous with
+    X/Y or with one another.
     Construction reads the native driver's fixed capacity and harmonic bounds
     without connecting. The optional driver package must therefore be installed
     when constructing this adapter. Concurrent access or front-panel changes
@@ -76,6 +78,7 @@ class SR830LockInAmplifier(LockInAmplifier):
         max_record_samples: int | None = None,
         mode: Mode = Mode.HARDWARE,
     ):
+        self._auto_range_mode = "native"
         native = resource.native_driver
         super().__init__(
             name,
@@ -108,6 +111,71 @@ class SR830LockInAmplifier(LockInAmplifier):
         minimum, maximum = driver.harmonic_limits
         self.update_attribute("harmonic", minimum=minimum, maximum=maximum)
         self.update_attribute("sample_rate", choices=self.sample_rates)
+        settings = _settings()
+        self.update_attribute(
+            "reference_trigger",
+            choices=tuple(setting.name for setting in settings.ReferenceTrigger),
+        )
+        self.update_attribute(
+            "line_notch_filter",
+            choices=tuple(setting.name for setting in settings.LineNotchFilter),
+        )
+
+    @instrument_attribute(str)
+    def reference_trigger(self) -> str:
+        """Read external reference edge using its native enum member name.
+
+        Returns
+        -------
+        str
+            Native ReferenceTrigger member name.
+        """
+        return _settings().ReferenceTrigger(self.resource.driver.reference_trigger).name
+
+    @reference_trigger.setter
+    def reference_trigger(self, value: str) -> None:
+        """Set the SR830 external reference trigger edge by native enum name.
+
+        Parameters
+        ----------
+        value : str
+            ReferenceTrigger member name, such as TTL_RISING_EDGE.
+        """
+        try:
+            setting = _settings().ReferenceTrigger[value]
+        except KeyError as exc:
+            raise ValueError(f"Unsupported SR830 reference trigger: {value}") from exc
+        self.resource.driver.reference_trigger = setting
+
+    @instrument_attribute(str)
+    def line_notch_filter(self) -> str:
+        """Read the configured line-frequency notch filter mode.
+
+        Returns
+        -------
+        str
+            Native LineNotchFilter member name.
+        """
+        return (
+            _settings()
+            .LineNotchFilter(self.resource.driver.line_notch_filter_status)
+            .name
+        )
+
+    @line_notch_filter.setter
+    def line_notch_filter(self, value: str) -> None:
+        """Set line-notch filtering by native enum name.
+
+        Parameters
+        ----------
+        value : str
+            LineNotchFilter member name, such as BOTH.
+        """
+        try:
+            setting = _settings().LineNotchFilter[value]
+        except KeyError as exc:
+            raise ValueError(f"Unsupported SR830 line notch filter: {value}") from exc
+        self.resource.driver.line_notch_filter_status = setting
 
     @LockInAmplifier.low_pass_filter.getter
     def low_pass_filter(self) -> RCFilter:
@@ -391,26 +459,159 @@ class SR830LockInAmplifier(LockInAmplifier):
             raise RuntimeError("SR830 synchronous-filter activity is unknown")
         return active
 
-    def auto_range(self, *, timeout: float | None = None) -> None:
-        """Run native auto gain and rely on its completion wait.
+    @instrument_attribute(str, choices=("native", "custom"))
+    def auto_range_mode(self) -> str:
+        """Read whether ranging uses the native command or software search.
 
-        Native validation reports when auto gain is unavailable for the current
-        settings. This adapter does not duplicate eligibility rules or change
-        the filter to make the operation available. A supplied timeout is a
-        positive completion-wait budget in seconds; timeout does not necessarily
-        abort auto gain. Acquisition settling is a separate operation.
+        Returns
+        -------
+        str
+            Native by default; custom supports time constants above one second.
+        """
+        return self._auto_range_mode
+
+    @auto_range_mode.setter
+    def auto_range_mode(self, value: str) -> None:
+        """Select the ranging algorithm without changing hardware gain.
+
+        Parameters
+        ----------
+        value : str
+            Either native or custom. Assignment requires a connected resource.
+        """
+        self.resource.driver
+        self._auto_range_mode = value
+
+    def auto_range(self, *, timeout: float | None = None) -> None:
+        """Select a range using the configured native or custom algorithm.
+
+        Custom ranging starts at the largest full scale and runs Auto Reserve
+        for each candidate. Settled X/Y magnitudes target 20--80% of full scale.
+        Reversing into a visited range retains the larger range after a fresh
+        safety check. Weak signals at minimum full scale are accepted. Changes
+        to the requested RC filter or unresolved overloads raise explicitly.
 
         Parameters
         ----------
         timeout : float or None, optional
-            Native completion-wait budget in seconds, or None to preserve the
-            driver's default.
+            Native mode forwards this completion budget to Auto Gain. Custom
+            mode uses an overall budget checked between operations and passes
+            remaining time to Auto Reserve. Settling and transport operations
+            cannot be interrupted; an expired budget is reported on return.
+            None uses native command defaults with a bounded number of steps.
         """
         driver = self.resource.driver
-        if timeout is None:
-            driver.auto_gain()
-        else:
-            driver.auto_gain(timeout=timeout)
+        if self.auto_range_mode == "native":
+            if timeout is None:
+                driver.auto_gain()
+            else:
+                driver.auto_gain(timeout=timeout)
+            return
+        self._custom_auto_range(timeout)
+
+    def _custom_auto_range(self, timeout: float | None) -> None:
+        """Search driver-declared voltage ranges with reserve-aware settling.
+
+        Parameters
+        ----------
+        timeout : float or None
+            Optional overall search budget in seconds.
+        """
+        deadline = (
+            None
+            if timeout is None
+            else monotonic() + positive_number(timeout, "timeout")
+        )
+        driver = self.resource.driver
+        self.input_mode  # Reject current inputs before interpreting volts.
+        requested_filter = self.low_pass_filter
+        settings = _settings()
+        ranges = sorted(settings.Sensitivity, key=lambda item: item.multiplier)
+        index = len(ranges) - 1
+        visited: set[int] = set()
+        final_check = False
+        flags = settings.LiaStatusFlag
+        for _ in range(len(ranges) + 1):
+            self._range_budget(deadline)
+            visited.add(index)
+            driver.sensitivity = ranges[index]
+            remaining = self._range_budget(deadline)
+            if remaining is None:
+                driver.auto_reserve()
+            else:
+                driver.auto_reserve(timeout=remaining)
+            self._range_budget(deadline)
+            if self.low_pass_filter != requested_filter:
+                raise RuntimeError(
+                    "SR830 changed the requested RC filter while ranging"
+                )
+            self._discard_measurement_status()
+            self._wait_to_settle()
+            self._range_budget(deadline)
+            if self.low_pass_filter != requested_filter:
+                raise RuntimeError(
+                    "SR830 changed the requested RC filter while settling"
+                )
+            x, y = driver.measure_multiple((1, 2))
+            magnitude = hypot(x, y)
+            status = driver.lia_status
+            self._range_budget(deadline)
+            if status & flags.REFERENCE_UNLOCK:
+                raise RuntimeError("SR830 reference unlocked during ranging")
+            if not isfinite(magnitude):
+                raise RuntimeError("SR830 returned a nonfinite ranging reading")
+            overloaded = bool(
+                status
+                & (flags.INPUT_OVERLOAD | flags.FILTER_OVERLOAD | flags.OUTPUT_OVERLOAD)
+            )
+            full_scale = ranges[index].multiplier
+            unsafe = overloaded or magnitude > full_scale
+            if unsafe:
+                if final_check or index == len(ranges) - 1:
+                    raise RuntimeError(
+                        "SR830 overload persists after reserve adjustment"
+                    )
+                next_index = index + 1
+            elif final_check:
+                return
+            elif magnitude < 0.2 * full_scale and index > 0:
+                next_index = index - 1
+            elif magnitude > 0.8 * full_scale and index < len(ranges) - 1:
+                next_index = index + 1
+            else:
+                return
+            if next_index in visited:
+                index = max(index, next_index)
+                final_check = True
+            else:
+                index = next_index
+        raise RuntimeError("SR830 could not establish a stable acquisition range")
+
+    @staticmethod
+    def _range_budget(deadline: float | None) -> float | None:
+        """Check the custom search deadline and return remaining seconds.
+
+        Parameters
+        ----------
+        deadline : float or None
+            Monotonic deadline, or None when no overall budget was requested.
+
+        Returns
+        -------
+        float or None
+            Positive remaining time, or None for native command defaults.
+
+        Raises
+        ------
+        TimeoutError
+            If the search budget has expired.
+        """
+        if deadline is None:
+            return None
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("SR830 custom ranging exceeded its completion budget")
+        return remaining
 
     def _check_measurement_status(self) -> None:
         """Raise when the native LIAS register reports a measurement fault.
@@ -481,7 +682,6 @@ class SR830LockInAmplifier(LockInAmplifier):
             # Discard latched configuration and settling events before SNAP.
             self._discard_measurement_status()
             x, y = driver.measure_multiple((1, 2))
-            self._check_measurement_status()
             xs, ys = (x,), (y,)
         else:
             driver.pause()
@@ -506,11 +706,15 @@ class SR830LockInAmplifier(LockInAmplifier):
                         )
                     sleep(min(0.05, 1 / sample_rate))
                 driver.pause()
-                self._check_measurement_status()
                 xs = driver.get_ascii_buffer_data(1, 0, count)
                 ys = driver.get_ascii_buffer_data(2, 0, count)
             finally:
                 driver.pause()
+        auxiliary = {
+            f"aux{channel}": float(driver.get_aux_in(channel))
+            for channel in range(1, 5)
+        }
+        self._check_measurement_status()
         return LockInAcquisition(
             x=xs,
             y=ys,
@@ -518,7 +722,9 @@ class SR830LockInAmplifier(LockInAmplifier):
             sample_rate=sample_rate,
             timestamps_inferred=True,
             reference_frequency=driver.reference_frequency,
+            auxiliary=auxiliary,
             settings={
+                "auto_range_mode": self.auto_range_mode,
                 "sensitivity_code": int(driver.sensitivity),
                 "reserve_mode_code": int(driver.reserve_mode),
                 "reference_phase_shift_degrees": driver.reference_phase_shift,

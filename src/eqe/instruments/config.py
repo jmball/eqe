@@ -29,10 +29,13 @@ class ResourceConfig:
         Name of the registered resource driver.
     properties : Mapping[str, object]
         Driver-specific properties. Parsed mappings are read-only snapshots.
+    reset : bool, optional
+        Whether the session explicitly resets this resource after connecting it.
     """
 
     driver: str
     properties: Mapping[str, object]
+    reset: bool = False
 
 
 @dataclass(frozen=True)
@@ -50,9 +53,6 @@ class InstrumentConfig:
         Implementation mode expected from the driver.
     properties : Mapping[str, object]
         Driver-specific construction properties.
-    defaults : Mapping[str, object]
-        Ordinary initial-setting inputs for explicit application by callers.
-        Hardware support and limits are checked only on property assignment.
     resource : str or None, optional
         Name of the shared resource borrowed by this instrument, if any.
     """
@@ -60,7 +60,6 @@ class InstrumentConfig:
     driver: str
     mode: Mode
     properties: Mapping[str, object]
-    defaults: Mapping[str, object]
     resource: str | None = None
 
 
@@ -214,10 +213,8 @@ def _properties(value: object, name: str) -> Mapping[str, object]:
 def parse_config(data: Mapping[str, object]) -> SystemConfig:
     """Validate a decoded configuration mapping and return immutable models.
 
-    Instrument property and default tables are structurally checked here.
-    Selected factories validate installation properties during construction.
-    Default setting values are ordinary inputs; adapters check hardware support
-    and limits only when callers explicitly assign their properties.
+    Resource reset choices and instrument construction properties are validated
+    here. Selected factories validate installation properties during construction.
 
     Parameters
     ----------
@@ -245,20 +242,25 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
 
     resources: dict[str, ResourceConfig] = {}
     for name, raw in resource_table.items():
-        entry = _table_fields(raw, f"resources.{name}", {"driver", "properties"})
+        entry = _table_fields(
+            raw, f"resources.{name}", {"driver", "properties", "reset"}
+        )
         if "driver" not in entry:
             raise ValueError(f"resources.{name} is missing required key 'driver'")
         if not isinstance(entry["driver"], str):
             raise TypeError(f"resources.{name}.driver must be str")
+        reset = entry.get("reset", False)
+        if not isinstance(reset, bool):
+            raise TypeError(f"resources.{name}.reset must be bool")
         props = _properties(entry.get("properties", {}), f"resources.{name}.properties")
-        resources[name] = ResourceConfig(entry["driver"], props)
+        resources[name] = ResourceConfig(entry["driver"], props, reset)
 
     instruments: dict[str, InstrumentConfig] = {}
     for name, raw in instrument_table.items():
         entry = _table_fields(
             raw,
             f"instruments.{name}",
-            {"driver", "mode", "properties", "defaults", "resource"},
+            {"driver", "mode", "properties", "resource"},
         )
         if "mode" not in entry:
             raise ValueError(f"instruments.{name} is missing required key 'mode'")
@@ -294,7 +296,6 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
             driver,
             mode,
             _properties(entry.get("properties", {}), f"instruments.{name}.properties"),
-            _properties(entry.get("defaults", {}), f"instruments.{name}.defaults"),
             resource,
         )
 
@@ -305,7 +306,7 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
         "monochromator",
         "current_to_voltage_converter",
         "chopper",
-        "multiplexor",
+        "device_selector",
     }
     for role, instrument in role_table.items():
         if role == "led_drivers":

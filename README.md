@@ -92,3 +92,12 @@ Run the new hardware-free configuration example with:
 ```sh
 uv run --no-sync python examples/instrument_setup.py
 ```
+
+The hardware-free post-processing example can be run with:
+
+```sh
+uv run --no-sync python examples/integrated_jsc.py
+```
+
+It integrates fractional EQE with spectral irradiance in W/m²/nm using Simpson
+integration and elementary charge, returning current density in mA/cm².

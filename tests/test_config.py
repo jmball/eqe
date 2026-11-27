@@ -16,7 +16,11 @@ class ParseConfigTests(unittest.TestCase):
         config = parse_config(
             {
                 "resources": {
-                    "controller": {"driver": "usb", "properties": {"port": 2}}
+                    "controller": {
+                        "driver": "usb",
+                        "properties": {"port": 2},
+                        "reset": True,
+                    }
                 },
                 "instruments": {
                     "lockin_a": {
@@ -27,7 +31,6 @@ class ParseConfigTests(unittest.TestCase):
                     "converter_a": {
                         "driver": "passive",
                         "mode": "virtual",
-                        "defaults": {"gain": 1e6},
                     },
                 },
                 "roles": {
@@ -39,6 +42,7 @@ class ParseConfigTests(unittest.TestCase):
         self.assertEqual(config.instruments["lockin_a"].mode, Mode.HARDWARE)
         self.assertEqual(config.instruments["converter_a"].mode, Mode.VIRTUAL)
         self.assertEqual(config.resources["controller"].properties["port"], 2)
+        self.assertTrue(config.resources["controller"].reset)
         with self.assertRaises(TypeError):
             cast(Any, config.roles)["current_to_voltage_converter"] = "other"
 
@@ -150,12 +154,12 @@ class ParseConfigTests(unittest.TestCase):
             parse_config({"roles": {"current_to_voltage_converter": "missing"}})
 
     def test_rejects_bad_types_and_modes(self):
-        """Reject invalid field types, modes, and defaults."""
+        """Reject invalid field types, modes, reset values, and removed defaults."""
         with self.assertRaises(TypeError):
             parse_config({"instruments": {"x": {"driver": 3, "mode": "hardware"}}})
         with self.assertRaisesRegex(ValueError, "hardware, virtual, or disabled"):
             parse_config({"instruments": {"x": {"driver": "fake", "mode": "auto"}}})
-        with self.assertRaises(TypeError):
+        with self.assertRaisesRegex(ValueError, "unknown keys.*defaults"):
             parse_config(
                 {
                     "instruments": {
@@ -163,6 +167,10 @@ class ParseConfigTests(unittest.TestCase):
                     }
                 }
             )
+        with self.assertRaisesRegex(TypeError, "reset must be bool"):
+            parse_config({"resources": {"r": {"driver": "fake", "reset": "yes"}}})
+        config = parse_config({"resources": {"r": {"driver": "fake"}}})
+        self.assertFalse(config.resources["r"].reset)
 
     def test_loads_toml_file(self):
         """Load instrument configuration from a TOML file."""

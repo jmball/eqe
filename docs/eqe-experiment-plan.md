@@ -15,9 +15,11 @@ implementation lives in src/eqe/experiment/. See eqe-experiment.md for usage.
   settings have default/limit tables. roles.led_drivers declares the LED collection.
   Instruments normally inherit their driver identifier from their resource;
   this inference does not imply settings inheritance between TOML tables.
-- TOML maps logical slots to multiplexor selections. Runtime supplies ordered
-  DUT-name/slot pairs. Names are not installation configuration except for named
-  reference detectors. A matching reference name identifies a reference scan.
+- TOML configures device_selector connection details and explicitly maps logical
+  sample letters A through Z and positive one-based device numbers to physical
+  slot/pixel pairs. Logical selections are independent of physical wiring.
+  Runtime supplies ordered DUT names with those logical identifiers. A matching
+  reference name identifies a reference scan.
 - Runtime settings include bias, LED currents, wavelength start/stop/step,
   low-pass filter, sample rate, acquisition duration, settling override, and
   chopper frequency. Each has TOML defaults and applicable limits. Bias and LED
@@ -51,11 +53,11 @@ implementation lives in src/eqe/experiment/. See eqe-experiment.md for usage.
   Calculate mean X and Y first, then derive raw R and phase. Preserve all four.
 - Preserve raw R in volts and expose corrected current in amperes explicitly:
   current = raw R / conversion gain (V/A). Record the gain for each point.
-- Before multiplexor changes, turn LEDs off, explicitly set bias to zero, and
+- Before device_selector changes, turn LEDs off, explicitly set bias to zero, and
   open bias if writable. Configure and enable requested outputs after selection.
 - On failure, stop the entire invocation and retain completed data. Attempt all
   output cleanup; preserve measurement and cleanup errors. Coordinate bias/LED
-  shutdown before multiplexor cleanup, not merely generic session cleanup order.
+  shutdown before device_selector cleanup, not merely generic session cleanup order.
 - Enable the chopper for measurement, but leave it running afterward, including
   errors and session exit. Chopper cleanup must preserve motor state. Explicit
   start/stop CLI commands connect only what they need and do no measurement.
@@ -106,7 +108,7 @@ implementation lives in src/eqe/experiment/. See eqe-experiment.md for usage.
   alice/20261109_experiment_a. It must remain beneath the configured parent;
   reject absolute paths and traversal that escapes the parent.
 - The example accepts --experiment-folder and defaults to a timestamp when
-  omitted. It accepts repeated --dut name:slot arguments in measurement order,
+  omitted. It accepts repeated --dut name[:sample:device] arguments in measurement order,
   plus runtime bias, LED currents, wavelength, and acquisition options.
 - Every scan is saved under
   [configured_parent]/[runtime_experiment_folder]/[timestamp]_[DUT_name]/.

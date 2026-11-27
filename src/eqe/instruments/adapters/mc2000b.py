@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from math import isfinite, ulp
-from numbers import Real
 from typing import TYPE_CHECKING, Any, cast
 
 from ..attributes import instrument_attribute
@@ -13,18 +11,18 @@ from ..roles import Chopper
 from .common import DriverResource
 
 if TYPE_CHECKING:
-    from thorlabs_mc2000b import MC2000B, VirtualMC2000B
+    from thorlabs_mc2000b import (
+        MC2000B,
+        Blade,
+        VirtualMC2000B,
+    )
 
 
 class MC2000BChopper(Chopper):
-    """Expose an MC2000B as an optical chopper through a shared resource.
+    """Expose an MC2000B chopper and its native settings through a shared resource.
 
-    The driver's frequency is the internal reference frequency, so
-    optical_frequency_ratio explicitly maps it to optical modulation
-    frequency for the configured blade and reference output path. The ratio
-    depends on the installed blade and optical interruption pattern; callers
-    must supply a verified value and matching expected blade/reference/output
-    settings. No mode, blade, or output setting is changed automatically.
+    Constructors only retain the supplied resource. Optional native driver
+    imports occur when a setting is accessed or a resource is constructed.
 
     Parameters
     ----------
@@ -32,15 +30,6 @@ class MC2000BChopper(Chopper):
         Logical instrument name.
     resource : DriverResource
         Shared resource holding a hardware or virtual MC2000B driver.
-    optical_frequency_ratio : float
-        Optical modulation frequency divided by the driver's internal frequency.
-        Must be finite and positive, and verified for the selected optical path.
-    expected_blade : str, optional
-        Required blade name; default is MC1F10HP.
-    expected_reference : str, optional
-        Required internal reference mode name; default is internal_outer.
-    expected_reference_output : str, optional
-        Required reference output mode name; default is inner.
     mode : Mode, optional
         Implementation mode, normally hardware.
     """
@@ -50,60 +39,12 @@ class MC2000BChopper(Chopper):
         name: str,
         resource: DriverResource[MC2000B | VirtualMC2000B],
         *,
-        optical_frequency_ratio: float,
-        expected_blade: str = "MC1F10HP",
-        expected_reference: str = "internal_outer",
-        expected_reference_output: str = "inner",
         mode: Mode = Mode.HARDWARE,
     ) -> None:
-        """Store installation mapping and borrowed resource without I/O."""
-        if isinstance(optical_frequency_ratio, bool) or not isinstance(
-            optical_frequency_ratio, Real
-        ):
-            raise TypeError("optical_frequency_ratio must be a real number")
-        if not isfinite(optical_frequency_ratio) or optical_frequency_ratio <= 0:
-            raise ValueError("optical_frequency_ratio must be finite and positive")
+        """Store the borrowed resource without importing a driver or doing I/O."""
         if not isinstance(mode, Mode):
             raise TypeError("mode must be a Mode")
-        settings = _settings()
-        self._expected_blade = _enum_member(
-            settings.Blade, expected_blade, "expected_blade"
-        )
-        self._expected_reference = _enum_member(
-            settings.ReferenceInputMode, expected_reference, "expected_reference"
-        )
-        self._expected_reference_output = _enum_member(
-            settings.ReferenceOutputMode,
-            expected_reference_output,
-            "expected_reference_output",
-        )
-        if self._expected_reference not in (
-            settings.ReferenceInputMode.INTERNAL,
-            settings.ReferenceInputMode.INTERNAL_OUTER,
-            settings.ReferenceInputMode.INTERNAL_INNER,
-        ):
-            raise ValueError("expected_reference must be an internal reference mode")
-        if self._expected_reference not in self._expected_blade.reference_input_modes:
-            raise ValueError(
-                f"{expected_reference!r} is not available for blade {expected_blade}"
-            )
-        if (
-            self._expected_reference_output
-            not in self._expected_blade.reference_output_modes
-        ):
-            raise ValueError(
-                f"{expected_reference_output!r} is not available for blade "
-                f"{expected_blade}"
-            )
-        self._optical_frequency_ratio = float(optical_frequency_ratio)
         super().__init__(name, mode, resource=resource)
-        frequency_range = self._expected_blade.frequency_range
-        if frequency_range is not None:
-            self.update_attribute(
-                "frequency",
-                minimum=frequency_range[0] * self._optical_frequency_ratio,
-                maximum=frequency_range[1] * self._optical_frequency_ratio,
-            )
 
     @property
     def resource(self) -> DriverResource[MC2000B | VirtualMC2000B]:
@@ -133,74 +74,138 @@ class MC2000BChopper(Chopper):
             raise RuntimeError("MC2000B resource is not connected")
         return self.resource.driver
 
-    def _validate_frequency_mode(self, driver: MC2000B | VirtualMC2000B) -> None:
-        """Require configured installation settings without changing them.
+    def _update_frequency_range(self, blade: Blade) -> None:
+        """Refresh frequency metadata from the selected native blade.
 
         Parameters
         ----------
-        driver : object
-            Connected MC2000B driver to inspect.
-
-        Raises
-        ------
-        RuntimeError
-            If blade, reference mode, or output mode differs from installation
-            configuration.
+        blade : Blade
+            Native blade whose documented range is expressed in internal Hz.
         """
-        if (
-            driver.blade != self._expected_blade
-            or driver.reference_input_mode != self._expected_reference
-            or driver.reference_output_mode != self._expected_reference_output
-        ):
-            raise RuntimeError(
-                "MC2000B settings do not match expected blade/reference/output "
-                f"({self._expected_blade.name}, {self._expected_reference.value}, "
-                f"{self._expected_reference_output.value})"
-            )
+        limits = blade.frequency_range
+        self.update_attribute(
+            "frequency",
+            minimum=0 if limits is None else limits[0],
+            maximum=None if limits is None else limits[1],
+        )
 
     def initialize(self) -> None:
-        """Verify connection and the supported frequency mode without writes."""
+        """Refresh blade-dependent metadata after the resource connects."""
         driver = self._driver()
-        self._validate_frequency_mode(driver)
+        self._update_frequency_range(driver.blade)
+        settings = _settings()
+        self.update_attribute(
+            "blade", choices=tuple(blade.name for blade in settings.Blade)
+        )
+        self.update_attribute(
+            "reference_input_mode",
+            choices=tuple(mode.value for mode in settings.ReferenceInputMode),
+        )
+        self.update_attribute(
+            "reference_output_mode",
+            choices=tuple(mode.value for mode in settings.ReferenceOutputMode),
+        )
+
+    @instrument_attribute(str, optional=True)
+    def blade(self) -> str:
+        """Read the selected blade's public enum name.
+
+        Returns
+        -------
+        str
+            Native blade name, such as MC1F10HP.
+        """
+        return self._driver().blade.name
+
+    @blade.setter
+    def blade(self, value: str) -> None:
+        """Select a blade by its native enum name.
+
+        Parameters
+        ----------
+        value : str
+            Public native Blade enum member name.
+        """
+        settings = _settings()
+        member = _enum_member(settings.Blade, value, "blade")
+        driver = self._driver()
+        driver.blade = member
+        self._update_frequency_range(member)
+
+    @instrument_attribute(str, optional=True)
+    def reference_input_mode(self) -> str:
+        """Read the semantic reference input mode's native enum value.
+
+        Returns
+        -------
+        str
+            Semantic reference input name, such as internal_outer.
+        """
+        return self._driver().reference_input_mode.value
+
+    @reference_input_mode.setter
+    def reference_input_mode(self, value: str) -> None:
+        """Set the semantic reference input mode explicitly.
+
+        Parameters
+        ----------
+        value : str
+            Native ReferenceInputMode enum value. The driver validates whether
+            that mode is available for the selected blade.
+        """
+        settings = _settings()
+        self._driver().reference_input_mode = _enum_member(
+            settings.ReferenceInputMode, value, "reference_input_mode"
+        )
+
+    @instrument_attribute(str, optional=True)
+    def reference_output_mode(self) -> str:
+        """Read the semantic reference output mode's native enum value.
+
+        Returns
+        -------
+        str
+            Semantic reference output name, such as inner.
+        """
+        return self._driver().reference_output_mode.value
+
+    @reference_output_mode.setter
+    def reference_output_mode(self, value: str) -> None:
+        """Set the semantic reference output mode explicitly.
+
+        Parameters
+        ----------
+        value : str
+            Native ReferenceOutputMode enum value. The driver validates whether
+            that mode is available for the selected blade.
+        """
+        settings = _settings()
+        self._driver().reference_output_mode = _enum_member(
+            settings.ReferenceOutputMode, value, "reference_output_mode"
+        )
 
     @instrument_attribute(float, unit="Hz", minimum=0, optional=True)
     def frequency(self) -> float:
-        """Read optical modulation frequency using the configured ratio.
+        """Read the MC2000B internal reference frequency in hertz.
 
         Returns
         -------
         float
-            Optical modulation frequency in hertz.
+            Internal reference frequency in hertz.
         """
-        driver = self._driver()
-        self._validate_frequency_mode(driver)
-        return float(driver.frequency) * self._optical_frequency_ratio
+        return float(self._driver().frequency)
 
     @frequency.setter
     def frequency(self, value: float) -> None:
-        """Set the corresponding internal reference frequency explicitly.
+        """Set the internal reference frequency in hertz.
 
         Parameters
         ----------
         value : float
-            Requested optical modulation frequency in hertz. The mapped internal
-            frequency must be accepted by the native driver. Conversion roundoff
-            within two floating-point steps of an integer is normalized; other
-            fractional values are left for the driver to reject.
+            Requested internal reference frequency. The native driver validates
+            integer hertz and the selected blade's supported frequency range.
         """
-        driver = self._driver()
-        self._validate_frequency_mode(driver)
-        if value <= 0:
-            raise ValueError("Optical modulation frequency must be positive")
-        # The native setter validates integer Hz and blade-specific limits.
-        # Keep optical units here and let native validation reject values that
-        # cannot map to a supported internal frequency.
-        internal_frequency = float(value) / self._optical_frequency_ratio
-        if isfinite(internal_frequency):
-            nearest = round(internal_frequency)
-            if abs(internal_frequency - nearest) <= 2 * ulp(internal_frequency):
-                internal_frequency = float(nearest)
-        driver.frequency = internal_frequency
+        self._driver().frequency = value
 
     @instrument_attribute(bool, optional=True)
     def enabled(self) -> bool:
@@ -255,7 +260,7 @@ def _create_virtual_driver() -> VirtualMC2000B:
 
 
 def _settings() -> Any:
-    """Load public native setting enums without connecting to hardware.
+    """Load public native setting enums on demand, without connecting hardware.
 
     Returns
     -------
@@ -268,26 +273,26 @@ def _settings() -> Any:
 
 
 def _enum_member(enum_type: Any, name: str, field: str) -> Any:
-    """Resolve a configured enum value by its public semantic name.
+    """Resolve a string using a native enum's name or semantic value.
 
     Parameters
     ----------
     enum_type : type
-        Public native blade or reference-mode enum.
+        Public native blade or reference mode enum.
     name : str
-        Blade member name or semantic reference-mode value from configuration.
+        Blade member name or semantic reference mode value.
     field : str
-        Configuration field used to qualify errors.
+        Property name used to qualify errors.
 
     Returns
     -------
     Enum
-        Validated member of the requested native enum.
+        Matching native enum member.
     """
     if not isinstance(name, str):
         raise TypeError(f"{field} must be a string")
     try:
-        return enum_type(name) if issubclass(enum_type, str) else enum_type[name]
+        return enum_type[name] if not issubclass(enum_type, str) else enum_type(name)
     except (KeyError, ValueError) as error:
         raise ValueError(f"{field} has unknown value {name!r}") from error
 
@@ -307,7 +312,8 @@ class MC2000BResource(DriverResource["MC2000B"]):
 
     def __init__(
         self, resource_name: str, *, connect_options: Mapping[str, Any] | None = None
-    ):
+    ) -> None:
+        """Store native driver factory and connection settings without I/O."""
         super().__init__(
             resource_name,
             driver_factory=_create_driver,

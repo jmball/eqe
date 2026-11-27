@@ -13,10 +13,6 @@ resource = "demo_controller"
 [instruments.blue.properties]
 channel = 1
 
-[instruments.blue.defaults]
-current = 0.015
-enabled = false
-
 [instruments.white]
 driver = "demo_led"
 mode = "virtual"
@@ -24,10 +20,6 @@ resource = "demo_controller"
 
 [instruments.white.properties]
 channel = 2
-
-[instruments.white.defaults]
-current = 0.01
-enabled = false
 
 [instruments.passive_converter]
 driver = "demo_passive_converter"

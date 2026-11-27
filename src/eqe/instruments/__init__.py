@@ -16,22 +16,22 @@ from .config import (
 from .factories import (
     create_chopper,
     create_current_to_voltage_converter,
+    create_device_selector,
     create_led_driver,
     create_lock_in_amplifier,
     create_monochromator,
-    create_multiplexor,
 )
 from .filters import RCFilter
 from .roles import (
     Chopper,
     Coupling,
     CurrentToVoltageConverter,
+    DeviceSelector,
     InputGrounding,
     InputMode,
     LEDDriver,
     LockInAmplifier,
     Monochromator,
-    Multiplexor,
     ReferenceSource,
     wavelength_position,
 )
@@ -53,7 +53,7 @@ __all__ = [
     "create_led_driver",
     "create_lock_in_amplifier",
     "create_monochromator",
-    "create_multiplexor",
+    "create_device_selector",
     "create_current_to_voltage_converter",
     "LEDDriver",
     "Chopper",
@@ -64,7 +64,7 @@ __all__ = [
     "LockInAcquisition",
     "RCFilter",
     "Monochromator",
-    "Multiplexor",
+    "DeviceSelector",
     "ReferenceSource",
     "CurrentToVoltageConverter",
     "wavelength_position",

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from examples.run_eqe import main, parse_arguments
+from examples.run_eqe import main, parse_arguments, sample_argument
 
 
 class RunEQECLITests(unittest.TestCase):
@@ -112,3 +112,79 @@ class RunEQECLITests(unittest.TestCase):
         selected = build.call_args.args[0]
         self.assertEqual(selected.roles, {"chopper": "chopper"})
         self.assertEqual(selected.led_driver_names, ())
+
+    def test_chopper_start_applies_setup_before_frequency_and_enable(self) -> None:
+        """Apply caller settings with the motor stopped before starting alignment."""
+        events: list[tuple[str, object]] = []
+
+        class RecordingChopper:
+            """Record runtime writes while exposing permissive test metadata."""
+
+            attributes = {
+                name: SimpleNamespace(writable=True, validate=lambda value: None)
+                for name in (
+                    "enabled",
+                    "blade",
+                    "reference_input_mode",
+                    "reference_output_mode",
+                    "frequency",
+                )
+            }
+
+            def __setattr__(self, name: str, value: object) -> None:
+                """Record a requested property assignment.
+
+                Parameters
+                ----------
+                name : str
+                    Property being written.
+                value : object
+                    Requested setting.
+                """
+                events.append((name, value))
+                object.__setattr__(self, name, value)
+
+        with (
+            patch(
+                "sys.argv",
+                ["run_eqe.py", "--config", str(self.path), "chopper", "start"],
+            ),
+            patch("examples.run_eqe.build_instruments") as build,
+            patch("examples.run_eqe.InstrumentSession"),
+        ):
+            build.return_value.chopper = RecordingChopper()
+            main()
+        self.assertEqual(
+            events,
+            [
+                ("enabled", False),
+                ("blade", "MC1F10HP"),
+                ("reference_input_mode", "internal_outer"),
+                ("reference_output_mode", "inner"),
+                ("frequency", 173.0),
+                ("enabled", True),
+            ],
+        )
+
+    def test_device_argument_uses_sample_letter_and_one_based_device(self) -> None:
+        """Accept sample letters and one-based devices; reject invalid coordinates."""
+        import argparse
+
+        sample = sample_argument("cell_1:A:2")
+        self.assertEqual(
+            (sample.name, sample.sample, sample.device), ("cell_1", "A", 2)
+        )
+        self.assertIsNone(sample_argument("cell_1").sample)
+        for value in (
+            "cell:left",
+            "cell:A",
+            "cell:A:0",
+            "cell:a:1",
+            "cell:A:no",
+            "cell:0:1",
+        ):
+            with (
+                self.subTest(value=value),
+                self.assertRaises(argparse.ArgumentTypeError),
+            ):
+                sample_argument(value)

@@ -9,11 +9,13 @@ resource_name = "ASRL1::INSTR"
 
 [resources.lock_in]
 driver = "srs_sr830"
+reset = true
 [resources.lock_in.properties]
 resource_name = "GPIB0::8::INSTR"
 
 [resources.led_supply]
 driver = "rigol_dp800"
+reset = true
 [resources.led_supply.properties]
 resource_name = "TCPIP0::led-supply.example::INSTR"
 
@@ -24,6 +26,7 @@ resource_name = "ASRL2::INSTR"
 
 [resources.bias_source]
 driver = "keithley_2400"
+reset = true
 [resources.bias_source.properties]
 resource_name = "GPIB0::24::INSTR"
 
@@ -32,7 +35,9 @@ mode = "hardware"
 resource = "monochromator"
 [instruments.monochromator.properties]
 grating_thresholds = []
-filter_thresholds = []
+# Legacy switching schedule: position 1 open; positions 2--5 are
+# nominal 320, 590, 665, 715 nm filters. Verify against the installed wheel.
+filter_thresholds = [370.0, 640.0, 715.0, 765.0]
 
 [instruments.lock_in]
 mode = "hardware"
@@ -57,12 +62,6 @@ current_compliance = 0.01
 [instruments.chopper]
 mode = "hardware"
 resource = "chopper"
-[instruments.chopper.properties]
-# Verify ratio for the optical beam path and actual installed blade.
-optical_frequency_ratio = 1.0
-expected_blade = "MC1F10HP"
-expected_reference = "internal_outer"
-expected_reference_output = "inner"
 
 [roles]
 led_drivers = ["bias_light"]
@@ -83,6 +82,9 @@ input_mode = "differential"
 input_coupling = "ac"
 input_grounding = "floating"
 reference_source = "external"
+reference_trigger = "TTL_RISING_EDGE"
+line_notch_filter = "BOTH"
+auto_range_mode = "custom"
 harmonic = 1
 synchronous_filter_enabled = false
 [experiment.settings.converter]
@@ -143,6 +145,11 @@ default = true
 minimum = 0.0
 maximum = 100.0
 
+[experiment.settings.chopper]
+blade = "MC1F10HP"
+reference_input_mode = "internal_outer"
+reference_output_mode = "inner"
+
 [experiment.settings.chopper.frequency]
 default = 137.0
 minimum = 20.0
@@ -155,9 +162,6 @@ default = 0.0
 minimum = 0.0
 maximum = 0.02
 
-# For direct wiring, use --dut NAME without a slot.
-# For multiplexing, add a resource, adapter and role as in multiplexor.toml,
-# then map logical slots to route names:
-# [experiment.slots]
-# left = "dut_a"
-# right = "dut_b"
+# For direct wiring, use --dut NAME.
+# For multiplexing, add a resource, adapter and role as in device_selector.toml,
+# then configure its logical mapping and pass, for example, --dut NAME:A:1.

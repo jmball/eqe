@@ -13,10 +13,10 @@ from .config import InstrumentConfig, Mode, ResourceConfig
 from .roles import (
     Chopper,
     CurrentToVoltageConverter,
+    DeviceSelector,
     LEDDriver,
     LockInAmplifier,
     Monochromator,
-    Multiplexor,
 )
 
 ResourceT = TypeVar("ResourceT", bound=Resource)
@@ -389,14 +389,14 @@ def create_chopper(
     raise ValueError(f"{name}: unknown Chopper driver {config.driver!r}")
 
 
-def create_multiplexor(
+def create_device_selector(
     name: str,
     config: InstrumentConfig,
     resource_config: ResourceConfig | None = None,
     *,
     resources: MutableMapping[str, Resource] | None = None,
-) -> Multiplexor:
-    """Select and construct a disconnected Multiplexor from configuration.
+) -> DeviceSelector:
+    """Select and construct a disconnected DeviceSelector from configuration.
 
     Parameters
     ----------
@@ -414,7 +414,7 @@ def create_multiplexor(
 
     Returns
     -------
-    Multiplexor
+    DeviceSelector
         Adapter selected by the explicit driver branch, without hardware I/O.
 
     Raises
@@ -426,14 +426,17 @@ def create_multiplexor(
     """
     properties: dict[str, Any] = dict(config.properties)
     if config.driver == "snaith_mux":
-        from .adapters.snaith_mux import SnaithMuxMultiplexor, SnaithMuxResource
+        from .adapters.snaith_mux import SnaithMuxDeviceSelector, SnaithMuxResource
 
         connection = _shared_resource(
             name, config, resource_config, resources, SnaithMuxResource, Mode.HARDWARE
         )
-        return SnaithMuxMultiplexor(name, connection, mode=config.mode, **properties)
+        return SnaithMuxDeviceSelector(name, connection, mode=config.mode, **properties)
     if config.driver == "virtual_snaith_mux":
-        from .adapters.snaith_mux import SnaithMuxMultiplexor, VirtualSnaithMuxResource
+        from .adapters.snaith_mux import (
+            SnaithMuxDeviceSelector,
+            VirtualSnaithMuxResource,
+        )
 
         connection = _shared_resource(
             name,
@@ -443,5 +446,5 @@ def create_multiplexor(
             VirtualSnaithMuxResource,
             Mode.VIRTUAL,
         )
-        return SnaithMuxMultiplexor(name, connection, mode=config.mode, **properties)
-    raise ValueError(f"{name}: unknown Multiplexor driver {config.driver!r}")
+        return SnaithMuxDeviceSelector(name, connection, mode=config.mode, **properties)
+    raise ValueError(f"{name}: unknown DeviceSelector driver {config.driver!r}")

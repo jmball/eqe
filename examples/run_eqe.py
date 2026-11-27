@@ -11,10 +11,44 @@ from dataclasses import replace
 from math import isfinite
 from pathlib import Path
 
-from eqe.experiment import Sample, ScanRequest, load_experiment_config, run_experiment
+from eqe.experiment import (
+    ScanRequest,
+    ScanTarget,
+    load_experiment_config,
+    run_experiment,
+)
 from eqe.experiment.config import ExperimentConfig, Setting, resolve_request
 from eqe.experiment.storage import timestamp
 from eqe.instruments import InstrumentSession, build_instruments
+
+
+def sample_argument(text: str) -> ScanTarget:
+    """Parse a name with an optional sample letter and one-based device number.
+
+    Parameters
+    ----------
+    text : str
+        NAME for direct wiring, or NAME:SAMPLE:DEVICE for a device selector.
+
+    Returns
+    -------
+    ScanTarget
+        Named target with an optional uppercase sample letter and positive device number.
+    """
+    parts = text.split(":")
+    if len(parts) == 1 and parts[0]:
+        return ScanTarget(parts[0])
+    if len(parts) == 3 and parts[0] and len(parts[1]) == 1 and "A" <= parts[1] <= "Z":
+        try:
+            device = int(parts[2])
+        except ValueError:
+            pass
+        else:
+            if device >= 1:
+                return ScanTarget(parts[0], parts[1], device)
+    raise argparse.ArgumentTypeError(
+        "expected NAME or NAME:SAMPLE:DEVICE with sample A..Z and device >= 1 (e.g. cell_1:A:1)"
+    )
 
 
 def numeric_argument(
@@ -106,7 +140,13 @@ def parser(config: ExperimentConfig) -> argparse.ArgumentParser:
     result.add_argument("--config", type=Path, default=config.source)
     commands = result.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("scan", help="Measure ordered DUTs or named references")
-    scan.add_argument("--dut", action="append", required=True, metavar="NAME:SLOT")
+    scan.add_argument(
+        "--dut",
+        action="append",
+        required=True,
+        type=sample_argument,
+        metavar="NAME[:SAMPLE:DEVICE]",
+    )
     scan.add_argument("--experiment-folder", default=None)
     for name, setting in config.limits.items():
         option = "--" + name.replace("_", "-")
@@ -216,10 +256,7 @@ def main() -> None:
     args, config = parse_arguments()
     argument_parser = parser(config)
     if args.command == "scan":
-        samples = []
-        for value in args.dut:
-            name, _, slot = value.partition(":")
-            samples.append(Sample(name, slot))
+        samples = args.dut
         settings = {
             key: value
             for key, value in vars(args).items()
@@ -287,6 +324,19 @@ def main() -> None:
                     or (setting.choices and frequency not in setting.choices)
                 ):
                     raise ValueError("Chopper frequency violates configured limits")
+                for name, value in config.chopper_settings.items():
+                    info = chopper.attributes.get(name)
+                    if info is None:
+                        raise ValueError(f"Chopper does not expose {name}")
+                    info.validate(value)
+                if config.chopper_settings:
+                    chopper.enabled = False
+                    for name, value in config.chopper_settings.items():
+                        info = chopper.attributes[name]
+                        if info.writable:
+                            setattr(chopper, name, value)
+                        elif getattr(chopper, name) != value:
+                            raise ValueError(f"Chopper {name} is fixed and differs")
                 info = chopper.attributes.get("frequency")
                 if info is None:
                     raise ValueError("Chopper does not expose frequency")

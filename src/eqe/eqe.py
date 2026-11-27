@@ -5,30 +5,9 @@ import math
 import time
 
 import numpy as np
-import scipy as sp
-import scipy.integrate
-import scipy.interpolate
-from scipy.constants import c, h
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
-
-
-def integrated_jsc(wls, eqe, spec):
-    """Calculate integrated Jsc.
-
-    Parameters
-    ----------
-    wls : array
-        Wavelengths in nm.
-    eqe : array
-        Fractional EQE at each wavelength.
-    spec : array
-        Spectral irradiance of reference spectrum at each wavelength.
-    """
-    Es = h * c / (wls * 1e-9)
-    # Legacy SciPy API; numerical migration is separate from tooling setup.
-    return sp.integrate.simps(eqe * spec / Es, wls) * 1000 / 10000  # ty: ignore[unresolved-attribute]
 
 
 def set_wavelength(mono, wl, grating_change_wls=None, filter_change_wls=None):

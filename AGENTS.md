@@ -5,8 +5,7 @@
 `eqe` is a Python library for measuring external quantum efficiency with a
 lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 
-- `src/eqe/eqe.py` contains the numerical helper `integrated_jsc` and instrument
-  operations `set_wavelength`, `wait_for_lia_to_settle`, `measure`, and `scan`.
+- `src/eqe/eqe.py` contains legacy instrument operations `set_wavelength`, `wait_for_lia_to_settle`, `measure`, and `scan`.
 - `src/eqe/instruments/` contains the new configuration, role interfaces,
   attribute descriptors, explicit per-role factories, assembly, and
   session lifecycle. Resources own their connection-field validation; the shared
@@ -16,7 +15,7 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   Acton SP-2150, SRS SR830, Rigol DP800, Keithley 2400 with external shunt,
   Thorlabs MC2000B, and Snaith multiplexer. See
   `docs/concrete-adapters.md`, `examples/hardware-instruments.toml`, and
-  `examples/multiplexor.toml`; install
+  `examples/device_selector.toml`; install
   their driver packages with the `hardware` extra.
 - `src/eqe/__init__.py` re-exports the module and obtains the installed version
   through `importlib.metadata`, falling back to `0.0.0`.
@@ -81,12 +80,14 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 - Instrument arguments are supplied objects; use fakes for automated checks
   rather than adding hardware-driver imports to the library's import path.
 - In the new API, constructors perform no I/O and validate installation properties.
-  Defaults/overrides remain ordinary input data, not pending instrument state.
+  Setup settings and runtime parameters are explicitly applied by the experiment;
+  constructors only receive installation parameters.
   Property assignments validate supported settings and write them explicitly;
   hardware-backed setters reject disconnected writes without queuing values.
   Fixed passive properties can be read without a connection. Sessions connect shared resources once,
   initialize adapters, then call idempotent `cleanup()` before disconnecting.
-  Resource.reset() is explicit and never called automatically; unsupported native
+  Resource.reset() is explicit; sessions call it once per resource only when
+  resource configuration sets reset = true (default false); unsupported native
   resets raise NotImplementedError. Acquisition clears/discards stale sample data
   through the concrete adapter without resetting instrument settings.
   Prefer Python properties for settings and methods for actions. Unsupported
@@ -97,6 +98,10 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   Experiment settings are grouped under experiment.settings by lock_in,
   converter, monochromator, chopper, and leds. Python scan request keys remain
   unchanged; fixed settings and variable default/limit tables are distinct.
+- DeviceSelector selection is a (sample, device) tuple with an uppercase sample
+  letter A..Z and a one-based device integer.
+  Runtime ScanTarget objects supply a name and logical selection; concrete adapters
+  translate selections using a fixed installation mapping to physical connections.
 - Chopper cleanup preserves motion for manual alignment. Stop it explicitly.
   Experiment cleanup disables LEDs, zeros/opens bias, and returns the
   monochromator to the configured alignment wavelength, including failure paths.
@@ -116,6 +121,9 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   the recommendation, positive values override it, and zero skips the wait.
   Optional synchronous-filter enable/activity states are recorded when supported;
   configuration is explicit, and active state is read-only.
+  The SR830 concrete auto_range_mode property chooses native or bounded custom
+  ranging; experiment examples use custom. It settles with Auto Reserve per
+  candidate and rejects instrument-forced filter changes.
   Keep full data and settings for offline uncertainty analysis. New acquisition
   and filter modules use the standard library; legacy NumPy/SciPy remain.
 
@@ -149,8 +157,7 @@ uv run --no-sync python -m unittest discover -s tests
 
 Apply formatting with `uv run --no-sync ruff format .`. ty excludes the legacy
 `examples/example.py` because it uses an outdated scan API. Keep suppressions
-narrow: the legacy optional centralcontrol import and the existing obsolete
-SciPy `simps` call have inline suppressions. Do not disable diagnostics globally to pass checks.
+narrow: the legacy optional centralcontrol import has an inline suppression. Do not disable diagnostics globally to pass checks.
 
 When dependencies are installed, check package import with:
 
@@ -181,9 +188,9 @@ Unit tests must also pass in an environment without those driver packages.
   section). Check the library implementation before adapting it.
 - `scan` currently performs output shutdown only on normal completion. Account
   for exception paths when modifying instrument control.
-- `integrated_jsc` calls `scipy.integrate.simps`, while SciPy is unpinned.
-  Check compatibility with the installed version when touching numerical code;
-  do not silently change integration behavior or unit conversions.
+- `examples/integrated_jsc.py` demonstrates post-processing fractional EQE and
+  spectral irradiance in W/m²/nm using SciPy Simpson integration and elementary
+  charge, returning integrated current density in mA/cm².
 
 ## Development VM boundaries
 

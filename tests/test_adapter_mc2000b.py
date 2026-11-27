@@ -6,10 +6,7 @@ from typing import cast
 from unittest.mock import patch
 
 from eqe.instruments.adapters.common import DriverResource
-from eqe.instruments.adapters.mc2000b import (
-    MC2000BChopper,
-    VirtualMC2000BResource,
-)
+from eqe.instruments.adapters.mc2000b import MC2000BChopper, VirtualMC2000BResource
 from eqe.instruments.config import Mode
 from tests.support.mc2000b import (
     Blade,
@@ -20,19 +17,17 @@ from tests.support.mc2000b import (
 
 
 class FakeMC2000B:
-    """Record adapter-level calls without VISA or a physical device."""
+    """Record calls while applying the native driver's enum and range rules."""
 
     def __init__(self):
-        """Initialize supported reference mode and neutral output state."""
+        """Initialize supported reference settings and neutral output state."""
         self.blade = Blade.MC1F10HP
         self.reference_input_mode = ReferenceInputMode.INTERNAL_OUTER
         self.reference_output_mode = ReferenceOutputMode.INNER
         self.frequency_writes = []
         self.enable_writes = []
-        self.frequency = 40.0
-        self.enable = False
-        self.frequency_writes.clear()
-        self.enable_writes.clear()
+        self._frequency = 40.0
+        self._enable = False
 
     @property
     def frequency(self):
@@ -41,9 +36,54 @@ class FakeMC2000B:
 
     @frequency.setter
     def frequency(self, value):
-        """Record native frequency writes."""
+        """Validate native whole-Hz settings and record writes."""
+        if not float(value).is_integer():
+            raise ValueError("frequency must be a whole number of hertz")
+        limits = self.blade.frequency_range
+        if limits is not None and not limits[0] <= value <= limits[1]:
+            raise ValueError("frequency outside blade range")
         self._frequency = value
         self.frequency_writes.append(value)
+
+    @property
+    def reference_input_mode(self):
+        """Return selected semantic input mode."""
+        return self._reference_input_mode
+
+    @reference_input_mode.setter
+    def reference_input_mode(self, value):
+        """Validate and record native input enum selection."""
+        if not isinstance(value, ReferenceInputMode):
+            raise TypeError("expected ReferenceInputMode")
+        if value not in self.blade.reference_input_modes:
+            raise ValueError("input mode unavailable for blade")
+        self._reference_input_mode = value
+
+    @property
+    def reference_output_mode(self):
+        """Return selected semantic output mode."""
+        return self._reference_output_mode
+
+    @reference_output_mode.setter
+    def reference_output_mode(self, value):
+        """Validate and record native output enum selection."""
+        if not isinstance(value, ReferenceOutputMode):
+            raise TypeError("expected ReferenceOutputMode")
+        if value not in self.blade.reference_output_modes:
+            raise ValueError("output mode unavailable for blade")
+        self._reference_output_mode = value
+
+    @property
+    def blade(self):
+        """Return the selected blade enum."""
+        return self._blade
+
+    @blade.setter
+    def blade(self, value):
+        """Validate and record a native blade selection."""
+        if not isinstance(value, Blade):
+            raise TypeError("expected Blade")
+        self._blade = value
 
     @property
     def enable(self):
@@ -103,63 +143,72 @@ class FakeVirtualMC2000B(FakeMC2000B):
 
 
 class MC2000BChopperTests(unittest.TestCase):
-    """Check read/write mappings, guards, and cleanup semantics."""
+    """Check native property mappings, guards, and cleanup semantics."""
 
     def setUp(self):
-        """Create a fake driver and adapter with a 2:1 optical ratio."""
+        """Create a connected fake and install its optional native enum package."""
         self.native_package = patch.dict(
             sys.modules, {"thorlabs_mc2000b": mock_native_package()}
         )
         self.native_package.__enter__()
         self.driver = FakeMC2000B()
         self.resource = FakeResource(self.driver)
-        self.chopper = MC2000BChopper(
-            "chopper", self.resource, optical_frequency_ratio=2.0
-        )
+        self.chopper = MC2000BChopper("chopper", self.resource)
 
     def tearDown(self):
         """Restore the process module table."""
         self.native_package.__exit__(None, None, None)
 
-    def test_frequency_maps_optical_and_native_values(self):
-        """Map driver reference Hz through the explicit installation ratio."""
-        self.assertEqual(self.chopper.frequency, 80.0)
+    def test_frequency_is_native_internal_hz(self):
+        """Read and write frequency without an adapter-side unit conversion."""
+        self.assertEqual(self.chopper.frequency, 40.0)
         self.chopper.frequency = 120.0
-        self.assertEqual(self.driver.frequency, 60.0)
-        self.assertEqual(self.driver.frequency_writes, [60.0])
+        self.assertEqual(self.driver.frequency, 120.0)
+        self.assertEqual(self.driver.frequency_writes, [120.0])
 
-    def test_frequency_metadata_scales_native_blade_limits(self):
-        """Publish driver blade limits in optical frequency units."""
+    def test_frequency_limits_refresh_from_native_blade(self):
+        """Publish the selected blade's native range in internal hertz."""
         self.driver.blade = Blade.MC2F47
-        self.driver.reference_input_mode = ReferenceInputMode.INTERNAL
-        self.driver.reference_output_mode = ReferenceOutputMode.ACTUAL
-        adapter = MC2000BChopper(
-            "chopper",
-            self.resource,
-            optical_frequency_ratio=0.5,
-            expected_blade="MC2F47",
-            expected_reference="internal",
-            expected_reference_output="actual",
-        )
+        adapter = MC2000BChopper("other", self.resource)
+        adapter.initialize()
+        self.assertEqual(adapter.attributes["frequency"].minimum, 14)
+        self.assertEqual(adapter.attributes["frequency"].maximum, 700)
+        adapter.frequency = 14
+        with self.assertRaisesRegex(ValueError, "Expected value <= 700"):
+            adapter.frequency = 701
 
-        self.assertEqual(adapter.attributes["frequency"].minimum, 7.0)
-        self.assertEqual(adapter.attributes["frequency"].maximum, 350.0)
-        adapter.frequency = 7.0
-        self.assertEqual(self.driver.frequency_writes, [14.0])
-        with self.assertRaisesRegex(ValueError, "Expected value <= 350.0"):
-            adapter.frequency = 350.5
-
-    def test_frequency_integer_validation_is_delegated_to_native_driver(self):
-        """Pass mapped fractional internal hertz to native validation unchanged."""
-        self.chopper.frequency = 121.0
-        self.assertEqual(self.driver.frequency_writes, [60.5])
-
-    def test_frequency_rejects_unsupported_reference_configuration(self):
-        """Reject unknown blade or mode instead of changing native settings."""
-        self.driver.reference_output_mode = ReferenceOutputMode.ACTUAL
-        with self.assertRaisesRegex(RuntimeError, "expected blade/reference/output"):
-            _ = self.chopper.frequency
+    def test_frequency_fractional_validation_is_native(self):
+        """Pass fractional hertz through so the native driver rejects it."""
+        with self.assertRaisesRegex(ValueError, "whole number"):
+            self.chopper.frequency = 40.5
         self.assertEqual(self.driver.frequency_writes, [])
+
+    def test_settings_use_strings_and_forward_native_enums(self):
+        """Expose blade names and semantic mode values while assigning enums."""
+        self.assertEqual(self.chopper.blade, "MC1F10HP")
+        self.assertEqual(self.chopper.reference_input_mode, "internal_outer")
+        self.assertEqual(self.chopper.reference_output_mode, "inner")
+        self.chopper.blade = "MC2F47"
+        self.assertIs(self.driver.blade, Blade.MC2F47)
+        self.assertEqual(self.chopper.attributes["frequency"].minimum, 14)
+        self.chopper.reference_input_mode = "internal"
+        self.chopper.reference_output_mode = "actual"
+        self.assertIs(self.driver.reference_input_mode, ReferenceInputMode.INTERNAL)
+        self.assertIs(self.driver.reference_output_mode, ReferenceOutputMode.ACTUAL)
+
+    def test_native_driver_validates_blade_mode_combinations(self):
+        """Let native mode setters enforce current blade support."""
+        self.chopper.blade = "MC2F47"
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            self.chopper.reference_input_mode = "internal_outer"
+        self.assertEqual(self.chopper.reference_input_mode, "internal_outer")
+
+    def test_unknown_string_settings_are_rejected(self):
+        """Reject misspelled enum values before attempting native assignments."""
+        with self.assertRaisesRegex(ValueError, "unknown value"):
+            self.chopper.blade = "unknown"
+        with self.assertRaisesRegex(ValueError, "unknown value"):
+            self.chopper.reference_input_mode = "unknown"
 
     def test_enabled_maps_without_automatic_motor_enable(self):
         """Keep construction passive and map explicit enable operations."""
@@ -183,66 +232,13 @@ class MC2000BChopperTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not connected"):
             self.chopper.enabled = True
 
-    def test_frequency_ratio_must_be_positive(self):
-        """Reject ratios that cannot represent a finite optical mapping."""
-        for ratio in (0, -1, float("inf"), float("nan")):
-            with self.subTest(ratio=ratio), self.assertRaises(ValueError):
-                MC2000BChopper("chopper", self.resource, optical_frequency_ratio=ratio)
-
-    def test_expected_settings_allow_other_blade_and_internal_reference(self):
-        """Allow installation-selected internal reference configurations."""
-        self.driver.blade = Blade.MC2F47
-        self.driver.reference_input_mode = ReferenceInputMode.INTERNAL
-        self.driver.reference_output_mode = ReferenceOutputMode.ACTUAL
-        adapter = MC2000BChopper(
-            "chopper",
-            self.resource,
-            optical_frequency_ratio=0.5,
-            expected_blade="MC2F47",
-            expected_reference="internal",
-            expected_reference_output="actual",
-        )
-        adapter.initialize()
-        self.assertEqual(adapter.frequency, 20.0)
-
-    def test_expected_settings_validate_names_and_blade_choices(self):
-        """Validate semantic names using the selected blade's native choices."""
-        with self.assertRaises(ValueError):
-            MC2000BChopper(
-                "chopper",
-                self.resource,
-                optical_frequency_ratio=1.0,
-                expected_blade="UNKNOWN",
-            )
-        with self.assertRaises(ValueError):
-            MC2000BChopper(
-                "chopper",
-                self.resource,
-                optical_frequency_ratio=1.0,
-                expected_reference="external",
-            )
-        with self.assertRaises(ValueError):
-            MC2000BChopper(
-                "chopper",
-                self.resource,
-                optical_frequency_ratio=1.0,
-                expected_reference_output="unknown",
-            )
-        with self.assertRaisesRegex(ValueError, "not available for blade"):
-            MC2000BChopper(
-                "chopper",
-                self.resource,
-                optical_frequency_ratio=1.0,
-                expected_blade="MC2F47",
-                expected_reference="internal_outer",
-                expected_reference_output="actual",
-            )
-
-    def test_initialize_only_verifies_configuration(self):
-        """Initialization neither selects modes nor enables the motor."""
+    def test_initialize_refreshes_settings_without_changing_them(self):
+        """Initialization discovers metadata without writing instrument state."""
         self.chopper.initialize()
         self.assertEqual(self.driver.frequency_writes, [])
         self.assertEqual(self.driver.enable_writes, [])
+        choices = self.chopper.attributes["reference_input_mode"].choices
+        self.assertIn("external", choices or ())
         self.assertEqual(self.chopper.mode, Mode.HARDWARE)
 
     def test_virtual_resource_constructs_lazily_and_guards_disconnected_driver(self):

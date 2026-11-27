@@ -86,9 +86,9 @@ class VirtualCLITests(unittest.TestCase):
             "--experiment-folder",
             "operator/smoke",
             "--dut",
-            "ref_si:left",
+            "ref_si:A:1",
             "--dut",
-            "sample:right",
+            "sample:A:2",
             "--duration",
             str(duration),
             "--bias",
@@ -107,6 +107,10 @@ class VirtualCLITests(unittest.TestCase):
         for directory, suffix in ((reference, "ref"), (dut, "eqe")):
             metadata = json.loads((directory / "metadata.json").read_text())
             self.assertEqual(metadata["status"], "complete")
+            for point in metadata["points"]:
+                self.assertEqual(
+                    set(point["auxiliary"]), {"aux1", "aux2", "aux3", "aux4"}
+                )
             self.assertTrue(metadata["contains_simulation"])
             self.assertEqual(set(metadata["instrument_modes"].values()), {"virtual"})
             self.assertEqual(
@@ -169,7 +173,7 @@ class VirtualCLITests(unittest.TestCase):
             "--experiment-folder",
             "operator/si-ge",
             "--dut",
-            "ref_si:left",
+            "ref_si:A:1",
             "--start-nm",
             "1099",
             "--stop-nm",
@@ -182,7 +186,7 @@ class VirtualCLITests(unittest.TestCase):
             "--experiment-folder",
             "operator/si-ge",
             "--dut",
-            "ref_ge:left",
+            "ref_ge:A:1",
             "--start-nm",
             "1100",
             "--stop-nm",
@@ -195,7 +199,7 @@ class VirtualCLITests(unittest.TestCase):
             "--experiment-folder",
             "operator/si-ge",
             "--dut",
-            "boundary_sample:third",
+            "boundary_sample:A:3",
             "--start-nm",
             "1099",
             "--stop-nm",

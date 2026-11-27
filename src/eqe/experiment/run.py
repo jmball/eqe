@@ -12,7 +12,7 @@ from typing import Any
 from ..instruments.assembly import Instruments
 from ..instruments.base import Instrument
 from ..instruments.filters import RCFilter
-from .config import ExperimentConfig, Sample, ScanRequest, resolve_request
+from .config import ExperimentConfig, ScanRequest, ScanTarget, resolve_request
 from .reference import detector_assignments, load_detector_eqe, select_references
 from .storage import timestamp, write_metadata, write_samples, write_summary
 
@@ -191,13 +191,16 @@ def _validate_hardware(
             raise ValueError(f"LED {name} requires a positive fixed voltage limit")
     chopper = instruments.chopper
     if chopper is not None:
-        _setting(chopper, "frequency", settings["chopper_frequency"])
+        for name, value in config.chopper_settings.items():
+            _setting(chopper, name, value)
+        if "blade" not in config.chopper_settings:
+            _setting(chopper, "frequency", settings["chopper_frequency"])
 
 
 def _scan(
     instruments: Instruments,
     config: ExperimentConfig,
-    sample: Sample,
+    sample: ScanTarget,
     settings: Mapping[str, Any],
     led_currents: Mapping[str, float],
     wavelengths: tuple[float, ...],
@@ -213,7 +216,7 @@ def _scan(
         Borrowed connected adapters.
     config : ExperimentConfig
         Installation settings and reference definitions.
-    sample : Sample
+    sample : ScanTarget
         Runtime sample identity and slot.
     settings, led_currents : mapping
         Validated resolved settings and currents in amperes.
@@ -262,7 +265,8 @@ def _scan(
         "format_version": 1,
         "kind": "reference" if is_reference else "eqe",
         "sample_name": sample.name,
-        "slot": sample.slot,
+        "sample": sample.sample,
+        "device": sample.device,
         "started_at": datetime.now(UTC).isoformat(),
         "summary_file": summary.name,
         "calibration_file": "detector_eqe.csv" if is_reference else None,
@@ -285,10 +289,12 @@ def _scan(
     failures: list[BaseException] = []
     try:
         _electrical_off(instruments)
-        if instruments.multiplexor is not None:
-            _assign(instruments.multiplexor, "selection", config.slots[sample.slot])
-        elif sample.slot:
-            raise ValueError("A slot was requested without a multiplexor")
+        if instruments.device_selector is not None:
+            _assign(
+                instruments.device_selector, "selection", (sample.sample, sample.device)
+            )
+        elif sample.sample is not None:
+            raise ValueError("A selection was requested without a device selector")
 
         for name, value in config.lock_in_settings.items():
             _assign(lock_in, name, value)
@@ -299,6 +305,10 @@ def _scan(
         )
         lock_in.sample_rate = settings["sample_rate"]
         if instruments.chopper is not None:
+            if config.chopper_settings:
+                _optional(instruments.chopper, "enabled", False)
+                for name, value in config.chopper_settings.items():
+                    _assign(instruments.chopper, name, value)
             _assign(instruments.chopper, "frequency", settings["chopper_frequency"])
             _optional(instruments.chopper, "enabled", True)
         for name, led in instruments.led_drivers.items():
@@ -442,13 +452,22 @@ def run_experiment(
         resolved.led_currents,
         resolved.wavelengths,
     )
-    if instruments.multiplexor is None and any(
-        sample.slot for sample in resolved.samples
+    if instruments.device_selector is None and any(
+        sample.sample is not None for sample in resolved.samples
     ):
-        raise ValueError("A slot was requested without a multiplexor")
-    if instruments.multiplexor is not None:
+        raise ValueError("A selection was requested without a device selector")
+    if instruments.device_selector is not None:
         for sample in resolved.samples:
-            _setting(instruments.multiplexor, "selection", config.slots[sample.slot])
+            if sample.sample is None or sample.device is None:
+                raise ValueError(
+                    "A logical sample letter and device number are required with a device selector"
+                )
+            instruments.device_selector.validate_selection(
+                (sample.sample, sample.device)
+            )
+            _setting(
+                instruments.device_selector, "selection", (sample.sample, sample.device)
+            )
     parent = config.output_directory / resolved.experiment_folder
     requested_settings = dict(request.settings)
     if (
