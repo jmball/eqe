@@ -34,20 +34,31 @@ not physically realistic and the readings do not validate instrument behavior.
 
 A configuration file has three parts:
 
-- `resources`: connections to physical or virtual controllers. A resource is
-  reset at session start only when it sets `reset = true`.
-- `instruments`: one adapter per role. The role is inferred from the driver.
-  Several enabled instruments for one singular role are an error. All enabled
-  LED drivers are collected.
-- `experiment`: output folders, reference detectors, wavelength intervals, and
-  `experiment.settings` grouped by role.
+- `resources`: how to reach each physical or virtual controller (address,
+  connection options). A resource is reset at session start only when it sets
+  `reset = true`. Several instruments may share one.
+- `instruments`: what is installed, one adapter each. The role is inferred from
+  the driver; several enabled instruments for one singular role are an error,
+  and all enabled LED drivers are collected. Each instrument has two tables:
+  - `properties`: constructor inputs, such as an LED channel, the shunt
+    resistance, filter-wheel thresholds, or the monochromator's
+    `alignment_wavelength`.
+  - `settings`: fixed values describing the installation, such as input and
+    reference wiring, the fitted chopper blade, or an LED's voltage and
+    protection limits. They are written after connecting, in the order listed,
+    for scans and for the alignment commands.
+- `experiment`: the procedure: output folders, reference detectors, wavelength
+  intervals, and `experiment.settings`.
 
-Under `experiment.settings`, a scalar is a fixed setting (such as
-`input_coupling`). A table with `default`, `minimum`, `maximum`, or `choices`
-is a runtime setting that callers may override within those limits. Hardware
-capabilities are also enforced, so configuration cannot add unsupported
-settings. Omitted writable setup settings are left as the instrument currently
-has them. Paths are relative to the leaf configuration file.
+`experiment.settings` holds only runtime settings, grouped by role. Each is a
+table with a `default` and `minimum`, `maximum`, or `choices`, and callers may
+override it within those limits. To decide where a value goes: if it would
+change when the setup moves to another lab with the same instruments, it
+describes the installation and belongs on the instrument; if you would change
+it between two measurements on the same setup, it is a runtime setting.
+Hardware capabilities are also enforced, so configuration cannot add
+unsupported settings. Omitted settings are left as the instrument currently has
+them. Paths are relative to the leaf configuration file.
 
 ### Inheritance
 
@@ -158,16 +169,16 @@ and the chopper frequency for the configured blade.
 For each device, in order, the experiment:
 
 1. turns LEDs off and zeros and opens bias, then selects the device;
-2. applies fixed lock-in and converter settings and the filter and sample rate;
-3. stops the chopper, applies its setup settings, sets its frequency, and
-   starts it;
-4. applies LED protection limits, voltage limits, and currents, then bias;
+2. applies every instrument's fixed settings, stopping the chopper first;
+3. applies the converter's current compliance, which also fixes its range, and
+   the lock-in filter and sample rate;
+4. sets and starts the chopper, then applies LED currents and bias;
 5. enables bias and the requested LEDs;
 6. at each wavelength, moves the monochromator, auto-ranges, settles, acquires,
    and saves the point.
 
 On success or failure, the experiment attempts electrical shutdown and returns
-the monochromator to `default_wavelength`. The chopper keeps running, including
+the monochromator to its `alignment_wavelength`. The chopper keeps running, including
 after the session closes, so stop it explicitly. Any failure stops the
 invocation, and completed points remain saved. If several steps fail, all the
 errors are raised together.

@@ -72,23 +72,18 @@ class ReferenceInterval:
 
 @dataclass(frozen=True)
 class LEDDriverSettings:
-    """Fixed voltage limit and allowed current setting for one LED.
+    """Runtime current setting for one LED.
+
+    Fixed voltage and protection limits are installation settings of the LED
+    instrument itself (instruments.NAME.settings).
 
     Parameters
     ----------
-    voltage_limit : float
-        Fixed output voltage limit in volts.
     current : Setting
         Default and allowed current range in amperes.
-    overvoltage_limit, overcurrent_limit : float or None, optional
-        Hardware trip thresholds in volts and amperes. When provided, setup
-        assigns the corresponding adapter property and enables that protection.
     """
 
-    voltage_limit: float
     current: Setting
-    overvoltage_limit: float | None = None
-    overcurrent_limit: float | None = None
 
 
 @dataclass(frozen=True)
@@ -108,19 +103,20 @@ class ExperimentConfig:
     intervals : tuple of ReferenceInterval
         Ordered wavelength intervals used to select detectors.
     limits : Mapping[str, Setting]
-        Runtime defaults, ranges, and choices.
+        Runtime defaults, ranges, and choices, including the optional converter
+        current_compliance in amperes.
     led_drivers : Mapping[str, LEDDriverSettings]
-        LED voltage and current settings by logical name.
-    lock_in_amplifier_settings, current_to_voltage_converter_settings : Mapping[str, object]
-        Explicit instrument setup values from TOML.
-    chopper_settings : Mapping[str, str]
-        Chopper properties explicitly applied after connecting, from TOML.
+        LED runtime current settings by instrument name.
     resolved_configuration : Mapping[str, object], optional
         Snapshot of the merged TOML data used for this run.
     configuration_text : Mapping[Path, str], optional
         Original source text, including base configurations, captured during load.
-    default_wavelength : float, optional
-        Return wavelength in nanometres, defaulting to 550.
+
+    Notes
+    -----
+    Every experiment setting can vary between runs. Fixed installation settings
+    belong to instruments (system.instruments[NAME].settings) and fixed
+    installation properties, such as the alignment wavelength, to adapters.
     """
 
     system: SystemConfig
@@ -131,14 +127,26 @@ class ExperimentConfig:
     intervals: tuple[ReferenceInterval, ...]
     limits: Mapping[str, Setting]
     led_drivers: Mapping[str, LEDDriverSettings]
-    lock_in_amplifier_settings: Mapping[str, object]
-    current_to_voltage_converter_settings: Mapping[str, object]
-    default_wavelength: float = 550.0
-    chopper_settings: Mapping[str, str] = field(
-        default_factory=lambda: MappingProxyType({})
-    )
     resolved_configuration: Mapping[str, object] = field(default_factory=dict)
     configuration_text: Mapping[Path, str] = field(default_factory=dict)
+
+    def instrument_settings(self, role: str) -> Mapping[str, object]:
+        """Return the fixed settings of the instrument assigned to a role.
+
+        Parameters
+        ----------
+        role : str
+            Singular role name, such as chopper, or an LED instrument name.
+
+        Returns
+        -------
+        Mapping[str, object]
+            Configured settings in application order; empty when the role is
+            unassigned or its instrument configures none.
+        """
+        name = self.system.roles.get(role, role)
+        instrument = self.system.instruments.get(name)
+        return MappingProxyType({}) if instrument is None else instrument.settings
 
 
 @dataclass(frozen=True)
@@ -579,7 +587,9 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         if raw_group.keys() - allowed_fields:
             raise ValueError(
                 f"unknown settings.{name} fields: "
-                f"{', '.join(sorted(raw_group.keys() - allowed_fields))}"
+                f"{', '.join(sorted(raw_group.keys() - allowed_fields))}; "
+                "experiment settings are runtime values with defaults and limits, "
+                "and fixed values belong under instruments.NAME.settings"
             )
         return raw_group
 
@@ -603,15 +613,6 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
     lock_in_amplifier_raw = group(
         "lock_in_amplifier",
         {
-            "input_mode",
-            "input_coupling",
-            "input_grounding",
-            "reference_source",
-            "reference_trigger",
-            "line_notch_filter",
-            "auto_range_mode",
-            "harmonic",
-            "synchronous_filter_enabled",
             "time_constant",
             "filter_order",
             "sample_rate",
@@ -635,34 +636,16 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
             allow_default=field_name == "settling_time_constants",
         )
     current_to_voltage_converter_raw = group(
-        "current_to_voltage_converter",
-        {"coupling", "remote_sense", "current_range", "current_compliance", "bias"},
+        "current_to_voltage_converter", {"bias", "current_compliance"}
     )
-    add_setting(current_to_voltage_converter_raw, "bias", "bias")
-    mono_raw = group(
-        "monochromator", {"default_wavelength", "start_nm", "stop_nm", "step_nm"}
-    )
+    # current_compliance is optional, for converters that support it, in amperes.
+    for field_name in ("bias", "current_compliance"):
+        add_setting(current_to_voltage_converter_raw, field_name, field_name)
+    mono_raw = group("monochromator", {"start_nm", "stop_nm", "step_nm"})
     for field_name in ("start_nm", "stop_nm", "step_nm"):
         add_setting(mono_raw, field_name, field_name)
-    chopper_raw = group(
-        "chopper",
-        {
-            "frequency",
-            "blade",
-            "reference_input_mode",
-            "reference_output_mode",
-        },
-    )
+    chopper_raw = group("chopper", {"frequency"})
     add_setting(chopper_raw, "frequency", "chopper_frequency")
-    chopper_fixed: dict[str, str] = {}
-    for field_name in ("blade", "reference_input_mode", "reference_output_mode"):
-        if field_name in chopper_raw:
-            value = chopper_raw[field_name]
-            if not isinstance(value, str) or not value:
-                raise TypeError(
-                    f"settings.chopper.{field_name} must be a nonempty string"
-                )
-            chopper_fixed[field_name] = value
     for name in {
         "bias",
         "start_nm",
@@ -687,67 +670,18 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         settings_raw.get("led_drivers", {}), "settings.led_drivers"
     ).items():
         entry = _table(value, f"settings.led_drivers.{name}")
-        required = {"voltage_limit", "current"}
-        if not required.issubset(entry) or entry.keys() - required - {
-            "overvoltage_limit",
-            "overcurrent_limit",
-        }:
+        if entry.keys() != {"current"}:
             raise ValueError(
-                f"LED driver {name} requires voltage_limit and current; optional protections are overvoltage_limit and overcurrent_limit"
+                f"settings.led_drivers.{name} requires only a current table; "
+                f"fixed limits belong under instruments.{name}.settings"
             )
-        voltage_limit = _finite(
-            entry["voltage_limit"], f"led_drivers.{name}.voltage_limit"
-        )
-        if voltage_limit < 0:
-            raise ValueError(f"led_drivers.{name}.voltage_limit must be nonnegative")
         current = _setting(
             entry["current"], f"led_drivers.{name}.current", allow_default=True
         )
         if current.minimum is None or current.minimum < 0:
             current = Setting(current.default, 0, current.maximum, current.choices)
-        protections: dict[str, float] = {}
-        for protection in ("overvoltage_limit", "overcurrent_limit"):
-            if protection in entry:
-                value = _finite(entry[protection], f"led_drivers.{name}.{protection}")
-                if value <= 0:
-                    raise ValueError(
-                        f"led_drivers.{name}.{protection} must be positive"
-                    )
-                protections[protection] = value
-        led_drivers[name] = LEDDriverSettings(voltage_limit, current, **protections)
+        led_drivers[name] = LEDDriverSettings(current)
 
-    lock_in_amplifier_fixed = {
-        key: lock_in_amplifier_raw[key]
-        for key in (
-            "input_mode",
-            "input_coupling",
-            "input_grounding",
-            "reference_source",
-            "reference_trigger",
-            "line_notch_filter",
-            "auto_range_mode",
-            "harmonic",
-            "synchronous_filter_enabled",
-        )
-        if key in lock_in_amplifier_raw
-    }
-    current_to_voltage_converter_settings = MappingProxyType(
-        {
-            key: current_to_voltage_converter_raw[key]
-            for key in (
-                "coupling",
-                "remote_sense",
-                "current_compliance",
-                "current_range",
-            )
-            if key in current_to_voltage_converter_raw
-        }
-    )
-    lock_in_amplifier_settings = MappingProxyType(lock_in_amplifier_fixed)
-    default_wave = _finite(
-        mono_raw.get("default_wavelength", 550),
-        "settings.monochromator.default_wavelength",
-    )
     return ExperimentConfig(
         system,
         source,
@@ -757,10 +691,6 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         tuple(intervals),
         MappingProxyType(limits),
         MappingProxyType(led_drivers),
-        lock_in_amplifier_settings,
-        current_to_voltage_converter_settings,
-        default_wave,
-        MappingProxyType(chopper_fixed),
         MappingProxyType(deepcopy(loaded.data)),
         MappingProxyType(dict(loaded.source_text)),
     )

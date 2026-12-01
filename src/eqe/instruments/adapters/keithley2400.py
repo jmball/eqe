@@ -25,10 +25,12 @@ class Keithley2400Converter(CurrentToVoltageConverter):
     The caller is responsible for wiring polarity and shunt frequency response.
     Initialization requires the output off and selects fixed voltage sourcing
     and high-impedance output-off behavior. It never enables bias or changes its
-    programmed value. Assign current_compliance and current_range explicitly
-    after connection before enabling bias; current_range also disables
-    measurement autoranging. The range is independent of the source current
-    limit.
+    programmed value. It also turns current autoranging off and range
+    synchronization on, so the measurement range is always fixed and follows
+    the compliance setting: autoranging near a range boundary would disturb the
+    lock-in reading. Assign current_compliance after connecting and before
+    enabling bias; it selects the measurement range that contains it, reported
+    by the read-only current_range.
 
     Parameters
     ----------
@@ -83,7 +85,29 @@ class Keithley2400Converter(CurrentToVoltageConverter):
         driver.output_off_mode = "HIMP"
         driver.source_function = "VOLT"
         driver.source_voltage_mode = "FIX"
+        driver.sense_current_auto_range = False
+        driver.current_range_synchronized = True
         self._complete()
+        self._require_fixed_range()
+        self.update_attribute(
+            "current_compliance",
+            minimum=driver.current_compliance_minimum,
+            maximum=driver.current_compliance_maximum,
+        )
+
+    def _require_fixed_range(self) -> None:
+        """Confirm autoranging is off and the range follows the compliance.
+
+        Raises
+        ------
+        RuntimeError
+            If the instrument reports autoranging on or synchronization off.
+        """
+        driver = self.resource.driver
+        if driver.sense_current_auto_range:
+            raise RuntimeError("Keithley current autoranging remained enabled")
+        if not driver.current_range_synchronized:
+            raise RuntimeError("Keithley compliance range synchronization is off")
 
     @instrument_attribute(float, unit="A")
     def current_compliance(self) -> float:
@@ -98,17 +122,35 @@ class Keithley2400Converter(CurrentToVoltageConverter):
 
     @current_compliance.setter
     def current_compliance(self, value: float) -> None:
-        """Set the positive finite source current limit while connected.
+        """Set the source current limit and the fixed range that contains it.
+
+        The range is selected first because the instrument rejects a compliance
+        below 0.1% of the present range. With range synchronization on, the
+        measurement range then stays on the compliance range.
 
         Parameters
         ----------
         value : float
-            Source current compliance in amperes.
+            Positive finite source current compliance in amperes, within the
+            instrument limits published by initialize().
+
+        Raises
+        ------
+        RuntimeError
+            If autoranging or synchronization changed, or the selected range
+            does not contain the compliance.
         """
         requested = positive_number(value, "current_compliance")
         driver = self.resource.driver
+        driver.sense_current_auto_range = False
+        driver.sense_current_range = requested
         driver.current_compliance = requested
         self._complete()
+        self._require_fixed_range()
+        if driver.sense_current_range < requested:
+            raise RuntimeError(
+                "Keithley current range does not contain the requested compliance"
+            )
 
     @instrument_attribute(float, unit="V/A")
     def gain(self) -> float:
@@ -123,10 +165,10 @@ class Keithley2400Converter(CurrentToVoltageConverter):
 
     @instrument_attribute(float, unit="A")
     def current_range(self) -> float:
-        """Return the native fixed current measurement range in amperes.
+        """Return the fixed current measurement range in amperes.
 
-        The driver reports the actual supported range, which may differ from
-        the requested value after native range quantization.
+        Read-only: current_compliance selects it. The instrument reports full
+        scale, 5% above the nominal range (0.0105 A on the 10 mA range).
 
         Returns
         -------
@@ -134,27 +176,6 @@ class Keithley2400Converter(CurrentToVoltageConverter):
             Actual current measurement range in amperes.
         """
         return self.resource.driver.sense_current_range
-
-    @current_range.setter
-    def current_range(self, value: float) -> None:
-        """Set a fixed current measurement range and disable autoranging.
-
-        Assigning this setting disables current autoranging, independently of
-        current compliance. The native driver may select a supported range
-        larger than the requested value.
-
-        Parameters
-        ----------
-        value : float
-            Positive finite requested measurement range in amperes.
-        """
-        requested = positive_number(value, "current_range")
-        driver = self.resource.driver
-        driver.sense_current_auto_range = False
-        driver.sense_current_range = requested
-        self._complete()
-        if driver.sense_current_auto_range:
-            raise RuntimeError("Keithley current autoranging remained enabled")
 
     @instrument_attribute(float, unit="V")
     def bias(self) -> float:

@@ -42,11 +42,11 @@ Mode remains explicit to distinguish virtual and hardware operation.
 
 | Resource / adapter identifier | Role | Adapter | Main configuration |
 | --- | --- | --- | --- |
-| `acton_sp2150` | `monochromator` | SP-2150 wavelength, grating, and filter control | Optional `grating_thresholds` and `filter_thresholds`, in nm |
+| `acton_sp2150` | `monochromator` | SP-2150 wavelength, grating, and filter control | Optional `grating_thresholds`, `filter_thresholds`, and `alignment_wavelength`, in nm |
 | `srs_sr830` | `lock_in_amplifier` | SR830 voltage input and timed X/Y acquisition | Optional `max_record_samples`; buffer holds 16,383 pairs per channel |
 | `rigol_dp800` | `led_drivers` | One independently controlled output per adapter | Required one-based `channel` from 1 through 3 |
-| `keithley_2400` | `current_to_voltage_converter` | DUT bias with external current-sensing shunt | Required `shunt_resistance` in ohms; current_range and current_compliance are experiment settings |
-| `thorlabs_mc2000b` | `chopper` | MC2000B motor and frequency control | Writable `blade`, `reference_input_mode`, and `reference_output_mode` |
+| `keithley_2400` | `current_to_voltage_converter` | DUT bias with external current-sensing shunt | Required `shunt_resistance` in ohms; `remote_sense` is an instrument setting; runtime `current_compliance` also fixes the range |
+| `thorlabs_mc2000b` | `chopper` | MC2000B motor and frequency control | Instrument settings `blade`, `reference_input_mode`, and `reference_output_mode` |
 | `snaith_mux` | `device_selector` | TCP controlled routing of pixels to measurement channels | Mounting slots and one-based device numbers map to physical slots and pixels in instrument properties |
 
 The identifier in the table is used for both the resource driver and the
@@ -93,11 +93,10 @@ The Keithley resource imports the public `keithley2400.virtual_keithley2400`
 class; the Thorlabs resource imports `thorlabs_mc2000b.VirtualMC2000B`. Both
 accept the same `resource_name` and `connect_options` fields as physical resources
 but never open external connections. The converter installation property is
-`shunt_resistance`; `current_range` and `current_compliance` are experiment
-settings. The virtual experiment selects
-the chopper's blade, reference input mode, and reference output mode as ordinary
-experiment settings. Both experiment configurations use MC1F10HP,
-internal_outer, and inner.
+`shunt_resistance`; `current_compliance` is a runtime experiment setting. The
+chopper's blade, reference input mode, and reference output mode are
+`instruments.chopper.settings`, inherited by the virtual configuration; both use
+MC1F10HP, internal_outer, and inner.
 Install `.[hardware]` for the native driver distributions, including their
 virtual implementations.
 
@@ -107,10 +106,11 @@ placeholders; no VISA resource is opened. The virtual multiplexer instead
 retains its driver's host argument, which is also ignored for external I/O.
 
 The MC2000B `blade`, `reference_input_mode`, and `reference_output_mode`
-properties are writable settings. Assign them after connecting and before
-setting frequency or enabling the motor. Keep these choices in caller-owned data
-and assign them through the properties; instrument TOML has no generic settings
-or defaults table. Experiment-specific settings remain in experiment config.
+properties are writable settings. Configure them in `instruments.chopper.settings`;
+scans and `chopper start` stop the motor, write them, then set the frequency and
+start it. `validate_frequency` checks a frequency against the configured blade's
+range before anything is written. Python callers can assign the properties
+directly after connecting, before setting frequency or enabling the motor.
 
 These simulations do not model optical spectra or connect instrument behavior:
 the converter gain does not change the lock-in signal, and the virtual SR830
@@ -306,14 +306,19 @@ uv run pytest tests/drivers
 ### SR830 setup and auxiliary inputs
 
 The concrete adapter exposes reference_trigger and line_notch_filter as writable
-properties using the native driver's enum names. The EQE experiment applies them
-after connecting from experiment.settings.lock_in_amplifier:
+properties using the native driver's enum names. Configure them with the other
+fixed SR830 settings, which are written after connecting:
 
 ```toml
-[experiment.settings.lock_in_amplifier]
+[instruments.lock_in.settings]
 reference_trigger = "TTL_RISING_EDGE"
 line_notch_filter = "BOTH"
 ```
+
+`synchronous_filter_enabled = true` requests synchronous filtering whenever the
+detection frequency (reference times harmonic) is below 200 Hz. Above 200 Hz the
+SR830 leaves it inactive without an error, so the setting is safe with any
+chopper frequency. Each acquisition records whether it was active.
 
 Reference trigger choices are ZERO_CROSSING, TTL_RISING_EDGE, and
 TTL_FALLING_EDGE. Line-notch choices are OFF, LINE, SECOND_HARMONIC, and BOTH.
@@ -379,24 +384,31 @@ multiplier should be required in manual mode.
 
 ### Keithley fixed current measurement range
 
-Keithley2400Converter exposes current_range in amperes as a concrete setup
-property. Assignment validates a positive finite value, disables native current
-measurement autoranging, writes the range, waits for completion, checks errors,
-and verifies autoranging remains off. The getter returns the actual native
-range, which may differ from the request because the instrument selects a
-supported range. This does not change the configured shunt gain, programmed
-bias, output enable state, or the source current compliance setting.
+The Keithley's current measurement range must stay fixed: autoranging near a
+range boundary disturbs the lock-in reading. `initialize()` therefore turns
+current autoranging off and compliance range synchronization on
+(`:SENS:CURR:PROT:RSYN ON`), and verifies both. With synchronization on, the
+2400 keeps the measurement range on the range of the compliance setting.
+
+`current_compliance` is the only control. Assigning it writes the range first,
+then the compliance (the 2400 rejects a compliance below 0.1% of the present
+range), waits, checks errors, and verifies the range is still fixed and contains
+the compliance. The read-only `current_range` reports the result as full scale,
+5% above the nominal range: 0.0105 A on the 10 mA range. Scan metadata records
+it as `converter_current_range_a`. None of this changes the shunt gain,
+programmed bias, or output state. Instrument limits for the compliance (1e-8 to
+1.05 A on the 2400) are published as attribute metadata.
 
 ```toml
-[experiment.settings.current_to_voltage_converter]
-current_range = 0.01
+[instruments.converter.settings]
 remote_sense = true
+
+[experiment.settings.current_to_voltage_converter.current_compliance]
+default = 0.01
+minimum = 0.00000001
+maximum = 1.05
 ```
 
-The experiment applies this after connection and initialization, before enabling
-DUT bias or taking readings. The virtual configuration inherits this setting.
-Keep it explicit to prevent measurement autoranging from disturbing the DUT
-current signal. Choose a range suitable for the total DUT current, including
-illumination and bias contributions. It is separate from current_compliance,
-which is the source's current limit. Omitting current_range leaves the existing
-measurement range and autorange state unchanged.
+Choose a compliance above the total DUT current, including illumination and bias
+contributions. The source then clamps at the compliance (real compliance) rather
+than at the range limit.

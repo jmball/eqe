@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from eqe.instruments.attributes import AttributeInfo
 from examples.experiment_cli import device_argument, main, parse_arguments
 
 
@@ -135,7 +136,9 @@ class ExperimentCLITests:
             """Record runtime writes while exposing permissive test metadata."""
 
             attributes = {
-                name: SimpleNamespace(writable=True, validate=lambda value: None)
+                name: AttributeInfo(
+                    bool if name == "enabled" else object, writable=True
+                )
                 for name in (
                     "enabled",
                     "blade",

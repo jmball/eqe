@@ -67,6 +67,8 @@ class SP2150Monochromator(Monochromator):
     filter_thresholds : tuple of float, optional
         Strictly increasing wavelength boundaries in nm; equality selects the
         lower filter position. Defaults to no boundaries.
+    alignment_wavelength : float, optional
+        Wavelength in nm used after scans and for manual alignment. Default 550.
 
     Notes
     -----
@@ -82,6 +84,7 @@ class SP2150Monochromator(Monochromator):
         mode: Mode = Mode.HARDWARE,
         grating_thresholds: tuple[float, ...] = (),
         filter_thresholds: tuple[float, ...] = (),
+        alignment_wavelength: float = 550.0,
     ) -> None:
         """Validate installation boundaries without connecting or writing.
 
@@ -97,6 +100,8 @@ class SP2150Monochromator(Monochromator):
             Wavelength boundaries in nm for selecting grating positions.
         filter_thresholds : tuple of float, optional
             Wavelength boundaries in nm for selecting filter positions.
+        alignment_wavelength : float, optional
+            Alignment wavelength in nm.
         """
         self._grating_thresholds = _validated_thresholds(
             "grating_thresholds", grating_thresholds
@@ -104,7 +109,9 @@ class SP2150Monochromator(Monochromator):
         self._filter_thresholds = _validated_thresholds(
             "filter_thresholds", filter_thresholds
         )
-        super().__init__(name, mode, resource=resource)
+        super().__init__(
+            name, mode, resource=resource, alignment_wavelength=alignment_wavelength
+        )
 
     @property
     def resource(self) -> DriverResource[sp2150 | VirtualSP2150]:

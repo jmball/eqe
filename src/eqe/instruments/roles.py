@@ -599,10 +599,26 @@ class Monochromator(Instrument):
     supported, so callers can also select optical components explicitly. Supported
     wavelength ranges and resolutions belong to the concrete adapter.
 
+    The alignment wavelength is an installation property: the wavelength the
+    monochromator returns to after scans and selects for manual alignment.
+
+    Parameters
+    ----------
+    name : str
+        Logical instrument name.
+    mode : Mode
+        Hardware, virtual, or disabled implementation mode.
+    resource : Resource or None, optional
+        Borrowed controller, or None for resource-free adapters.
+    alignment_wavelength : float, optional
+        Finite, nonnegative alignment wavelength in nm. Default 550.
+
     Attributes
     ----------
     wavelength : float
         Selected wavelength in nanometres; assignment blocks until movement ends.
+    alignment_wavelength : float
+        Fixed alignment wavelength in nanometres, readable without a connection.
     grating : int
         One-based grating position, when supported.
     filter : int
@@ -611,6 +627,34 @@ class Monochromator(Instrument):
 
     grating: int
     filter: int
+
+    def __init__(
+        self,
+        name: str,
+        mode: Mode,
+        resource: Resource | None = None,
+        *,
+        alignment_wavelength: float = 550.0,
+    ) -> None:
+        if isinstance(alignment_wavelength, bool) or not isinstance(
+            alignment_wavelength, Real
+        ):
+            raise TypeError("alignment_wavelength must be a real number")
+        if not isfinite(alignment_wavelength) or alignment_wavelength < 0:
+            raise ValueError("alignment_wavelength must be finite and nonnegative")
+        self._alignment_wavelength = float(alignment_wavelength)
+        super().__init__(name, mode, resource=resource)
+
+    @instrument_attribute(float, unit="nm", minimum=0.0)
+    def alignment_wavelength(self) -> float:
+        """Return the fixed alignment wavelength without hardware access.
+
+        Returns
+        -------
+        float
+            Alignment wavelength in nanometres.
+        """
+        return self._alignment_wavelength
 
     @instrument_attribute(float, unit="nm")
     @abstractmethod

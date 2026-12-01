@@ -87,8 +87,9 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 - Instrument arguments are supplied objects; use fakes for automated checks
   rather than adding hardware-driver imports to the library's import path.
 - Constructors perform no I/O and validate installation properties.
-  Setup settings and runtime parameters are explicitly applied by the experiment;
-  constructors only receive installation parameters.
+  Fixed instrument settings and runtime parameters are applied explicitly after
+  connecting (eqe.instruments.settings); constructors only receive installation
+  parameters.
   Property assignments validate supported settings and write them explicitly;
   hardware-backed setters reject disconnected writes without queuing values.
   Fixed passive properties can be read without a connection. Sessions connect shared resources once,
@@ -104,10 +105,15 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   Supported adapter driver IDs determine singular roles and all enabled LEDs;
   duplicate singular roles and unknown active drivers fail before construction.
   SystemConfig retains derived roles for assembly and explicit Python selection.
-  Experiment settings are grouped under experiment.settings by
-  lock_in_amplifier, current_to_voltage_converter, monochromator, chopper, and
-  led_drivers. Python scan request keys remain unchanged; fixed settings and
-  variable default/limit tables are distinct.
+  Place configuration by what changes it. Values that vary between
+  measurements are runtime settings under experiment.settings, grouped by role
+  (lock_in_amplifier, current_to_voltage_converter, monochromator, chopper,
+  led_drivers), each a table with a default plus limits or choices; limits stay
+  beside defaults. Fixed values describing the installation (wiring, fitted
+  parts, ratings) are instruments.NAME.settings, written in the order listed for
+  scans and alignment commands alike. Constructor inputs, including the
+  monochromator alignment_wavelength, are instruments.NAME.properties.
+  experiment.settings holds no fixed scalars.
 - Example TOMLs explicitly set supported constructor inputs and experiment
   settings. Document defaults and when optional values can be omitted. Inherited
   base values are explicit settings, not library fallbacks. Do not add driver-owned
@@ -117,10 +123,13 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   objects carry a sample name, device number, and optional slot; concrete adapters
   map selections to physical mux connections. Sample identity and mount slot are
   independent.
-- Keithley converter current_range and current_compliance are explicit experiment
-  settings in amperes. The former disables current measurement autoranging; the
-  latter configures the source limit. Only shunt_resistance is an installation
-  property of the Keithley converter.
+- The Keithley current range must stay fixed: autoranging near a range
+  boundary disturbs the lock-in reading. The adapter turns autoranging off and
+  compliance range synchronization on in initialize() and verifies both.
+  current_compliance (A) is the only range control: a runtime experiment setting
+  that also selects the smallest range containing it; current_range is
+  read-only and recorded in scan metadata. shunt_resistance is a property and
+  remote_sense an instrument setting.
 - Chopper cleanup preserves motion for manual alignment. Stop it explicitly.
   Experiment cleanup disables LEDs, zeros/opens bias, and returns the
   monochromator to the configured alignment wavelength, including failure paths.

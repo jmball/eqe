@@ -244,43 +244,71 @@ default = 100
         assert config.limits["chopper_frequency"].default == 100
         assert config.limits["start_nm"].default == 300
 
-    def test_parses_fixed_chopper_settings(self) -> None:
-        """Preserve configured chopper installation settings as strings."""
-        content = self.path.read_text(encoding="utf-8").replace(
-            "[experiment.settings.chopper.frequency]\ndefault = 100",
-            "[experiment.settings.chopper]\n"
-            'blade = "MC1F10HP"\n'
-            'reference_input_mode = "internal_outer"\n'
-            'reference_output_mode = "inner"\n'
-            "[experiment.settings.chopper.frequency]\ndefault = 100",
-        )
-        self.path.write_text(content, encoding="utf-8")
-        config = load_experiment_config(self.path)
-        assert dict(config.chopper_settings) == {
-            "blade": "MC1F10HP",
-            "reference_input_mode": "internal_outer",
-            "reference_output_mode": "inner",
-        }
-
-    def test_rejects_unknown_or_non_string_chopper_settings(self) -> None:
-        """Reject misspelled chopper fields and invalid fixed setting values."""
-        content = self.path.read_text(encoding="utf-8").replace(
-            "[experiment.settings.chopper.frequency]",
-            '[experiment.settings.chopper]\nblade = "MC1F10HP"\n'
-            "[experiment.settings.chopper.frequency]",
-        )
+    def test_fixed_settings_belong_to_instruments(self) -> None:
+        """Instrument settings keep their configured order and reach the role."""
         self.path.write_text(
-            content.replace('blade = "MC1F10HP"', 'blade_name = "MC1F10HP"'),
+            self.path.read_text(encoding="utf-8")
+            + """
+[resources.chopper]
+driver = "thorlabs_mc2000b"
+[resources.chopper.properties]
+resource_name = "ASRL1::INSTR"
+[instruments.chopper]
+mode = "hardware"
+resource = "chopper"
+[instruments.chopper.settings]
+blade = "MC1F10HP"
+reference_input_mode = "internal_outer"
+reference_output_mode = "inner"
+""",
             encoding="utf-8",
         )
-        with pytest.raises(ValueError, match="unknown settings.chopper fields"):
+        config = load_experiment_config(self.path)
+        assert list(config.instrument_settings("chopper").items()) == [
+            ("blade", "MC1F10HP"),
+            ("reference_input_mode", "internal_outer"),
+            ("reference_output_mode", "inner"),
+        ]
+        assert dict(config.instrument_settings("lock_in_amplifier")) == {}
+
+    def test_instrument_settings_must_be_scalars(self) -> None:
+        """Reject tables or arrays as fixed instrument settings."""
+        self.path.write_text(
+            self.path.read_text(encoding="utf-8")
+            + """
+[resources.chopper]
+driver = "thorlabs_mc2000b"
+[instruments.chopper]
+mode = "hardware"
+resource = "chopper"
+[instruments.chopper.settings]
+blade = [1]
+""",
+            encoding="utf-8",
+        )
+        with pytest.raises(TypeError, match="blade must be a string"):
             load_experiment_config(self.path)
 
+    @pytest.mark.parametrize(
+        ("group", "line"),
+        [
+            ("chopper", 'blade = "MC1F10HP"'),
+            ("lock_in_amplifier", 'reference_trigger = "TTL_RISING_EDGE"'),
+            ("current_to_voltage_converter", "remote_sense = true"),
+            ("current_to_voltage_converter", "current_range = 0.01"),
+            ("monochromator", "default_wavelength = 550.0"),
+        ],
+    )
+    def test_fixed_values_under_experiment_point_to_instruments(
+        self, group, line
+    ) -> None:
+        """Fixed values in experiment.settings fail with guidance to move them."""
         self.path.write_text(
-            content.replace('blade = "MC1F10HP"', "blade = 3"),
+            self.path.read_text(encoding="utf-8")
+            + f"\n[experiment.settings.{group}]\n{line}\n",
             encoding="utf-8",
         )
-        with pytest.raises(TypeError, match="blade must be a nonempty string"):
+        with pytest.raises(ValueError, match="instruments.NAME.settings"):
             load_experiment_config(self.path)
 
     def test_rejects_old_flat_setting_and_unknown_group_fields(self) -> None:
@@ -306,50 +334,46 @@ default = 100
         ):
             load_experiment_config(self.path)
 
-    def test_sr830_trigger_and_notch_setup_settings(self) -> None:
-        """Retain SR830-specific setup values for explicit property assignment."""
-        text = self.path.read_text()
-        text += '\n[experiment.settings.lock_in_amplifier]\nreference_trigger = "TTL_RISING_EDGE"\nline_notch_filter = "BOTH"\nauto_range_mode = "custom"\n'
-        self.path.write_text(text)
-        config = load_experiment_config(self.path)
-        assert (
-            config.lock_in_amplifier_settings["reference_trigger"] == "TTL_RISING_EDGE"
-        )
-        assert config.lock_in_amplifier_settings["line_notch_filter"] == "BOTH"
-        assert config.lock_in_amplifier_settings["auto_range_mode"] == "custom"
-
-    def test_converter_current_range_is_an_explicit_setup_setting(self) -> None:
-        """Retain a current range for assignment after the resource connects."""
+    def test_converter_compliance_is_a_runtime_setting(self) -> None:
+        """Compliance resolves like other runtime settings, within its limits."""
         self.path.write_text(
             self.path.read_text()
-            + "\n[experiment.settings.current_to_voltage_converter]\ncurrent_range = 0.01\ncurrent_compliance = 0.02\n"
+            + "\n[experiment.settings.current_to_voltage_converter.current_compliance]\n"
+            + "default = 0.01\nminimum = 0.00000001\nmaximum = 1.05\n"
         )
         config = load_experiment_config(self.path)
-        assert config.current_to_voltage_converter_settings["current_range"] == 0.01
-        assert "current_range" not in config.limits
-        assert (
-            config.current_to_voltage_converter_settings["current_compliance"] == 0.02
+        assert config.limits["current_compliance"].maximum == 1.05
+        device = (Device("cell", 1),)
+        resolved = resolve_request(config, ScanRequest(device, "run"))
+        assert resolved.settings["current_compliance"] == 0.01
+        overridden = resolve_request(
+            config, ScanRequest(device, "run", {"current_compliance": 0.05})
         )
-        names = tuple(config.current_to_voltage_converter_settings)
-        assert names.index("current_compliance") < names.index("current_range")
+        assert overridden.settings["current_compliance"] == 0.05
+        with pytest.raises(ValueError, match="current_compliance"):
+            resolve_request(
+                config, ScanRequest(device, "run", {"current_compliance": 2.0})
+            )
 
-    def test_led_protection_limits_are_explicit_positive_setup_values(self) -> None:
-        """Accept independent protection thresholds and reject zero trip limits."""
+    def test_led_experiment_settings_hold_only_current(self) -> None:
+        """LED currents are runtime values; fixed limits belong to the instrument."""
         base = self.path.read_text()
-        settings = (
-            "\n[experiment.settings.led_drivers.blue]\nvoltage_limit = 5.0\n"
-            "overvoltage_limit = 5.5\novercurrent_limit = 0.025\n"
-            "[experiment.settings.led_drivers.blue.current]\ndefault = 0.01\nmaximum = 0.02\n"
+        current = (
+            "\n[experiment.settings.led_drivers.blue.current]\n"
+            "default = 0.01\nmaximum = 0.02\n"
         )
-        self.path.write_text(base + settings)
+        self.path.write_text(base + current)
         config = load_experiment_config(self.path)
-        assert config.led_drivers["blue"].overvoltage_limit == 5.5
-        assert config.led_drivers["blue"].overcurrent_limit == 0.025
+        assert config.led_drivers["blue"].current.default == 0.01
         self.path.write_text(
             base
-            + settings.replace("overcurrent_limit = 0.025", "overcurrent_limit = 0")
+            + "\n[experiment.settings.led_drivers.blue]\nvoltage_limit = 5.0\n"
+            + current.replace(
+                "\n[experiment.settings.led_drivers.blue.current]",
+                "[experiment.settings.led_drivers.blue.current]",
+            )
         )
-        with pytest.raises(ValueError, match="overcurrent_limit must be positive"):
+        with pytest.raises(ValueError, match="instruments.blue.settings"):
             load_experiment_config(self.path)
 
     def test_reference_detector_identities_cannot_be_duplicated(self) -> None:

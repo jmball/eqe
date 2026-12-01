@@ -21,6 +21,7 @@ from eqe.experiment import (
 from eqe.experiment.config import ExperimentConfig, Setting, resolve_request
 from eqe.experiment.storage import timestamp
 from eqe.instruments import InstrumentSession, build_instruments
+from eqe.instruments.settings import apply_settings, validate_settings
 
 
 def device_argument(text: str) -> Device:
@@ -260,11 +261,18 @@ def parser(config: ExperimentConfig) -> argparse.ArgumentParser:
     mono = commands.add_parser(
         "monochromator", help="Set only the alignment wavelength"
     )
+    mono_name = config.system.roles.get("monochromator")
+    configured = (
+        None
+        if mono_name is None
+        else config.system.instruments[mono_name].properties.get("alignment_wavelength")
+    )
     mono.add_argument(
         "--wavelength",
         type=float,
-        default=config.default_wavelength,
-        help=f"Alignment wavelength (nm); default: {config.default_wavelength:g}",
+        default=None,
+        help="Wavelength (nm); default: the monochromator's alignment_wavelength"
+        + ("" if configured is None else f" ({configured:g})"),
     )
     return result
 
@@ -392,29 +400,23 @@ def main() -> None:
                     or (setting.choices and frequency not in setting.choices)
                 ):
                     raise ValueError("Chopper frequency violates configured limits")
-                for name, value in config.chopper_settings.items():
-                    info = chopper.attributes.get(name)
-                    if info is None:
-                        raise ValueError(f"Chopper does not expose {name}")
-                    info.validate(value)
+                fixed = config.instrument_settings("chopper")
+                validate_settings(chopper, fixed)
                 # Check the frequency against the configured blade before writing.
-                chopper.validate_frequency(frequency, config.chopper_settings)
-                if config.chopper_settings:
+                chopper.validate_frequency(frequency, fixed)
+                if fixed:
+                    # Blade and reference modes change only while stopped.
                     chopper.enabled = False
-                    for name, value in config.chopper_settings.items():
-                        info = chopper.attributes[name]
-                        if info.writable:
-                            setattr(chopper, name, value)
-                        elif getattr(chopper, name) != value:
-                            raise ValueError(f"Chopper {name} is fixed and differs")
+                    apply_settings(chopper, fixed)
                 if chopper.attributes["frequency"].writable:
                     chopper.frequency = frequency
             chopper.enabled = args.action == "start"
         else:
             mono = instruments.monochromator
             assert mono is not None
+            apply_settings(mono, config.instrument_settings("monochromator"))
             wavelength = (
-                config.default_wavelength
+                mono.alignment_wavelength
                 if args.wavelength is None
                 else args.wavelength
             )

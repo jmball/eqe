@@ -62,9 +62,15 @@ shunt_resistance = 1000.0
 
 These identifiers select built-in adapters. Replace the example addresses and
 verify the construction values before connecting.
-Keithley `shunt_resistance` is an installation property. Set `current_range` and
-`current_compliance` under `experiment.settings.current_to_voltage_converter`;
-both are writable experiment setup settings in amperes.
+Keithley `shunt_resistance` is an installation property. `current_compliance`
+is a runtime setting under `experiment.settings.current_to_voltage_converter`,
+in amperes; it also fixes the measurement range (see
+[concrete adapters](concrete-adapters.md#keithley-fixed-current-measurement-range)).
+
+- `settings` contains fixed installation values written after connecting, in the
+  order listed, such as SR830 input and reference wiring, the fitted chopper
+  blade, or LED voltage and protection limits. Each name is an adapter attribute
+  and is validated against that adapter's metadata before any output is enabled.
 
 - `properties` contains installation parameters passed to resource or adapter
   constructors, such as channel number or shunt resistance. Constructors validate

@@ -25,6 +25,12 @@ from eqe.instruments import (
 from tests.support.lockin import FakeLockInAmplifier
 
 CONFIG = """
+[instruments.lamp]
+driver = "virtual_dp800"
+mode = "virtual"
+[instruments.lamp.settings]
+voltage_limit = 5
+
 [experiment]
 output_directory = "out"
 reference_measurement_directory = "out"
@@ -70,8 +76,6 @@ default = 80
 minimum = 1
 maximum = 200
 
-[experiment.settings.led_drivers.lamp]
-voltage_limit = 5
 [experiment.settings.led_drivers.lamp.current]
 default = 0
 minimum = 0
@@ -721,9 +725,10 @@ class ExperimentRunnerTests:
         """
         self.config_path.write_text(
             CONFIG.replace(
-                "[experiment.settings.chopper.frequency]",
-                '[experiment.settings.chopper]\nblade = "slow"\n\n'
-                "[experiment.settings.chopper.frequency]",
+                "[experiment]\n",
+                '[instruments.chopper]\ndriver = "virtual_thorlabs_mc2000b"\n'
+                'mode = "virtual"\n[instruments.chopper.settings]\nblade = "slow"\n\n'
+                "[experiment]\n",
             ),
             encoding="utf-8",
         )
@@ -781,6 +786,33 @@ class ExperimentRunnerTests:
             ("frequency", 40),
             ("enabled", True),
         ]
+
+    def test_unsupported_instrument_setting_fails_before_storage(self) -> None:
+        """Every fixed instrument setting is validated before any output or file."""
+        self.config_path.write_text(
+            CONFIG.replace(
+                "voltage_limit = 5\n", "voltage_limit = 5\nbrightness = 1\n"
+            ),
+            encoding="utf-8",
+        )
+        config = load_experiment_config(self.config_path)
+        with pytest.raises(ValueError, match="does not support brightness"):
+            run_experiment(
+                self.instruments, config, self.request(Device("device", 1, "A"))
+            )
+        assert not config.output_directory.exists()
+        assert self.led.events == []
+
+    def test_lit_led_requires_a_configured_voltage_limit(self) -> None:
+        """A nonzero LED current needs instruments.NAME.settings.voltage_limit."""
+        self.config_path.write_text(
+            CONFIG.replace("voltage_limit = 5\n", ""), encoding="utf-8"
+        )
+        config = load_experiment_config(self.config_path)
+        request = self.request(Device("device", 1, "A"), led_currents={"lamp": 0.01})
+        with pytest.raises(ValueError, match="instruments.lamp.settings"):
+            run_experiment(self.instruments, config, request)
+        assert not config.output_directory.exists()
 
     def test_missing_physical_pixel_fails_before_selection_or_storage(self) -> None:
         """Reject an incomplete physical address before creating scan data."""

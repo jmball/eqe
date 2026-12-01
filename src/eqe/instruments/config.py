@@ -53,12 +53,18 @@ class InstrumentConfig:
         Driver-specific construction properties.
     resource : str or None, optional
         Name of the shared resource borrowed by this instrument, if any.
+    settings : Mapping[str, object], optional
+        Fixed settings describing this installation, such as wiring-dependent
+        inputs or a fitted chopper blade, keyed by adapter attribute name. They
+        are written after connecting, in the order given, by
+        eqe.instruments.settings.apply_settings. Default: none.
     """
 
     driver: str
     mode: Mode
     properties: Mapping[str, object]
     resource: str | None = None
+    settings: Mapping[str, object] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -209,6 +215,34 @@ def _properties(value: object, name: str) -> Mapping[str, object]:
     return MappingProxyType(dict(table))
 
 
+def _settings(value: object, name: str) -> Mapping[str, object]:
+    """Copy an instrument settings table of scalar values into an immutable mapping.
+
+    Parameters
+    ----------
+    value : object
+        Candidate settings table.
+    name : str
+        Context name used in errors.
+
+    Returns
+    -------
+    Mapping[str, object]
+        Read-only copy preserving the configured order.
+
+    Raises
+    ------
+    TypeError
+        If the value is not a string-keyed mapping of strings, booleans, or
+        numbers.
+    """
+    table = _mapping(value, name)
+    for key, item in table.items():
+        if not isinstance(item, (str, bool, int, float)):
+            raise TypeError(f"{name}.{key} must be a string, boolean, or number")
+    return MappingProxyType(dict(table))
+
+
 def parse_config(data: Mapping[str, object]) -> SystemConfig:
     """Validate a decoded configuration mapping and return immutable models.
 
@@ -258,7 +292,7 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
         entry = _table_fields(
             raw,
             f"instruments.{name}",
-            {"driver", "mode", "properties", "resource"},
+            {"driver", "mode", "properties", "resource", "settings"},
         )
         if "mode" not in entry:
             raise ValueError(f"instruments.{name} is missing required key 'mode'")
@@ -295,6 +329,7 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
             mode,
             _properties(entry.get("properties", {}), f"instruments.{name}.properties"),
             resource,
+            _settings(entry.get("settings", {}), f"instruments.{name}.settings"),
         )
 
     roles, led_driver_names = _infer_roles(instruments)

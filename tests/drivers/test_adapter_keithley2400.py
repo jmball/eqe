@@ -21,6 +21,7 @@ WRITES = (
     "current_compliance",
     "remote_sense",
     "sense_current_auto_range",
+    "current_range_synchronized",
     "sense_current_range",
 )
 CALLS = ("wait_complete", "check_errors")
@@ -99,9 +100,16 @@ def test_initialization_configures_source_without_compliance_write(adapter, reso
         ("output_off_mode", "HIMP"),
         ("source_function", "VOLT"),
         ("source_voltage_mode", "FIX"),
+        ("sense_current_auto_range", False),
+        ("current_range_synchronized", True),
         *BARRIER,
     ]
     assert not adapter.bias_enabled
+    info = adapter.attributes["current_compliance"]
+    assert (info.minimum, info.maximum) == (
+        resource.driver.current_compliance_minimum,
+        resource.driver.current_compliance_maximum,
+    )
 
 
 def test_initialize_refuses_to_reconfigure_an_enabled_output(adapter, resource):
@@ -145,45 +153,52 @@ def test_bias_requires_fixed_voltage_source(adapter, resource):
     assert history == []
 
 
-def test_current_range_disables_autorange_then_reads_native_range(adapter, resource):
-    """Fix the measurement range without touching source controls."""
+def test_compliance_selects_a_fixed_range_containing_it(adapter, resource):
+    """Range first (autorange off), then compliance, without touching the source."""
+    resource.connect()
+    adapter.initialize()
     history = record(resource)
-    adapter.current_range = 0.005
+    adapter.current_compliance = 0.005
     assert history == [
         ("sense_current_auto_range", False),
         ("sense_current_range", 0.005),
+        ("current_compliance", 0.005),
         *BARRIER,
     ]
-    # The instrument selects a supported range at least as large as requested.
-    assert adapter.current_range == resource.driver.sense_current_range
-    assert adapter.current_range >= 0.005
+    assert adapter.current_compliance == 0.005
+    # The 10 mA range is the smallest containing 5 mA; it reads 5% over nominal.
+    assert adapter.current_range == pytest.approx(0.0105)
     assert not resource.driver.sense_current_auto_range
+    assert resource.driver.current_range_synchronized
     assert resource.driver.source_voltage_level == 0.0
     assert not resource.driver.output_enabled
 
 
-@pytest.mark.parametrize("name", ["current_range", "current_compliance"])
-@pytest.mark.parametrize("value", [0, -1, float("inf"), float("nan"), True])
-def test_current_settings_reject_invalid_values_before_io(
-    adapter, resource, name, value
-):
-    """Nonpositive, nonfinite, and boolean requests perform no I/O."""
+def test_current_range_is_read_only(adapter, resource):
+    """The range follows the compliance and cannot be assigned directly."""
+    resource.connect()
+    with pytest.raises(AttributeError, match="read-only"):
+        adapter.current_range = 0.01
+    with pytest.raises(RuntimeError, match="disconnected"):
+        resource.disconnect()
+        _ = adapter.current_range
+
+
+@pytest.mark.parametrize("value", [0, -1, float("inf"), float("nan"), True, 2.0])
+def test_compliance_rejects_invalid_values_before_io(adapter, resource, value):
+    """Out-of-limit, nonpositive, nonfinite, and boolean requests perform no I/O."""
+    resource.connect()
+    adapter.initialize()
     history = record(resource)
     with pytest.raises((TypeError, ValueError)):
-        setattr(adapter, name, value)
+        adapter.current_compliance = value
     assert history == []
 
 
-def test_current_range_requires_connection(adapter):
-    """Range access is hardware backed and never queues a disconnected write."""
-    with pytest.raises(RuntimeError, match="disconnected"):
-        _ = adapter.current_range
-    with pytest.raises(RuntimeError, match="disconnected"):
-        adapter.current_range = 0.01
-
-
-def test_current_range_propagates_native_write_failure(adapter, resource):
-    """Native range programming errors propagate to the caller."""
+def test_compliance_propagates_native_range_failure(adapter, resource):
+    """A native range rejection stops before the compliance is written."""
+    resource.connect()
+    adapter.initialize()
     history = record(resource)
     driver_type = type(resource.driver)
 
@@ -204,19 +219,26 @@ def test_current_range_propagates_native_write_failure(adapter, resource):
         patch.object(driver_type, "sense_current_range", rejecting),
         pytest.raises(RuntimeError, match="range rejected"),
     ):
-        adapter.current_range = 0.02
+        adapter.current_compliance = 0.02
     assert history == [("sense_current_auto_range", False)]
 
 
-def test_current_range_verifies_autorange_was_disabled(adapter, resource):
-    """A driver that leaves autoranging on is reported as an error."""
+@pytest.mark.parametrize(
+    ("name", "stuck", "message"),
+    [
+        ("sense_current_auto_range", True, "autoranging remained enabled"),
+        ("current_range_synchronized", False, "synchronization is off"),
+    ],
+)
+def test_fixed_range_conditions_are_verified(adapter, resource, name, stuck, message):
+    """Initialization and compliance changes fail if the range is not fixed."""
     resource.connect()
-    sticky = property(lambda driver: True, lambda driver, value: None)
+    ignored = property(lambda driver: stuck, lambda driver, value: None)
     with (
-        patch.object(type(resource.driver), "sense_current_auto_range", sticky),
-        pytest.raises(RuntimeError, match="autoranging remained enabled"),
+        patch.object(type(resource.driver), name, ignored),
+        pytest.raises(RuntimeError, match=message),
     ):
-        adapter.current_range = 0.02
+        adapter.initialize()
 
 
 def test_cleanup_zeroes_bias_then_selects_himp_and_disables(adapter, resource):
@@ -260,14 +282,6 @@ def test_remote_sense_is_independent_and_waited(adapter, resource):
     adapter.remote_sense = True
     assert adapter.remote_sense
     assert history == [("remote_sense", True), *BARRIER]
-
-
-def test_current_compliance_is_an_explicit_writable_setting(adapter, resource):
-    """Compliance reads native state and writes explicitly with a barrier."""
-    history = record(resource)
-    adapter.current_compliance = 0.01
-    assert adapter.current_compliance == 0.01
-    assert history == [("current_compliance", 0.01), *BARRIER]
 
 
 def test_current_compliance_write_requires_connection(adapter):

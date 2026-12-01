@@ -118,6 +118,9 @@ class VirtualCLITests:
             metadata = json.loads((directory / "metadata.json").read_text())
             assert metadata["status"] == "complete"
             assert metadata["format_version"] == 2
+            # The compliance default selects the Keithley's 10 mA range.
+            assert math.isclose(metadata["converter_current_range_a"], 0.0105)
+            assert metadata["instrument_settings"]["chopper"]["blade"] == "MC1F10HP"
             assert "sample_name" in metadata
             assert "device_number" in metadata
             assert "slot" in metadata
@@ -182,16 +185,14 @@ class VirtualCLITests:
             assert "extends" not in resolved
             assert (
                 resolved["experiment"]["settings"]["current_to_voltage_converter"][
-                    "current_range"
-                ]
+                    "current_compliance"
+                ]["default"]
                 == 0.01
             )
             assert "roles" not in resolved
             assert resolved["resources"]["lock_in"]["driver"] == "virtual_sr830"
             assert (
-                resolved["experiment"]["settings"]["lock_in_amplifier"][
-                    "auto_range_mode"
-                ]
+                resolved["instruments"]["lock_in"]["settings"]["auto_range_mode"]
                 == "custom"
             )
         copied_reference = dut / "references" / reference.name

@@ -4,7 +4,6 @@ import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from enum import Enum
 from math import isclose, isfinite
 from pathlib import Path
 from typing import Any
@@ -12,6 +11,16 @@ from typing import Any
 from ..instruments.assembly import Instruments
 from ..instruments.base import Instrument
 from ..instruments.filters import RCFilter
+from ..instruments.settings import (
+    apply_setting as _assign,
+)
+from ..instruments.settings import (
+    apply_settings,
+    validate_settings,
+)
+from ..instruments.settings import (
+    validate_setting as _setting,
+)
 from .config import Device, ExperimentConfig, ScanRequest, resolve_request
 from .reference import (
     load_reference_detector_eqe,
@@ -28,6 +37,44 @@ from .storage import (
 )
 
 PointCallback = Callable[[Mapping[str, object], Path, Path], None]
+
+# Optional converter runtime settings, applied after its fixed settings.
+CONVERTER_RUNTIME_SETTINGS = ("current_compliance",)
+
+
+def _named_adapters(instruments: Instruments) -> dict[str, Instrument]:
+    """Return every assembled adapter, including selected LEDs, by name.
+
+    Parameters
+    ----------
+    instruments : Instruments
+        Assembled adapters.
+
+    Returns
+    -------
+    dict
+        Adapters keyed by instrument name, in assembly order.
+    """
+    return {**instruments.adapters, **instruments.led_drivers}
+
+
+def _fixed_settings(config: ExperimentConfig, name: str) -> Mapping[str, object]:
+    """Return an assembled instrument's configured fixed settings.
+
+    Parameters
+    ----------
+    config : ExperimentConfig
+        Installation configuration.
+    name : str
+        Instrument name, as used for adapters.
+
+    Returns
+    -------
+    Mapping[str, object]
+        Settings in application order; empty for unconfigured instruments.
+    """
+    instrument = config.system.instruments.get(name)
+    return {} if instrument is None else instrument.settings
 
 
 @dataclass(frozen=True)
@@ -47,51 +94,6 @@ class ScanResult:
     directory: Path
     summary_file: Path
     rows: tuple[dict[str, object], ...]
-
-
-def _setting(instrument: Instrument, name: str, value: object) -> object:
-    """Validate a supported setting without writing hardware.
-
-    Parameters
-    ----------
-    instrument : Instrument
-        Adapter whose published metadata describes the setting.
-    name : str
-        Property name.
-    value : object
-        Requested value; enum strings are converted to the declared enum.
-
-    Returns
-    -------
-    object
-        Validated native Python setting value.
-    """
-    if name not in instrument.attributes:
-        raise ValueError(f"{instrument.name} does not support {name}")
-    info = instrument.attributes[name]
-    if issubclass(info.dtype, Enum) and isinstance(value, str):
-        value = info.dtype(value)
-    info.validate(value)
-    if not info.writable and getattr(instrument, name) != value:
-        raise ValueError(f"{instrument.name}.{name} is fixed and differs from {value}")
-    return value
-
-
-def _assign(instrument: Instrument, name: str, value: object) -> None:
-    """Write a validated property, accepting an equal fixed read-only value.
-
-    Parameters
-    ----------
-    instrument : Instrument
-        Connected adapter.
-    name : str
-        Supported property name.
-    value : object
-        Requested value in property units.
-    """
-    value = _setting(instrument, name, value)
-    if instrument.attributes[name].writable:
-        setattr(instrument, name, value)
 
 
 def _optional(instrument: Instrument, name: str, value: object) -> None:
@@ -164,7 +166,9 @@ def _validate_hardware(
         or current_to_voltage_converter is None
     ):
         raise ValueError("EQE requires a lock-in, monochromator, and current converter")
-    for wavelength in (*wavelengths, config.default_wavelength):
+    for name, adapter in _named_adapters(instruments).items():
+        validate_settings(adapter, _fixed_settings(config, name))
+    for wavelength in (*wavelengths, monochromator.alignment_wavelength):
         _setting(monochromator, "wavelength", wavelength)
     _setting(lock_in_amplifier, "sample_rate", settings["sample_rate"])
     duration = settings["duration"]
@@ -180,10 +184,9 @@ def _validate_hardware(
         "low_pass_filter",
         RCFilter(settings["time_constant"], settings["filter_order"]),
     )
-    for name, value in config.lock_in_amplifier_settings.items():
-        _setting(lock_in_amplifier, name, value)
-    for name, value in config.current_to_voltage_converter_settings.items():
-        _setting(current_to_voltage_converter, name, value)
+    for name in CONVERTER_RUNTIME_SETTINGS:
+        if name in settings:
+            _setting(current_to_voltage_converter, name, settings[name])
     if "gain" not in current_to_voltage_converter.attributes:
         raise ValueError("Current converter must expose conversion gain")
     gain = current_to_voltage_converter.gain
@@ -200,21 +203,22 @@ def _validate_hardware(
         )
     for name, led in instruments.led_drivers.items():
         _setting(led, "current", led_currents[name])
-        _setting(led, "voltage_limit", config.led_drivers[name].voltage_limit)
         _setting(led, "enabled", bool(led_currents[name] > 0))
-        for protection in ("overvoltage_limit", "overcurrent_limit"):
-            threshold = getattr(config.led_drivers[name], protection)
-            if threshold is not None:
-                _setting(led, protection, threshold)
-        if led_currents[name] > 0 and config.led_drivers[name].voltage_limit <= 0:
-            raise ValueError(f"LED {name} requires a positive fixed voltage limit")
+        voltage_limit = _fixed_settings(config, name).get("voltage_limit")
+        if led_currents[name] > 0 and (
+            isinstance(voltage_limit, bool)
+            or not isinstance(voltage_limit, (int, float))
+            or voltage_limit <= 0
+        ):
+            raise ValueError(
+                f"LED {name} requires a positive voltage_limit in "
+                f"instruments.{name}.settings"
+            )
     chopper = instruments.chopper
     if chopper is not None:
-        for name, value in config.chopper_settings.items():
-            _setting(chopper, name, value)
         # Limits can depend on setup settings (such as a blade) not yet written.
         chopper.validate_frequency(
-            settings["chopper_frequency"], config.chopper_settings
+            settings["chopper_frequency"], config.instrument_settings("chopper")
         )
 
 
@@ -313,6 +317,10 @@ def _scan(
         "settings": dict(settings),
         "requested_settings": dict(requested_settings),
         "led_currents_a": dict(led_currents),
+        "instrument_settings": {
+            name: dict(_fixed_settings(config, name))
+            for name in _named_adapters(instruments)
+        },
         "references": {name: dict(ref.metadata) for name, ref in references.items()},
         "reference_copies": {
             name: f"references/{ref.directory.name}" for name, ref in references.items()
@@ -338,27 +346,30 @@ def _scan(
         elif device.slot is not None:
             raise ValueError("A selection was requested without a device selector")
 
-        for name, value in config.lock_in_amplifier_settings.items():
-            _assign(lock_in_amplifier, name, value)
-        for name, value in config.current_to_voltage_converter_settings.items():
-            _assign(current_to_voltage_converter, name, value)
+        # Fixed installation settings, in configured order. Outputs are off, and
+        # the chopper is stopped first because its blade and reference modes
+        # change only while stopped.
+        for name, adapter in _named_adapters(instruments).items():
+            fixed = _fixed_settings(config, name)
+            if fixed and adapter is instruments.chopper:
+                _optional(adapter, "enabled", False)
+            apply_settings(adapter, fixed)
+        for name in CONVERTER_RUNTIME_SETTINGS:
+            if name in settings:
+                _assign(current_to_voltage_converter, name, settings[name])
+        if "current_range" in current_to_voltage_converter.attributes:
+            # Optional adapter attribute: the fixed measurement range in A.
+            metadata["converter_current_range_a"] = getattr(
+                current_to_voltage_converter, "current_range"
+            )
         lock_in_amplifier.low_pass_filter = RCFilter(
             settings["time_constant"], settings["filter_order"]
         )
         lock_in_amplifier.sample_rate = settings["sample_rate"]
         if instruments.chopper is not None:
-            if config.chopper_settings:
-                _optional(instruments.chopper, "enabled", False)
-                for name, value in config.chopper_settings.items():
-                    _assign(instruments.chopper, name, value)
             _assign(instruments.chopper, "frequency", settings["chopper_frequency"])
             _optional(instruments.chopper, "enabled", True)
         for name, led in instruments.led_drivers.items():
-            for protection in ("overvoltage_limit", "overcurrent_limit"):
-                threshold = getattr(config.led_drivers[name], protection)
-                if threshold is not None:
-                    _assign(led, protection, threshold)
-            _assign(led, "voltage_limit", config.led_drivers[name].voltage_limit)
             _assign(led, "current", led_currents[name])
         if "bias" in current_to_voltage_converter.attributes:
             _assign(current_to_voltage_converter, "bias", settings["bias"])
@@ -445,7 +456,7 @@ def _scan(
         except BaseException as error:
             failures.append(error)
         try:
-            monochromator.wavelength = config.default_wavelength
+            monochromator.wavelength = monochromator.alignment_wavelength
         except BaseException as error:
             failures.append(error)
         metadata["finished_at"] = datetime.now(UTC).isoformat()

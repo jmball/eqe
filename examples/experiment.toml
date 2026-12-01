@@ -60,6 +60,12 @@ port = 23  # Default 23; may be omitted to use it.
 timeout = 5.0  # Default 5 seconds; applies to native socket communication.
 max_response_bytes = 2048  # Default 2048; native response-size limit.
 
+# Each instrument has two installation tables. properties are constructor
+# inputs, fixed when the adapter is built. settings are fixed values describing
+# this installation (wiring, fitted parts, ratings); they are written after
+# connecting, in the order listed, for scans and alignment commands alike.
+# Values that vary between measurements belong under experiment.settings.
+
 [instruments.monochromator]
 mode = "hardware"
 resource = "monochromator"
@@ -69,6 +75,9 @@ grating_thresholds = []  # Default empty: always use grating position 1.
 # Confirm the installed wheel before measurement. Default empty thresholds
 # select filter position 1 throughout; omit only when that is intended.
 filter_thresholds = [370.0, 640.0, 715.0, 765.0]
+# Wavelength in nm used after every scan and by the monochromator alignment
+# command. Default 550 nm; may be omitted to use it.
+alignment_wavelength = 550.0
 
 [instruments.lock_in]
 mode = "hardware"
@@ -76,24 +85,54 @@ resource = "lock_in"
 [instruments.lock_in.properties]
 max_record_samples = 16383
 # Default omitted: use the hardware capacity alone (16383 pairs on the SR830).
+[instruments.lock_in.settings]
+# Input wiring: differential (A-B) or single_ended (A); floating or grounded shield.
+input_mode = "differential"
+input_grounding = "floating"
+input_coupling = "ac"  # Or "dc".
+# Reference wiring: the chopper's reference output drives the external input.
+reference_source = "external"
+reference_trigger = "TTL_RISING_EDGE"  # Or TTL_FALLING_EDGE, ZERO_CROSSING (sine).
+line_notch_filter = "BOTH"  # Mains environment: OFF, LINE, SECOND_HARMONIC, BOTH.
+harmonic = 1
+# Synchronous filtering applies only while the detection frequency (reference x
+# harmonic) is below 200 Hz; above that it is simply inactive, not an error.
+# Each acquisition records whether it was active.
+synchronous_filter_enabled = false
+# custom ranging settles at each candidate range and supports time constants
+# above 1 s; native Auto Gain requires time_constant <= 1 s. Adapter default native.
+auto_range_mode = "custom"
 
 [instruments.bias_light]
 mode = "hardware"
 resource = "led_supply"
 [instruments.bias_light.properties]
 channel = 1
+[instruments.bias_light.settings]
+# Protection trips (V, A) set above the normal limits, written first.
+overvoltage_limit = 5.5
+overcurrent_limit = 0.025
+voltage_limit = 5.0  # Fixed output voltage limit in V for this LED.
 
 [instruments.bias_light_2]
 mode = "hardware"
 resource = "led_supply"
 [instruments.bias_light_2.properties]
 channel = 2
+[instruments.bias_light_2.settings]
+overvoltage_limit = 5.5
+overcurrent_limit = 0.025
+voltage_limit = 5.0
 
 [instruments.bias_light_3]
 mode = "hardware"
 resource = "led_supply"
 [instruments.bias_light_3.properties]
 channel = 3
+[instruments.bias_light_3.settings]
+overvoltage_limit = 5.5
+overcurrent_limit = 0.025
+voltage_limit = 5.0
 
 [instruments.converter]
 mode = "hardware"
@@ -101,10 +140,19 @@ resource = "converter"
 [instruments.converter.properties]
 # Illustrative values; verify the external shunt and DUT limits.
 shunt_resistance = 1000.0
+[instruments.converter.settings]
+remote_sense = true  # Four-wire sensing; set false for two-wire installations.
+# The adapter always fixes the current range (autoranging off) and keeps it on
+# the compliance range; see experiment.settings.current_to_voltage_converter.
 
 [instruments.chopper]
 mode = "hardware"
 resource = "chopper"
+[instruments.chopper.settings]
+# The fitted blade and reference cabling. Written with the motor stopped.
+blade = "MC1F10HP"
+reference_input_mode = "internal_outer"
+reference_output_mode = "inner"
 
 [instruments.device_selector]
 mode = "hardware"
@@ -151,26 +199,8 @@ start_nm = 1100.0
 stop_nm = 1500.0
 reference_detector = "ref_ge"
 
-[experiment.settings.lock_in_amplifier]
-input_mode = "differential"
-input_coupling = "ac"
-input_grounding = "floating"
-reference_source = "external"
-reference_trigger = "TTL_RISING_EDGE"
-line_notch_filter = "BOTH"
-auto_range_mode = "custom"  # Adapter default native; custom must be explicit.
-harmonic = 1
-synchronous_filter_enabled = false
-# Alternatives: replace the active setting above rather than defining it twice.
-# input_mode = "single_ended"  # Use input A instead of A minus B.
-# input_coupling = "dc"
-# input_grounding = "grounded"
-# reference_trigger = "ZERO_CROSSING"  # Sine reference.
-# reference_trigger = "TTL_FALLING_EDGE"
-# line_notch_filter = "OFF"  # Also LINE or SECOND_HARMONIC.
-# synchronous_filter_enabled = true  # Native frequency gating still applies.
-# auto_range_mode = "native"  # Native Auto Gain requires time_constant <= 1 s.
-# Custom mode supports longer time constants and settles at each range candidate.
+# Runtime settings only: each has a default plus limits or choices, and can be
+# overridden for a run (CLI options, ScanRequest.settings).
 
 [experiment.settings.lock_in_amplifier.time_constant]
 # Seconds. Only these SR830 values are supported, not values between them.
@@ -213,23 +243,18 @@ maximum = 100.0
 # Alternative: replace the manual default with 0.0 to skip settling.
 # With auto_settle true, the adapter recommendation is used instead of this value.
 
-[experiment.settings.current_to_voltage_converter]
-# Current measurement range in A; assignment explicitly disables autoranging.
-# Source current_compliance is a writable experiment setting separate from range.
-# The Keithley may round to a supported range; the adapter getter reads it back.
-# Omission leaves the existing range/autorange state, so keep this explicit.
-current_range = 0.01
-current_compliance = 0.01  # Source current limit in A; separate from measurement range.
-remote_sense = true
-# Set false for two-wire installations.
+[experiment.settings.current_to_voltage_converter.current_compliance]
+# Source current limit in A while biasing. It also selects the fixed current
+# measurement range: the smallest Keithley range containing it (10 mA -> the
+# 10 mA range, reading 0.0105 A full scale). Bounds are the 2400's limits.
+default = 0.01
+minimum = 0.00000001
+maximum = 1.05
 
 [experiment.settings.current_to_voltage_converter.bias]
 default = 0.0
 minimum = -1.0
 maximum = 1.0
-
-[experiment.settings.monochromator]
-default_wavelength = 550.0  # Default 550 nm; may be omitted to use it.
 
 [experiment.settings.monochromator.start_nm]
 default = 500.0
@@ -246,11 +271,6 @@ default = 1.0
 minimum = 0.1
 maximum = 1200.0
 
-[experiment.settings.chopper]
-blade = "MC1F10HP"
-reference_input_mode = "internal_outer"
-reference_output_mode = "inner"
-
 [experiment.settings.chopper.frequency]
 # Hz. These limits apply first; scans and chopper start also check the value
 # against the configured blade's range before writing anything.
@@ -258,28 +278,16 @@ default = 137.0
 minimum = 20.0
 maximum = 1000.0
 
-[experiment.settings.led_drivers.bias_light]
-voltage_limit = 5.0
-overvoltage_limit = 5.5  # Protection trip threshold in V, above normal limit.
-overcurrent_limit = 0.025  # Protection trip threshold in A, above normal maximum.
 [experiment.settings.led_drivers.bias_light.current]
 default = 0.0
 minimum = 0.0
 maximum = 0.02
 
-[experiment.settings.led_drivers.bias_light_2]
-voltage_limit = 5.0
-overvoltage_limit = 5.5
-overcurrent_limit = 0.025
 [experiment.settings.led_drivers.bias_light_2.current]
 default = 0.0
 minimum = 0.0
 maximum = 0.02
 
-[experiment.settings.led_drivers.bias_light_3]
-voltage_limit = 5.0
-overvoltage_limit = 5.5
-overcurrent_limit = 0.025
 [experiment.settings.led_drivers.bias_light_3.current]
 default = 0.0
 minimum = 0.0

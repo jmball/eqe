@@ -303,6 +303,12 @@ class InstalledDriverTests:
                 return "VOLT"
             if command == ":SOUR:VOLT:MODE?":
                 return "FIX"
+            if command == ":SENS:CURR:PROT:RSYN?":
+                return "1"
+            if command == ":SENS:CURR:PROT? MIN":
+                return "1E-8"
+            if command == ":SENS:CURR:PROT? MAX":
+                return "1.05"
             return "0,No error"
 
         visa = FakeVisa(response)
@@ -312,17 +318,24 @@ class InstalledDriverTests:
         resource.connect()
         adapter = Keithley2400Converter("smu", resource, shunt_resistance=100)
         adapter.initialize()
+        writes = [command for kind, command in visa.commands if kind == "write"]
+        assert ":SENS:CURR:RANG:AUTO OFF" in writes
+        assert ":SENS:CURR:PROT:RSYN ON" in writes
+        assert adapter.attributes["current_compliance"].maximum == 1.05
+        visa.commands.clear()
         adapter.current_compliance = 0.01
-        adapter.current_range = 0.01
         assert adapter.current_range == 0.0105
-        range_writes = [
+        writes = [
             command
             for kind, command in visa.commands
-            if kind == "write" and command.startswith(":SENS:CURR:RANG")
+            if kind == "write" and command.startswith(":SENS:CURR:")
         ]
-        assert range_writes[0] == ":SENS:CURR:RANG:AUTO OFF"
-        assert range_writes[1].startswith(":SENS:CURR:RANG ")
-        assert float(range_writes[1].split()[-1]) == 0.01
+        # Range first: compliance below 0.1% of the present range is rejected.
+        assert writes[0] == ":SENS:CURR:RANG:AUTO OFF"
+        assert writes[1].startswith(":SENS:CURR:RANG ")
+        assert float(writes[1].split()[-1]) == 0.01
+        assert writes[2].startswith(":SENS:CURR:PROT ")
+        assert float(writes[2].split()[-1]) == 0.01
         adapter.bias = 0.5
         assert any(
             command.startswith(":SOUR:VOLT:LEV ") for _, command in visa.commands
