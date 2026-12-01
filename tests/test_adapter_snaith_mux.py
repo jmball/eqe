@@ -144,8 +144,8 @@ class SnaithMuxTests(unittest.TestCase):
             "B": {"1": ["C", 3]},
         }
         mux = SnaithMuxDeviceSelector("mux", self.resource, mapping=mapping)
-        sample_mapping = cast(dict[str, object], mapping["A"])
-        cast(list[object], sample_mapping["1"])[1] = 2
+        slot_mapping = cast(dict[str, object], mapping["A"])
+        cast(list[object], slot_mapping["1"])[1] = 2
         with self.assertRaises(TypeError):
             cast(dict[int, tuple[str, int]], mux._mapping["A"])[1] = ("A", 2)
         self.assertEqual(mux._mapping["A"][1], ("A", 1))

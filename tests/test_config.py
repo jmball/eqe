@@ -11,8 +11,8 @@ from eqe.instruments.config import Mode, load_config, parse_config, validate_fie
 class ParseConfigTests(unittest.TestCase):
     """Checks configuration parsing and reference validation."""
 
-    def test_parses_roles_resources_and_modes(self):
-        """Parse instrument modes, roles, and resource properties into immutable configuration."""
+    def test_infers_roles_resources_and_modes(self):
+        """Infer role names from active drivers and retain immutable properties."""
         config = parse_config(
             {
                 "resources": {
@@ -24,23 +24,26 @@ class ParseConfigTests(unittest.TestCase):
                 },
                 "instruments": {
                     "lockin_a": {
-                        "driver": "sr830",
+                        "driver": "srs_sr830",
                         "mode": "hardware",
                         "resource": "controller",
                     },
                     "converter_a": {
-                        "driver": "passive",
+                        "driver": "keithley_2400",
                         "mode": "virtual",
                     },
-                },
-                "roles": {
-                    "lock_in_amplifier": "lockin_a",
-                    "current_to_voltage_converter": "converter_a",
                 },
             }
         )
         self.assertEqual(config.instruments["lockin_a"].mode, Mode.HARDWARE)
         self.assertEqual(config.instruments["converter_a"].mode, Mode.VIRTUAL)
+        self.assertEqual(
+            config.roles,
+            {
+                "lock_in_amplifier": "lockin_a",
+                "current_to_voltage_converter": "converter_a",
+            },
+        )
         self.assertEqual(config.resources["controller"].properties["port"], 2)
         self.assertTrue(config.resources["controller"].reset)
         with self.assertRaises(TypeError):
@@ -60,7 +63,7 @@ class ParseConfigTests(unittest.TestCase):
         """Infer the resource driver for several logical instruments sharing one resource."""
         config = parse_config(
             {
-                "resources": {"controller": {"driver": "usb"}},
+                "resources": {"controller": {"driver": "rigol_dp800"}},
                 "instruments": {
                     f"led_{channel}": {
                         "mode": "hardware",
@@ -73,24 +76,24 @@ class ParseConfigTests(unittest.TestCase):
         )
         self.assertEqual(
             [config.instruments[f"led_{channel}"].driver for channel in (1, 2, 3)],
-            ["usb", "usb", "usb"],
+            ["rigol_dp800", "rigol_dp800", "rigol_dp800"],
         )
 
     def test_explicit_driver_overrides_resource_driver(self):
         """Keep an explicit adapter choice when it differs from the resource driver."""
         config = parse_config(
             {
-                "resources": {"controller": {"driver": "usb"}},
+                "resources": {"controller": {"driver": "rigol_dp800"}},
                 "instruments": {
                     "lockin": {
-                        "driver": "sr830",
+                        "driver": "srs_sr830",
                         "mode": "hardware",
                         "resource": "controller",
                     }
                 },
             }
         )
-        self.assertEqual(config.instruments["lockin"].driver, "sr830")
+        self.assertEqual(config.instruments["lockin"].driver, "srs_sr830")
 
     def test_driver_is_required_without_resource(self):
         """Require a driver when no resource can supply the default."""
@@ -104,36 +107,25 @@ class ParseConfigTests(unittest.TestCase):
                 {"instruments": {"x": {"mode": "hardware", "resource": "missing"}}}
             )
 
-    def test_parses_led_driver_collection_and_validates_references(self):
-        """Parse unique LED names separately from singular role assignments."""
+    def test_infers_led_driver_collection(self):
+        """Collect every active LED driver from its implementation ID."""
         config = parse_config(
             {
                 "instruments": {
-                    "blue": {"driver": "fake", "mode": "virtual"},
-                    "white": {"driver": "fake", "mode": "virtual"},
+                    "blue": {"driver": "rigol_dp800", "mode": "virtual"},
+                    "white": {"driver": "virtual_dp800", "mode": "virtual"},
+                    "inactive": {"driver": "fake", "mode": "disabled"},
                 },
-                "roles": {"led_drivers": ["blue", "white"]},
             }
         )
         self.assertEqual(config.led_driver_names, ("blue", "white"))
         self.assertEqual(config.roles, {})
-        with self.assertRaisesRegex(ValueError, "unique"):
-            parse_config(
-                {
-                    "instruments": {"blue": {"driver": "fake", "mode": "virtual"}},
-                    "roles": {"led_drivers": ["blue", "blue"]},
-                }
-            )
-        with self.assertRaisesRegex(ValueError, "unknown instrument"):
-            parse_config({"roles": {"led_drivers": ["missing"]}})
-        with self.assertRaisesRegex(TypeError, "list of instrument names"):
-            parse_config({"roles": {"led_drivers": "blue"}})
 
     def test_rejects_unknown_keys_and_roles(self):
         """Reject unknown configuration keys and role names."""
         with self.assertRaisesRegex(ValueError, "unknown keys"):
             parse_config({"surprise": {}})
-        with self.assertRaisesRegex(ValueError, "unknown role"):
+        with self.assertRaisesRegex(ValueError, "unknown keys.*roles"):
             parse_config({"roles": {"led": "blue"}})
 
     def test_rejects_unknown_references(self):
@@ -150,8 +142,20 @@ class ParseConfigTests(unittest.TestCase):
                     }
                 }
             )
-        with self.assertRaisesRegex(ValueError, "unknown instrument"):
-            parse_config({"roles": {"current_to_voltage_converter": "missing"}})
+        with self.assertRaisesRegex(ValueError, "unknown active driver"):
+            parse_config({"instruments": {"x": {"driver": "fake", "mode": "hardware"}}})
+
+    def test_rejects_ambiguous_singular_role(self):
+        """Identify both instruments when two active drivers imply one role."""
+        with self.assertRaisesRegex(ValueError, "first.*second"):
+            parse_config(
+                {
+                    "instruments": {
+                        "first": {"driver": "srs_sr830", "mode": "hardware"},
+                        "second": {"driver": "virtual_sr830", "mode": "virtual"},
+                    }
+                }
+            )
 
     def test_rejects_bad_types_and_modes(self):
         """Reject invalid field types, modes, reset values, and removed defaults."""
@@ -192,6 +196,34 @@ class ValidateFieldsTests(unittest.TestCase):
             validate_fields({"extra": 1}, {}, {})
         with self.assertRaises(TypeError):
             validate_fields({"count": True}, {}, {"count": int})
+
+
+class InheritedInstrumentConfigurationTests(unittest.TestCase):
+    """Exercise inheritance through the instrument-only public loader."""
+
+    def test_resource_override_changes_the_inferred_adapter_without_roles(self):
+        """Validate the merged data and infer its singular role without I/O."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "hardware.toml").write_text(
+                '[resources.controller]\ndriver = "srs_sr830"\n'
+                '[resources.controller.properties]\nresource_name = "physical"\n'
+                '[instruments.detector]\nresource = "controller"\nmode = "hardware"\n'
+            )
+            overlay = root / "virtual.toml"
+            overlay.write_text(
+                'extends = "hardware.toml"\n'
+                '[resources.controller]\ndriver = "virtual_sr830"\n'
+                '[resources.controller.properties]\nresource_name = "virtual"\n'
+                '[instruments.detector]\nmode = "virtual"\n'
+            )
+            config = load_config(overlay)
+            self.assertEqual(config.roles, {"lock_in_amplifier": "detector"})
+            self.assertEqual(config.instruments["detector"].driver, "virtual_sr830")
+            self.assertIs(config.instruments["detector"].mode, Mode.VIRTUAL)
+            self.assertEqual(
+                config.resources["controller"].properties["resource_name"], "virtual"
+            )
 
 
 if __name__ == "__main__":

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import csv
+import json
 import tempfile
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
+from unittest.mock import patch
 
-from eqe.experiment.config import ScanRequest, ScanTarget, load_experiment_config
+from eqe.experiment.config import Device, ScanRequest, load_experiment_config
 from eqe.experiment.run import run_experiment
 from eqe.instruments import (
     CurrentToVoltageConverter,
@@ -26,7 +28,7 @@ CONFIG = """
 output_directory = "out"
 reference_measurement_directory = "out"
 
-[experiment.settings.converter.bias]
+[experiment.settings.current_to_voltage_converter.bias]
 default = 0
 minimum = -1
 maximum = 1
@@ -42,23 +44,23 @@ maximum = 600
 default = 1
 minimum = 1
 maximum = 100
-[experiment.settings.lock_in.time_constant]
+[experiment.settings.lock_in_amplifier.time_constant]
 default = 0.1
 choices = [0.01, 0.1, 0.3]
-[experiment.settings.lock_in.filter_order]
+[experiment.settings.lock_in_amplifier.filter_order]
 default = 4
 minimum = 1
 maximum = 4
-[experiment.settings.lock_in.sample_rate]
+[experiment.settings.lock_in_amplifier.sample_rate]
 default = 16
 choices = [1, 16, 128, 512]
-[experiment.settings.lock_in.duration]
+[experiment.settings.lock_in_amplifier.duration]
 default = 0.25
 minimum = 0
 maximum = 2
-[experiment.settings.lock_in.auto_settle]
+[experiment.settings.lock_in_amplifier.auto_settle]
 default = true
-[experiment.settings.lock_in.settling_time_constants]
+[experiment.settings.lock_in_amplifier.settling_time_constants]
 default = 0
 minimum = 0
 maximum = 10
@@ -67,19 +69,21 @@ default = 80
 minimum = 1
 maximum = 200
 
-[experiment.settings.leds.lamp]
+[experiment.settings.led_drivers.lamp]
 voltage_limit = 5
-[experiment.settings.leds.lamp.current]
+[experiment.settings.led_drivers.lamp.current]
 default = 0
 minimum = 0
 maximum = 0.02
 
-[experiment.references.ref_a]
+[experiment.reference_detectors.ref_a]
+sample_name = "reference_sample"
+device_number = 1
 calibration_file = "calibration.csv"
 [[experiment.intervals]]
 start_nm = 500
 stop_nm = 600
-detector = "ref_a"
+reference_detector = "ref_a"
 """
 
 
@@ -359,7 +363,7 @@ class ExperimentRunnerTests(unittest.TestCase):
 
     def request(
         self,
-        *samples: ScanTarget,
+        *devices: Device,
         settings: Mapping[str, object] | None = None,
         led_currents: Mapping[str, float] | None = None,
     ) -> ScanRequest:
@@ -367,8 +371,8 @@ class ExperimentRunnerTests(unittest.TestCase):
 
         Parameters
         ----------
-        *samples : ScanTarget
-            Ordered sample names and configured slots for the invocation.
+        *devices : Device
+            Ordered device identities and configured slots for the invocation.
         settings : mapping of str to object or None, optional
             Runtime settings overrides.
         led_currents : mapping of str to float or None, optional
@@ -380,7 +384,7 @@ class ExperimentRunnerTests(unittest.TestCase):
             Request targeting the test output folder.
         """
         return ScanRequest(
-            tuple(samples),
+            tuple(devices),
             "run",
             settings={} if settings is None else settings,
             led_currents={} if led_currents is None else led_currents,
@@ -388,7 +392,7 @@ class ExperimentRunnerTests(unittest.TestCase):
 
     def seed_reference(self) -> None:
         """Create a completed reference scan covering the DUT test wavelengths."""
-        self.config.references["ref_a"].calibration_file.write_text(
+        self.config.reference_detectors["ref_a"].calibration_file.write_text(
             "wavelength_nm,eqe\n500,0.5\n501,0.5\n502,0.5\n",
             encoding="utf-8",
         )
@@ -396,20 +400,20 @@ class ExperimentRunnerTests(unittest.TestCase):
             self.instruments,
             self.config,
             self.request(
-                ScanTarget("ref_a", "A", 1),
+                Device("reference_sample", 1, "A"),
                 settings={"start_nm": 500, "stop_nm": 501, "step_nm": 1},
             ),
         )
 
     def test_reference_then_dut_calculates_eqe_and_saves_full_record(self) -> None:
         """Measure a reference and use it immediately for the following DUT."""
-        self.config.references["ref_a"].calibration_file.write_text(
+        self.config.reference_detectors["ref_a"].calibration_file.write_text(
             "wavelength_nm,eqe\n500,0.5\n", encoding="utf-8"
         )
         results = run_experiment(
             self.instruments,
             self.config,
-            self.request(ScanTarget("ref_a", "A", 1), ScanTarget("device", "A", 1)),
+            self.request(Device("reference_sample", 1, "A"), Device("device", 1, "B")),
         )
         self.assertEqual(len(results), 2)
         reference, dut = results
@@ -454,7 +458,7 @@ class ExperimentRunnerTests(unittest.TestCase):
             {"lamp": self.led},
         )
         request = self.request(
-            ScanTarget("device", "A", 1),
+            Device("device", 1, "A"),
             settings={"duration": 1.0},
             led_currents={"lamp": 0.01},
         )
@@ -477,7 +481,7 @@ class ExperimentRunnerTests(unittest.TestCase):
             raise RuntimeError("callback failed")
 
         request = self.request(
-            ScanTarget("device", "A", 1),
+            Device("device", 1, "A"),
             settings={"bias": 0.2, "start_nm": 500, "stop_nm": 501, "step_nm": 1},
             led_currents={"lamp": 0.01},
         )
@@ -501,7 +505,7 @@ class ExperimentRunnerTests(unittest.TestCase):
     ) -> None:
         """Check automatic settling and the explicit manual zero-wait override."""
         base = self.request(
-            ScanTarget("ref_a", "A", 1),
+            Device("reference_sample", 1, "A"),
             settings={"auto_settle": True, "settling_time_constants": 7},
         )
         run_experiment(self.instruments, self.config, base)
@@ -511,7 +515,7 @@ class ExperimentRunnerTests(unittest.TestCase):
             self.instruments,
             self.config,
             self.request(
-                ScanTarget("ref_a", "A", 1),
+                Device("reference_sample", 1, "A"),
                 settings={"auto_settle": False, "settling_time_constants": 0},
             ),
         )
@@ -522,7 +526,7 @@ class ExperimentRunnerTests(unittest.TestCase):
     ) -> None:
         """Autorange every point and retain a one-pair snapshot at zero duration."""
         request = self.request(
-            ScanTarget("ref_a", "A", 1),
+            Device("reference_sample", 1, "A"),
             settings={"start_nm": 500, "stop_nm": 502, "step_nm": 1, "duration": 0},
         )
         (result,) = run_experiment(self.instruments, self.config, request)
@@ -539,9 +543,7 @@ class ExperimentRunnerTests(unittest.TestCase):
         run_experiment(
             self.instruments,
             self.config,
-            self.request(
-                ScanTarget("device-one", "A", 1), ScanTarget("device-two", "A", 1)
-            ),
+            self.request(Device("device-one", 1, "A"), Device("device-two", 1, "B")),
         )
         bias = 0.0
         bias_enabled = False
@@ -577,7 +579,7 @@ class ExperimentRunnerTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "without a device selector"):
             run_experiment(
-                instruments, self.config, self.request(ScanTarget("device", "A", 1))
+                instruments, self.config, self.request(Device("device", 1, "A"))
             )
         self.assertFalse(self.config.output_directory.exists())
 
@@ -585,21 +587,21 @@ class ExperimentRunnerTests(unittest.TestCase):
         """Reject an incomplete physical address before creating scan data."""
         with self.assertRaises(ValueError):
             run_experiment(
-                self.instruments, self.config, self.request(ScanTarget("device", "A"))
+                self.instruments, self.config, self.request(Device("device", 0, "A"))
             )
         self.assertEqual(self.mux.events, [])
         self.assertFalse(self.config.output_directory.exists())
 
     def test_missing_reference_coverage_fails_before_output_enable(self) -> None:
         """Reject a reference without requested wavelength coverage safely."""
-        self.config.references["ref_a"].calibration_file.write_text(
+        self.config.reference_detectors["ref_a"].calibration_file.write_text(
             "wavelength_nm,eqe\n500,0.5\n501,0.5\n",
             encoding="utf-8",
         )
         run_experiment(
             self.instruments,
             self.config,
-            self.request(ScanTarget("ref_a", "A", 1)),
+            self.request(Device("reference_sample", 1, "A")),
         )
         self.events.clear()
         with self.assertRaisesRegex(ValueError, "does not cover 501 nm"):
@@ -607,7 +609,7 @@ class ExperimentRunnerTests(unittest.TestCase):
                 self.instruments,
                 self.config,
                 self.request(
-                    ScanTarget("device", "A", 1),
+                    Device("device", 1, "A"),
                     settings={"start_nm": 501, "stop_nm": 501},
                     led_currents={"lamp": 0.01},
                 ),
@@ -627,7 +629,7 @@ class ExperimentRunnerTests(unittest.TestCase):
                 self.instruments,
                 self.config,
                 self.request(
-                    ScanTarget("device", "A", 1),
+                    Device("device", 1, "A"),
                     settings={"bias": 0.2},
                     led_currents={"lamp": 0.01},
                 ),
@@ -637,6 +639,61 @@ class ExperimentRunnerTests(unittest.TestCase):
         self.assertEqual(self.converter.bias, 0.0)
         self.assertEqual(self.mono.wavelength, 550.0)
         self.assertIn(("enabled", False), self.events)
+
+    def test_inherited_configuration_provenance_uses_load_time_snapshots(self) -> None:
+        """Save resolved settings and exact source text even if inputs change later."""
+        base = self.root / "base.toml"
+        base.write_text(CONFIG, encoding="utf-8")
+        override = 'extends = "base.toml"\n[experiment.settings.current_to_voltage_converter.bias]\ndefault = 0.1\n'
+        self.config_path.write_text(override, encoding="utf-8")
+        self.config = load_experiment_config(self.config_path)
+        base.write_text("# changed after loading\n", encoding="utf-8")
+        self.config_path.write_text("# changed after loading\n", encoding="utf-8")
+        (result,) = run_experiment(
+            self.instruments,
+            self.config,
+            self.request(Device("reference_sample", 1, "A")),
+        )
+        originals = result.directory / "configuration-sources"
+        self.assertEqual((originals / "base.toml").read_text(), CONFIG)
+        self.assertEqual((originals / "experiment.toml").read_text(), override)
+        self.assertEqual(
+            (result.directory / "configuration.toml").read_text(), override
+        )
+        saved = json.loads(
+            (result.directory / "configuration.resolved.json").read_text()
+        )
+        self.assertNotIn("extends", saved)
+        self.assertEqual(
+            saved["experiment"]["settings"]["current_to_voltage_converter"]["bias"][
+                "default"
+            ],
+            0.1,
+        )
+
+    def test_two_devices_on_one_sample_have_distinct_scan_records(self) -> None:
+        """Keep device identities separate even when sample name and timestamp match."""
+        with patch(
+            "eqe.experiment.run.timestamp", return_value="20260101T000000000000Z"
+        ):
+            reference, first, second = run_experiment(
+                self.instruments,
+                self.config,
+                self.request(
+                    Device("reference_sample", 1, "A"),
+                    Device("sample", 1, "B"),
+                    Device("sample", 2, "B"),
+                ),
+            )
+        self.assertNotEqual(first.directory, second.directory)
+        self.assertTrue(reference.directory.name.endswith("_reference_sample_device_1"))
+        for number, result in ((1, first), (2, second)):
+            self.assertTrue(result.directory.name.endswith(f"_sample_device_{number}"))
+            metadata = json.loads((result.directory / "metadata.json").read_text())
+            self.assertEqual(metadata["sample_name"], "sample")
+            self.assertEqual(metadata["device_number"], number)
+            self.assertEqual(metadata["slot"], "B")
+            self.assertEqual(metadata["format_version"], 2)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,13 @@ class FakeChannel:
         self._current = 0.0
         self._voltage = 0.0
         self._enabled = False
+        self._ovp_value = 0.0
+        self._ocp_value = 0.0
+        self._ovp_enabled = False
+        self._ocp_enabled = False
+        self.ignore_ovp_enable = False
+        self.ignore_ocp_enable = False
+        self.fail_ovp_enable = False
 
     @property
     def current(self):
@@ -61,6 +68,46 @@ class FakeChannel:
         """Store output state and record the selected channel."""
         self._enabled = value
         self.driver.calls.append(("enabled", self.number, value))
+
+    @property
+    def ovp_value(self):
+        return self._ovp_value
+
+    @ovp_value.setter
+    def ovp_value(self, value):
+        self._ovp_value = value
+        self.driver.calls.append(("ovp_value", self.number, value))
+
+    @property
+    def ocp_value(self):
+        return self._ocp_value
+
+    @ocp_value.setter
+    def ocp_value(self, value):
+        self._ocp_value = value
+        self.driver.calls.append(("ocp_value", self.number, value))
+
+    @property
+    def ovp_enabled(self):
+        return self._ovp_enabled
+
+    @ovp_enabled.setter
+    def ovp_enabled(self, value):
+        self.driver.calls.append(("ovp_enabled", self.number, value))
+        if self.fail_ovp_enable:
+            raise OSError("SCPI failure")
+        if not self.ignore_ovp_enable:
+            self._ovp_enabled = value
+
+    @property
+    def ocp_enabled(self):
+        return self._ocp_enabled
+
+    @ocp_enabled.setter
+    def ocp_enabled(self, value):
+        self.driver.calls.append(("ocp_enabled", self.number, value))
+        if not self.ignore_ocp_enable:
+            self._ocp_enabled = value
 
 
 class FakeDP800:
@@ -174,6 +221,66 @@ class TestDP800LEDDriver(unittest.TestCase):
         assert_disconnected_write_rejected(
             self, lambda: setattr(led, "current", 0.1), self.driver.calls
         )
+
+    def test_protection_limits_set_threshold_then_enable_without_output(self):
+        """Protection applies per channel in threshold, then enable order."""
+        first = self.make_adapter("red", channel=1)
+        second = self.make_adapter("blue", channel=2)
+        self.resource.connect()
+        first.overvoltage_limit = 5.5
+        first.overcurrent_limit = 0.025
+        second.overvoltage_limit = 8.0
+        self.assertEqual(first.overvoltage_limit, 5.5)
+        self.assertEqual(first.overcurrent_limit, 0.025)
+        self.assertEqual(second.overvoltage_limit, 8.0)
+        self.assertEqual(
+            self.driver.calls,
+            [
+                ("ovp_value", 1, 5.5),
+                ("wait",),
+                ("ovp_enabled", 1, True),
+                ("wait",),
+                ("ocp_value", 1, 0.025),
+                ("wait",),
+                ("ocp_enabled", 1, True),
+                ("wait",),
+                ("ovp_value", 2, 8.0),
+                ("wait",),
+                ("ovp_enabled", 2, True),
+                ("wait",),
+            ],
+        )
+        self.assertFalse(self.driver.channels[1].output_enabled)
+        self.assertFalse(self.driver.channels[2].output_enabled)
+
+    def test_protection_rejects_invalid_and_disconnected_values_without_io(self):
+        """Invalid thresholds fail before access, and disconnected writes reject."""
+        led = self.make_adapter("red", channel=1)
+        for name in ("overvoltage_limit", "overcurrent_limit"):
+            for value in (0.0, -1.0, float("inf"), float("nan")):
+                with (
+                    self.subTest(attribute=name, value=value),
+                    self.assertRaises(ValueError),
+                ):
+                    setattr(led, name, value)
+        self.assertEqual(self.driver.calls, [])
+        assert_disconnected_write_rejected(
+            self, lambda: setattr(led, "overvoltage_limit", 5.5), self.driver.calls
+        )
+
+    def test_protection_enable_is_verified_and_native_errors_propagate(self):
+        """Ignored enable commands are detected and native failures propagate."""
+        led = self.make_adapter("red", channel=1)
+        self.resource.connect()
+        channel = self.driver.channels[1]
+        channel.ignore_ocp_enable = True
+        with self.assertRaisesRegex(RuntimeError, "did not enable"):
+            led.overcurrent_limit = 0.02
+        channel.ignore_ocp_enable = False
+
+        channel.fail_ovp_enable = True
+        with self.assertRaisesRegex(OSError, "SCPI failure"):
+            led.overvoltage_limit = 5.0
 
     def test_cleanup_disables_only_its_channel_and_skips_disconnected_resource(self):
         """Cleanup delegates channel-local disable and is harmless disconnected."""

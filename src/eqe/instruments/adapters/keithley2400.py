@@ -23,9 +23,12 @@ class Keithley2400Converter(CurrentToVoltageConverter):
     drop. The lock-in measures across the shunt. Gain is the configured effective
     resistance in ohms (V/A), including loading where relevant, not an SMU gain.
     The caller is responsible for wiring polarity and shunt frequency response.
-    Initialization requires the output off, selects fixed voltage sourcing and
-    high-impedance output-off behavior, and installs the current compliance.
-    It never enables bias or changes its programmed value.
+    Initialization requires the output off and selects fixed voltage sourcing
+    and high-impedance output-off behavior. It never enables bias or changes its
+    programmed value. Assign current_compliance and current_range explicitly
+    after connection before enabling bias; current_range also disables
+    measurement autoranging. The range is independent of the source current
+    limit.
 
     Parameters
     ----------
@@ -35,8 +38,6 @@ class Keithley2400Converter(CurrentToVoltageConverter):
         Borrowed resource containing an installed hardware or virtual Keithley driver.
     shunt_resistance : float
         Positive effective conversion resistance in ohms, fixed at construction.
-    current_compliance : float
-        Positive source current limit in amperes, applied during initialization.
     mode : Mode, optional
         Hardware implementation mode by default.
     """
@@ -47,11 +48,9 @@ class Keithley2400Converter(CurrentToVoltageConverter):
         resource: DriverResource[keithley2400 | virtual_keithley2400],
         *,
         shunt_resistance: float,
-        current_compliance: float,
         mode: Mode = Mode.HARDWARE,
     ):
         self._gain = positive_number(shunt_resistance, "shunt_resistance")
-        self._compliance = positive_number(current_compliance, "current_compliance")
         super().__init__(name, mode, resource=resource)
 
     @property
@@ -84,7 +83,31 @@ class Keithley2400Converter(CurrentToVoltageConverter):
         driver.output_off_mode = "HIMP"
         driver.source_function = "VOLT"
         driver.source_voltage_mode = "FIX"
-        driver.current_compliance = self._compliance
+        self._complete()
+
+    @instrument_attribute(float, unit="A")
+    def current_compliance(self) -> float:
+        """Return the native source current compliance in amperes.
+
+        Returns
+        -------
+        float
+            Configured current limit in amperes.
+        """
+        return self.resource.driver.current_compliance
+
+    @current_compliance.setter
+    def current_compliance(self, value: float) -> None:
+        """Set the positive finite source current limit while connected.
+
+        Parameters
+        ----------
+        value : float
+            Source current compliance in amperes.
+        """
+        requested = positive_number(value, "current_compliance")
+        driver = self.resource.driver
+        driver.current_compliance = requested
         self._complete()
 
     @instrument_attribute(float, unit="V/A")
@@ -97,6 +120,41 @@ class Keithley2400Converter(CurrentToVoltageConverter):
             Effective shunt resistance in volts per ampere.
         """
         return self._gain
+
+    @instrument_attribute(float, unit="A")
+    def current_range(self) -> float:
+        """Return the native fixed current measurement range in amperes.
+
+        The driver reports the actual supported range, which may differ from
+        the requested value after native range quantization.
+
+        Returns
+        -------
+        float
+            Actual current measurement range in amperes.
+        """
+        return self.resource.driver.sense_current_range
+
+    @current_range.setter
+    def current_range(self, value: float) -> None:
+        """Set a fixed current measurement range and disable autoranging.
+
+        Assigning this setting disables current autoranging, independently of
+        current compliance. The native driver may select a supported range
+        larger than the requested value.
+
+        Parameters
+        ----------
+        value : float
+            Positive finite requested measurement range in amperes.
+        """
+        requested = positive_number(value, "current_range")
+        driver = self.resource.driver
+        driver.sense_current_auto_range = False
+        driver.sense_current_range = requested
+        self._complete()
+        if driver.sense_current_auto_range:
+            raise RuntimeError("Keithley current autoranging remained enabled")
 
     @instrument_attribute(float, unit="V")
     def bias(self) -> float:

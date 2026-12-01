@@ -5,24 +5,22 @@
 `eqe` is a Python library for measuring external quantum efficiency with a
 lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 
-- `src/eqe/eqe.py` contains legacy instrument operations `set_wavelength`, `wait_for_lia_to_settle`, `measure`, and `scan`.
-- `src/eqe/instruments/` contains the new configuration, role interfaces,
+- `src/eqe/instruments/` contains configuration, role interfaces,
   attribute descriptors, explicit per-role factories, assembly, and
   session lifecycle. Resources own their connection-field validation; the shared
-  factory helper only selects/reuses compatible resources. It coexists with the legacy scan; native driver packages
-  are optional external dependencies. See `docs/instruments.md` and the recorded design plan.
+  factory helper only selects/reuses compatible resources. Native driver packages
+  are optional external dependencies. See `docs/instruments.md`.
 - `src/eqe/instruments/adapters/` contains optional concrete adapters for the
   Acton SP-2150, SRS SR830, Rigol DP800, Keithley 2400 with external shunt,
   Thorlabs MC2000B, and Snaith multiplexer. See
-  `docs/concrete-adapters.md`, `examples/hardware-instruments.toml`, and
-  `examples/device_selector.toml`; install
+  `docs/concrete-adapters.md` and `examples/experiment.toml`; install
   their driver packages with the `hardware` extra.
-- `src/eqe/__init__.py` re-exports the module and obtains the installed version
+- `src/eqe/__init__.py` obtains the installed version
   through `importlib.metadata`, falling back to `0.0.0`.
 - `src/eqe/experiment/` contains experiment request validation, reference
   selection/interpolation, incremental storage, and explicit scan sequencing.
-  See `docs/eqe-experiment.md` and `docs/eqe-experiment-plan.md`.
-- `examples/run_eqe.py` and `examples/experiment.toml` demonstrate real hardware
+  See `docs/eqe-experiment.md`.
+- `examples/experiment_cli.py` and `examples/experiment.toml` demonstrate real hardware
   scans and alignment actions. Do not run measurement/alignment commands without
   authorization; `--help` is hardware-free. Reference-detector CSV values in the
   example are illustrative and must be replaced before measurement.
@@ -35,13 +33,16 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   The example includes illustrative Si and Ge calibration CSVs and a third mux route.
 - `pyproject.toml` defines all package metadata, dependencies, the `src` layout,
   and the setuptools build backend. The package requires Python >=3.13.
-- `examples/example.py` and `examples/config.ini` illustrate an older hardware
-  workflow. They are not a test suite or a working reference for the current API.
-- `examples/instrument_setup.py` and `examples/instruments.toml` are the runnable,
-  hardware-free demonstration of the new API. `tests/` uses standard-library
-  unittest and fake instruments/resources; no live devices are needed.
-- `examples/lock_in_acquisition.py` demonstrates immutable RC filter settings,
-  snapshot and timed acquisition, and full-record JSON storage without hardware.
+- `examples/experiment.toml` and `examples/virtual-experiment.toml` are the only
+  TOML templates. They share instruments and experiment settings; resource
+  implementations, explicit adapter modes, and isolated output paths differ.
+  The virtual template extends the hardware template through
+  `src/eqe/configuration.py`. Tables merge recursively; arrays/scalars replace.
+  Chains have one parent per layer, stay in one directory, and reject cycles or
+  incompatible types. Save exact source snapshots and resolved JSON for each scan.
+- `tests/` uses standard-library unittest and repo-owned fake instruments,
+  resources, transports, and configuration fixtures. Avoid borrowing standalone
+  unit fixtures from examples; CLI integration tests deliberately exercise them.
 - `ref/` is an ignored cache of SR830, SR860, and MFLI manuals and extracted text.
   Read those local copies before downloading manuals again. Source URLs, revisions,
   and hashes are listed in `docs/reference-manuals.md`.
@@ -68,18 +69,18 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   Do not introduce alternative type checkers, linters, or formatters.
 - Packaging declares Python >=3.13. Avoid introducing newer language features
   unless changing that support policy is part of the task.
-- Runtime dependencies are NumPy and SciPy. The `hardware` extra installs
-  the six native drivers from GitHub for the concrete adapters. The `testing` extra contains
-  instrument libraries (`centralcontrol`, `srs_sr830`, `acton_sp2150`, and
-  `rigol_dp800`), not a unit-test framework.
+- Configured reference detectors use experiment.reference_detectors and each
+  wavelength interval uses reference_detector. Reference scans are measured data,
+  distinct from detector definitions and calibration curves.
+- The core library uses the standard library without required runtime dependencies.
+  The `hardware` extra installs the six native drivers from GitHub. The
+  `postprocessing` extra supplies NumPy and SciPy for the Jsc example.
 - Preserve public function signatures, instrument method contracts, wavelength
   units (nm), fractional EQE inputs, and measurement column order unless the
   requested change requires otherwise. Document numerical units and conversions.
-- `measure` returns X, Y, Aux1–Aux4, R, Phase, Freq, Ch1, Ch2. `scan` prepends
-  timestamp and wavelength to each row and calls `handler(data, **handler_kwargs)`.
 - Instrument arguments are supplied objects; use fakes for automated checks
   rather than adding hardware-driver imports to the library's import path.
-- In the new API, constructors perform no I/O and validate installation properties.
+- Constructors perform no I/O and validate installation properties.
   Setup settings and runtime parameters are explicitly applied by the experiment;
   constructors only receive installation parameters.
   Property assignments validate supported settings and write them explicitly;
@@ -93,15 +94,27 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   Prefer Python properties for settings and methods for actions. Unsupported
   optional attributes are absent, and fixed attributes are read-only.
 - Instruments can omit their TOML driver field when referencing a resource;
-  the parser infers it from the resource driver. roles.led_drivers declares a
-  collection of LED instrument names, selected by assembly unless overridden.
-  Experiment settings are grouped under experiment.settings by lock_in,
-  converter, monochromator, chopper, and leds. Python scan request keys remain
-  unchanged; fixed settings and variable default/limit tables are distinct.
-- DeviceSelector selection is a (sample, device) tuple with an uppercase sample
-  letter A..Z and a one-based device integer.
-  Runtime ScanTarget objects supply a name and logical selection; concrete adapters
-  translate selections using a fixed installation mapping to physical connections.
+  the parser infers it from the resource driver. There is no roles input table.
+  Supported adapter driver IDs determine singular roles and all enabled LEDs;
+  duplicate singular roles and unknown active drivers fail before construction.
+  SystemConfig retains derived roles for assembly and explicit Python selection.
+  Experiment settings are grouped under experiment.settings by
+  lock_in_amplifier, current_to_voltage_converter, monochromator, chopper, and
+  led_drivers. Python scan request keys remain unchanged; fixed settings and
+  variable default/limit tables are distinct.
+- Example TOMLs explicitly set supported constructor inputs and experiment
+  settings. Document defaults and when optional values can be omitted. Inherited
+  base values are explicit settings, not library fallbacks. Do not add driver-owned
+  protocol fields or virtual-only construction fields to physical resources.
+- DeviceSelector selection is a (slot, device_number) tuple with an uppercase
+  mounting slot A..Z and a positive one-based device number. Runtime Device
+  objects carry a sample name, device number, and optional slot; concrete adapters
+  map selections to physical mux connections. Sample identity and mount slot are
+  independent.
+- Keithley converter current_range and current_compliance are explicit experiment
+  settings in amperes. The former disables current measurement autoranging; the
+  latter configures the source limit. Only shunt_resistance is an installation
+  property of the Keithley converter.
 - Chopper cleanup preserves motion for manual alignment. Stop it explicitly.
   Experiment cleanup disables LEDs, zeros/opens bias, and returns the
   monochromator to the configured alignment wavelength, including failure paths.
@@ -124,8 +137,8 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   The SR830 concrete auto_range_mode property chooses native or bounded custom
   ranging; experiment examples use custom. It settles with Auto Reserve per
   candidate and rejects instrument-forced filter changes.
-  Keep full data and settings for offline uncertainty analysis. New acquisition
-  and filter modules use the standard library; legacy NumPy/SciPy remain.
+  Keep full data and settings for offline uncertainty analysis. Acquisition
+  and filter modules use the standard library.
 
 ## Setup and validation
 
@@ -133,7 +146,7 @@ For development, create a local environment and install the package:
 
 ```sh
 uv venv --python 3.13
-uv pip install -e '.[dev,hardware]'
+uv pip install -e '.[dev,hardware,postprocessing]'
 ```
 
 Run project commands through uv. The checks use --no-sync after the explicit
@@ -141,7 +154,7 @@ installation above so the selected dependency extras are preserved.
 
 For documentation-only changes, review the diff and run `git diff --check`.
 For native type checking and installed-driver integration, install
-`.[dev,hardware]`. These dependencies provide drivers only; all fakes, transports,
+`.[dev,hardware,postprocessing]`. These dependencies provide drivers only; all fakes, transports,
 and assertions belong to this repo. Never import a driver repository's tests,
 fixtures, or testing utilities. Production virtual driver implementations remain
 runtime adapter choices, not sources of test fixtures.
@@ -155,9 +168,8 @@ uv run --no-sync ty check
 uv run --no-sync python -m unittest discover -s tests
 ```
 
-Apply formatting with `uv run --no-sync ruff format .`. ty excludes the legacy
-`examples/example.py` because it uses an outdated scan API. Keep suppressions
-narrow: the legacy optional centralcontrol import has an inline suppression. Do not disable diagnostics globally to pass checks.
+Apply formatting with `uv run --no-sync ruff format .`. Do not disable diagnostics
+globally to pass checks; keep any justified suppressions narrow.
 
 When dependencies are installed, check package import with:
 
@@ -170,24 +182,22 @@ Numerical changes should use known input/output cases; instrument changes should
 check fake-device calls, gain limits, wavelength transitions, handler behavior,
 and output cleanup as relevant. Report checks actually run and any limitations.
 Syntax or import checks do not establish instrument or numerical correctness.
-For changes to assembly or examples, also run
-`uv run --no-sync python examples/instrument_setup.py` and, for lock-in changes,
-`uv run --no-sync python examples/lock_in_acquisition.py`. CI runs quality checks, unittest,
-and both demonstrations on Python 3.13. The separate SDK job runs ty,
+For changes to assembly or examples, also run the hardware-free CLI help:
+`uv run --no-sync python examples/experiment_cli.py --help`. For numerical
+post-processing changes, run `uv run --no-sync python examples/integrated_jsc.py`.
+CI runs quality checks, unittest, CLI help, and the post-processing example on
+Python 3.13. The separate SDK job runs ty,
 `python -m pip check`, and `python -m unittest discover -s tests/integration`
 against installed native driver packages, using this repo's fake transports.
 Unit tests must also pass in an environment without those driver packages.
 
 ## Hardware and existing limitations
 
-- Do not run `examples/example.py` or the `__main__` block in `eqe.py` as routine
-  validation: they connect to instruments, and scans enable electrical outputs.
-  Use live hardware only when the user has authorized that measurement work.
-- The example has outdated `scan` keywords and SMU methods, Windows-specific
-  paths, and configuration issues (duplicate PSU keys and a missing `[smu]`
-  section). Check the library implementation before adapting it.
-- `scan` currently performs output shutdown only on normal completion. Account
-  for exception paths when modifying instrument control.
+- Do not run measurement or alignment commands against real hardware without
+  explicit authorization. Use the virtual configuration and repo-owned fakes for
+  routine validation. The CLI's --help does not connect to hardware.
+- Preserve cleanup on failure: disable LEDs, zero/open bias, return the
+  monochromator to its alignment wavelength, and disconnect shared resources.
 - `examples/integrated_jsc.py` demonstrates post-processing fractional EQE and
   spectral irradiance in W/m²/nm using SciPy Simpson integration and elementary
   charge, returning integrated current density in mA/cm².

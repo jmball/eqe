@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
 
 
 class Mode(str, Enum):
@@ -26,7 +24,7 @@ class ResourceConfig:
     Parameters
     ----------
     driver : str
-        Name of the registered resource driver.
+        Identifier used by the explicit resource factory dispatch.
     properties : Mapping[str, object]
         Driver-specific properties. Parsed mappings are read-only snapshots.
     reset : bool, optional
@@ -45,7 +43,7 @@ class InstrumentConfig:
     Parameters
     ----------
     driver : str
-        Name of the registered instrument driver. When omitted, the parser
+        Identifier used by the explicit adapter factory dispatch. When omitted, the parser
         uses the referenced resource's driver; a driver is required when no
         resource is configured. An explicit driver may select an adapter
         different from the resource driver.
@@ -74,9 +72,10 @@ class SystemConfig:
     instruments : Mapping[str, InstrumentConfig]
         Instrument configurations keyed by logical name.
     roles : Mapping[str, str]
-        Singular role names mapped to configured instrument names.
+        Derived singular role names mapped to enabled instrument names; not a
+        configuration input table.
     led_driver_names : tuple of str, optional
-        Instrument names selected for the plural LED driver role.
+        All enabled LED instrument names inferred from their adapter drivers.
     """
 
     resources: Mapping[str, ResourceConfig]
@@ -220,7 +219,7 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
     ----------
     data : Mapping[str, object]
         Decoded configuration with optional resources, instruments,
-        and roles tables.
+        tables. Instrument roles are inferred from supported driver IDs.
 
     Returns
     -------
@@ -235,10 +234,9 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
         If keys or mode values are unknown, required keys are missing, or role
         and resource references do not resolve.
     """
-    root = _table_fields(data, "configuration", {"resources", "instruments", "roles"})
+    root = _table_fields(data, "configuration", {"resources", "instruments"})
     resource_table = _mapping(root.get("resources", {}), "resources")
     instrument_table = _mapping(root.get("instruments", {}), "instruments")
-    role_table = _mapping(root.get("roles", {}), "roles")
 
     resources: dict[str, ResourceConfig] = {}
     for name, raw in resource_table.items():
@@ -299,48 +297,7 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
             resource,
         )
 
-    roles: dict[str, str] = {}
-    led_driver_names: tuple[str, ...] = ()
-    allowed_roles = {
-        "lock_in_amplifier",
-        "monochromator",
-        "current_to_voltage_converter",
-        "chopper",
-        "device_selector",
-    }
-    for role, instrument in role_table.items():
-        if role == "led_drivers":
-            if not isinstance(instrument, list):
-                raise TypeError("roles.led_drivers must be a list of instrument names")
-            if any(not isinstance(name, str) for name in instrument):
-                raise TypeError("roles.led_drivers entries must be instrument names")
-            if len(instrument) != len(set(instrument)):
-                raise ValueError(
-                    "roles.led_drivers must contain unique instrument names"
-                )
-            led_driver_names = tuple(instrument)
-            continue
-        if role not in allowed_roles:
-            raise ValueError(
-                f"unknown role {role!r}; expected one of {', '.join(sorted(allowed_roles))}"
-            )
-        if not isinstance(instrument, str):
-            raise TypeError(f"roles.{role} must be an instrument name string")
-        roles[role] = instrument
-
-    for name, config in instruments.items():
-        if config.resource is not None and config.resource not in resources:
-            raise ValueError(
-                f"instruments.{name} references unknown resource {config.resource!r}"
-            )
-    for role, name in roles.items():
-        if name not in instruments:
-            raise ValueError(f"roles.{role} references unknown instrument {name!r}")
-    for name in led_driver_names:
-        if name not in instruments:
-            raise ValueError(
-                f"roles.led_drivers references unknown instrument {name!r}"
-            )
+    roles, led_driver_names = _infer_roles(instruments)
 
     return SystemConfig(
         MappingProxyType(resources),
@@ -348,6 +305,63 @@ def parse_config(data: Mapping[str, object]) -> SystemConfig:
         MappingProxyType(roles),
         led_driver_names,
     )
+
+
+def _infer_roles(
+    instruments: Mapping[str, InstrumentConfig],
+) -> tuple[dict[str, str], tuple[str, ...]]:
+    """Infer instrument roles from supported adapter driver identifiers.
+
+    Disabled instruments are ignored, allowing installations to retain inactive
+    hardware entries without selecting them for the active system.
+
+    Parameters
+    ----------
+    instruments : mapping of str to InstrumentConfig
+        Configured logical instruments, validated without importing drivers.
+
+    Returns
+    -------
+    tuple of dict and tuple
+        Singular role assignments and all enabled LED names.
+
+    Raises
+    ------
+    ValueError
+        If an active driver is unknown or two instruments provide a singular role.
+    """
+    roles: dict[str, str] = {}
+    led_driver_names: list[str] = []
+    for name, config in instruments.items():
+        if config.mode is Mode.DISABLED:
+            continue
+        driver = config.driver
+        role = None
+        if driver in {"srs_sr830", "virtual_sr830"}:
+            role = "lock_in_amplifier"
+        elif driver in {"acton_sp2150", "virtual_sp2150"}:
+            role = "monochromator"
+        elif driver in {"rigol_dp800", "virtual_dp800"}:
+            led_driver_names.append(name)
+        elif driver in {"keithley_2400", "virtual_keithley_2400"}:
+            role = "current_to_voltage_converter"
+        elif driver in {"thorlabs_mc2000b", "virtual_thorlabs_mc2000b"}:
+            role = "chopper"
+        elif driver in {"snaith_mux", "virtual_snaith_mux"}:
+            role = "device_selector"
+        else:
+            raise ValueError(
+                f"instruments.{name} has unknown active driver {driver!r}; "
+                "cannot infer its role"
+            )
+        if role is not None:
+            if role in roles:
+                raise ValueError(
+                    f"ambiguous role {role!r}: instruments {roles[role]!r} and "
+                    f"{name!r} both provide it"
+                )
+            roles[role] = name
+    return roles, tuple(led_driver_names)
 
 
 def load_config(path: str | Path) -> SystemConfig:
@@ -374,6 +388,6 @@ def load_config(path: str | Path) -> SystemConfig:
     ValueError
         If decoded configuration structure or references are invalid.
     """
-    with Path(path).open("rb") as file:
-        data: Any = tomllib.load(file)
-    return parse_config(data)
+    from eqe.configuration import load_toml
+
+    return parse_config(load_toml(path).data)

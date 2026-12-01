@@ -1,10 +1,9 @@
 # Concrete hardware adapters
 
 The package includes six adapters for supported laboratory hardware. The
-[hardware example](../examples/hardware-instruments.toml) shows the resource,
-instrument, and role identifiers together. This configuration uses VISA
-resource names and ordinary installation values; it does not depend on local
-Python module paths.
+[experiment configuration](../examples/experiment.toml) shows the resource,
+instrument, and role identifiers together. It uses VISA resource names and
+ordinary installation values; it does not depend on local Python module paths.
 
 Install the optional vendor drivers with `python -m pip install '.[hardware]'`.
 Each per-role factory dispatches explicitly on the adapter identifier and
@@ -23,14 +22,13 @@ The three configuration layers have distinct responsibilities:
 
 - A resource owns one native driver instance and its connection arguments.
 - An instrument is an adapter borrowing that resource, such as one DP800 channel.
-- A role selects the instrument used by the experiment. led_drivers selects a
-  collection of named LED instruments; the other roles each select one instrument.
+- Enabled instrument drivers infer their role. A singular role must have exactly
+  one enabled match; all enabled LED drivers are collected automatically.
 
 For example, three LED instruments share one resource and one connection:
 
 ```text
-roles.led_drivers
-  -> instruments.bias_light   (channel 1) -> resources.led_supply
+instruments.bias_light   (channel 1) -> resources.led_supply
   -> instruments.bias_light_2 (channel 2) -> resources.led_supply
   -> instruments.bias_light_3 (channel 3) -> resources.led_supply
 ```
@@ -47,9 +45,9 @@ Mode remains explicit to distinguish virtual and hardware operation.
 | `acton_sp2150` | `monochromator` | SP-2150 wavelength, grating, and filter control | Optional `grating_thresholds` and `filter_thresholds`, in nm |
 | `srs_sr830` | `lock_in_amplifier` | SR830 voltage input and timed X/Y acquisition | Optional `max_record_samples`; buffer holds 16,383 pairs per channel |
 | `rigol_dp800` | `led_drivers` | One independently controlled output per adapter | Required one-based `channel` from 1 through 3 |
-| `keithley_2400` | `current_to_voltage_converter` | DUT bias with external current-sensing shunt | Required `shunt_resistance` in ohms and `current_compliance` in amperes |
+| `keithley_2400` | `current_to_voltage_converter` | DUT bias with external current-sensing shunt | Required `shunt_resistance` in ohms; current_range and current_compliance are experiment settings |
 | `thorlabs_mc2000b` | `chopper` | MC2000B motor and frequency control | Writable `blade`, `reference_input_mode`, and `reference_output_mode` |
-| `snaith_mux` | `device_selector` | TCP controlled routing of DUT pixels to measurement channels | Logical sample letters and one-based device numbers map to physical slots and pixels in instrument properties |
+| `snaith_mux` | `device_selector` | TCP controlled routing of pixels to measurement channels | Mounting slots and one-based device numbers map to physical slots and pixels in instrument properties |
 
 The identifier in the table is used for both the resource driver and the
 corresponding role adapter. The five VISA-based resources accept `resource_name`
@@ -64,15 +62,17 @@ selects the hardware-free resource, whose available slots default to A. Set `slo
 resource to use both slots in the example.
 The `device_selector` role supports both hardware and virtual modes. The resource
 contains connection settings and, for virtual resources, the supported slot
-inventory. Configure each instrument's `properties.mapping` from logical sample letters
+inventory. Configure each instrument's `properties.mapping` from mounting slots
 A through Z and positive one-based device numbers to physical slots and pixels.
-The logical selection is independent of physical wiring; the adapter validates
+Sample names identify specimens and are independent of this mapping; the adapter validates
 mapped pixels against the driver's public `PIXEL_MASKS`.
 
-The hardware example is in [device_selector.toml](../examples/device_selector.toml).
-It selects the device_selector role and includes an illustrative logical mapping.
-Replace the placeholder hostname with the address configured for the instrument,
-then provide each DUT target as `NAME:SAMPLE:DEVICE`, such as `cell_1:A:1`.
+The experiment configurations select the device_selector role and include an
+illustrative mapping from mounting slot and device number to native mux slot and
+pixel. Replace the placeholder hostname with the instrument address. A sample
+name identifies the physical specimen; device_number identifies a numbered unit
+on that specimen; optional slot identifies the specimen's mounting location.
+The CLI form is `--device SAMPLE_NAME:DEVICE_NUMBER[:SLOT]`.
 
 ## Virtual resources
 
@@ -88,13 +88,14 @@ hardware. No local simulation model or separate virtual factory is needed.
 The Keithley resource imports the public `keithley2400.virtual_keithley2400`
 class; the Thorlabs resource imports `thorlabs_mc2000b.VirtualMC2000B`. Both
 accept the same `resource_name` and `connect_options` fields as physical resources
-but never open external connections. Converter properties remain
-`shunt_resistance` and `current_compliance`. The virtual experiment selects
+but never open external connections. The converter installation property is
+`shunt_resistance`; `current_range` and `current_compliance` are experiment
+settings. The virtual experiment selects
 the chopper's blade, reference input mode, and reference output mode as ordinary
-experiment settings. It matches the virtual chopper preset MC1F2 /
-internal_outer / target.
+experiment settings. Both experiment configurations use MC1F10HP,
+internal_outer, and inner.
 Install `.[hardware]` for the native driver distributions, including their
-virtual implementations; the dependency group is unchanged.
+virtual implementations.
 
 The VISA-style virtual resources retain a resource_name argument to share the
 physical driver's connection interface. Names such as virtual-dp800 are
@@ -142,15 +143,15 @@ configured.
 For example, after editing the template for your installation:
 
 ```python
+from eqe.experiment import load_experiment_config
 from eqe.instruments import (
     InstrumentSession,
     RCFilter,
     build_instruments,
-    load_config,
 )
 
 instruments = build_instruments(
-    load_config("examples/hardware-instruments.toml"),
+    load_experiment_config("examples/experiment.toml").system,
     led_driver_names=("bias_light",),
 )
 with InstrumentSession(instruments):
@@ -280,8 +281,7 @@ The project requires Python 3.13+. The five VISA driver distributions declare
 Python >=3.10; snaith-mux declares Python >=3.13. All permit Python 3.13. Their installed metadata, imports,
 and selected native operations are checked in the Python 3.13 integration job.
 No incompatible requirement was found in these six drivers or the runtime
-dependencies installed for them. The legacy testing extra and centralcontrol
-example are separate from this current-driver coverage.
+dependencies installed for them.
 
 Integration tests exercise public native driver classes through EQE adapters
 with recording VISA and TCP transports defined in tests/integration/. Unit fakes and
@@ -294,7 +294,7 @@ as runtime instruments, and verify the generated reference and DUT records.
 Run the installed-driver checks from the repository root:
 
 ```sh
-uv pip install -e '.[dev,hardware]'
+uv pip install -e '.[dev,hardware,postprocessing]'
 uv pip check
 uv run --no-sync ty check
 uv run --no-sync python -m unittest discover -s tests/integration
@@ -304,10 +304,10 @@ uv run --no-sync python -m unittest discover -s tests/integration
 
 The concrete adapter exposes reference_trigger and line_notch_filter as writable
 properties using the native driver's enum names. The EQE experiment applies them
-after connecting from experiment.settings.lock_in:
+after connecting from experiment.settings.lock_in_amplifier:
 
 ```toml
-[experiment.settings.lock_in]
+[experiment.settings.lock_in_amplifier]
 reference_trigger = "TTL_RISING_EDGE"
 line_notch_filter = "BOTH"
 ```
@@ -344,8 +344,56 @@ The manufacturer identifies the FA-2448-F set as nominal 320, 590, 665, and
 715 nm filters. These are filter labels, not documented switching boundaries:
 [manufacturer filter-set listing](https://www.teledynevisionsolutions.com/products/order-sorting-filters/?model=FA-2448-F&vertical=tvs-princeton-instruments&segment=tvs).
 
-The hardware examples explicitly preserve the legacy switching thresholds
-370, 640, 715, and 765 nm, as requested for this installation. They assume position
-1 is open and positions 2--5 contain those filters in order. This is an
-installation setting, not a manufacturer-specified universal schedule. The
-virtual example keeps an empty list because it models no optical filter wheel.
+Both experiment configurations use the installation switching thresholds 370,
+640, 715, and 765 nm. They assume position 1 is open and positions 2--5 contain
+those filters in order. This is an installation setting, not a manufacturer-
+specified universal schedule; virtual operation does not model the optical
+filter wheel.
+
+### Explicit example settings and virtual selector inventory
+
+Example configurations spell out supported resource/adapter construction inputs
+and experiment settings. The virtual overlay inherits the explicit base values;
+these inherited values are not library fallbacks. Comments identify defaults and
+explain when optional inputs may be omitted. Native driver protocol constants and
+VISA manager objects are driver/application responsibilities rather than TOML
+settings. The examples explicitly set VISA timeout options in milliseconds and
+Snaith socket timeout in seconds.
+
+The physical Snaith resource has no slots construction property: installed boards
+are determined by the controller. Inventory querying can probe/reinitialize mux
+hardware, so the adapter does not do it automatically. The virtual resource's
+slots property constructs that simulated inventory, explicitly ["A"] in the
+example; its native default is also ["A"]. A resource represents one controller
+connection and can expose multiple physical slots. Several controllers would
+have separate resources. Logical sample/device selections remain an adapter
+mapping and need not match those physical slot letters.
+
+The examples set a manual settling default of ten time constants. Automatic
+settling remains enabled and ignores that manual value; the manual default is
+used only when auto_settle is false. Omit the manual default only when a runtime
+multiplier should be required in manual mode.
+
+### Keithley fixed current measurement range
+
+Keithley2400Converter exposes current_range in amperes as a concrete setup
+property. Assignment validates a positive finite value, disables native current
+measurement autoranging, writes the range, waits for completion, checks errors,
+and verifies autoranging remains off. The getter returns the actual native
+range, which may differ from the request because the instrument selects a
+supported range. This does not change the configured shunt gain, programmed
+bias, output enable state, or the source current compliance setting.
+
+```toml
+[experiment.settings.current_to_voltage_converter]
+current_range = 0.01
+remote_sense = true
+```
+
+The experiment applies this after connection and initialization, before enabling
+DUT bias or taking readings. The virtual configuration inherits this setting.
+Keep it explicit to prevent measurement autoranging from disturbing the DUT
+current signal. Choose a range suitable for the total DUT current, including
+illumination and bias contributions. It is separate from current_compliance,
+which is the source's current limit. Omitting current_range leaves the existing
+measurement range and autorange state unchanged.

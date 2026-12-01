@@ -1,14 +1,9 @@
-# Hardware-free CLI smoke configuration. Requires the optional hardware extra
-# for the installed production virtual drivers; it does not connect to devices.
-# Role names map the application roles to instrument definitions below. They are
-# references, not inherited settings.
-[roles]
-monochromator = "monochromator"
-lock_in_amplifier = "lock_in"
-current_to_voltage_converter = "converter"
-chopper = "chopper"
-device_selector = "device_selector"
-led_drivers = ["bias_light", "bias_light_2", "bias_light_3"]
+# Hardware-free overlay of experiment.toml in this directory.
+# It keeps the base reset settings and instrument properties, while replacing
+# resource drivers/addresses and explicitly selecting virtual adapters.
+# Reset policies, connection options, and experiment settings are explicit in
+# the base and inherited here. No library defaults are needed for those values.
+extends = "experiment.toml"
 
 [resources.monochromator]
 driver = "virtual_sp2150"
@@ -17,196 +12,58 @@ resource_name = "virtual-sp2150"
 
 [resources.lock_in]
 driver = "virtual_sr830"
-reset = true
 [resources.lock_in.properties]
 resource_name = "virtual-sr830"
 
 [resources.led_supply]
 driver = "virtual_dp800"
-reset = true
 [resources.led_supply.properties]
 resource_name = "virtual-dp800"
-
-[resources.converter]
-driver = "virtual_keithley_2400"
-reset = true
-[resources.converter.properties]
-resource_name = "virtual-keithley-2400"
 
 [resources.chopper]
 driver = "virtual_thorlabs_mc2000b"
 [resources.chopper.properties]
 resource_name = "virtual-mc2000b"
 
+[resources.converter]
+driver = "virtual_keithley_2400"
+[resources.converter.properties]
+resource_name = "virtual-keithley-2400"
+
 [resources.device_selector]
 driver = "virtual_snaith_mux"
 [resources.device_selector.properties]
 host = "virtual-device_selector"
-slots = ["A"]
+# Simulated controller inventory, independent of the mounting-slot/device mapping.
+# Both sample-mounting slots are present in this virtual setup; selection defaults
+# to slot A when no slot is supplied directly.
+slots = ["A", "B"]
 
+# Keep each mode explicit so this file remains a safe hardware-free example.
 [instruments.monochromator]
 mode = "virtual"
-resource = "monochromator"
-[instruments.monochromator.properties]
-grating_thresholds = []
-filter_thresholds = []
 
 [instruments.lock_in]
 mode = "virtual"
-resource = "lock_in"
-[instruments.lock_in.properties]
-max_record_samples = 16383
 
 [instruments.bias_light]
 mode = "virtual"
-resource = "led_supply"
-[instruments.bias_light.properties]
-channel = 1
 
 [instruments.bias_light_2]
 mode = "virtual"
-resource = "led_supply"
-[instruments.bias_light_2.properties]
-channel = 2
 
 [instruments.bias_light_3]
 mode = "virtual"
-resource = "led_supply"
-[instruments.bias_light_3.properties]
-channel = 3
 
 [instruments.converter]
 mode = "virtual"
-resource = "converter"
-[instruments.converter.properties]
-shunt_resistance = 1000.0
-current_compliance = 0.01
 
 [instruments.chopper]
 mode = "virtual"
-resource = "chopper"
 
 [instruments.device_selector]
 mode = "virtual"
-resource = "device_selector"
-[instruments.device_selector.properties.mapping]
-A = { 1 = ["A", 1], 2 = ["A", 2], 3 = ["A", 3] }
 
 [experiment]
 output_directory = "virtual-measurements"
 reference_measurement_directory = "virtual-measurements"
-
-[experiment.references.ref_si]
-calibration_file = "reference-si.csv"
-# Illustrative calibration data only; replace with measured detector EQE before use.
-[experiment.references.ref_ge]
-calibration_file = "reference-ge.csv"
-
-[[experiment.intervals]]
-start_nm = 300.0
-stop_nm = 1100.0
-detector = "ref_si"
-
-[[experiment.intervals]]
-start_nm = 1100.0
-stop_nm = 1500.0
-detector = "ref_ge"
-
-[experiment.settings.lock_in]
-input_mode = "differential"
-input_coupling = "ac"
-input_grounding = "floating"
-reference_source = "external"
-reference_trigger = "TTL_RISING_EDGE"
-line_notch_filter = "BOTH"
-auto_range_mode = "custom"
-harmonic = 1
-synchronous_filter_enabled = false
-
-[experiment.settings.lock_in.time_constant]
-default = 0.01
-choices = [
-    0.00001, 0.00003, 0.0001, 0.0003,
-    0.001, 0.003, 0.01, 0.03,
-    0.1, 0.3, 1.0, 3.0,
-    10.0, 30.0, 100.0, 300.0,
-    1000.0, 3000.0, 10000.0, 30000.0,
-]
-
-[experiment.settings.lock_in.filter_order]
-default = 1
-choices = [1, 2, 3, 4]
-
-[experiment.settings.lock_in.sample_rate]
-default = 128.0
-choices = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0]
-
-[experiment.settings.lock_in.duration]
-default = 0.02
-minimum = 0.0
-maximum = 262128.0
-
-[experiment.settings.lock_in.auto_settle]
-default = true
-
-[experiment.settings.lock_in.settling_time_constants]
-minimum = 0.0
-maximum = 100.0
-
-[experiment.settings.converter]
-remote_sense = true
-
-[experiment.settings.converter.bias]
-default = 0.0
-minimum = -1.0
-maximum = 1.0
-
-[experiment.settings.monochromator]
-default_wavelength = 550.0
-
-[experiment.settings.monochromator.start_nm]
-default = 500.0
-minimum = 300.0
-maximum = 1500.0
-
-[experiment.settings.monochromator.stop_nm]
-default = 501.0
-minimum = 300.0
-maximum = 1500.0
-
-[experiment.settings.monochromator.step_nm]
-default = 1.0
-minimum = 0.1
-maximum = 1200.0
-
-[experiment.settings.chopper]
-# Matches the virtual driver preset; no physical optical path is modeled.
-blade = "MC1F2"
-reference_input_mode = "internal_outer"
-reference_output_mode = "target"
-
-[experiment.settings.chopper.frequency]
-default = 137.0
-minimum = 20.0
-maximum = 200.0
-
-[experiment.settings.leds.bias_light]
-voltage_limit = 5.0
-[experiment.settings.leds.bias_light.current]
-default = 0.0
-minimum = 0.0
-maximum = 0.02
-
-[experiment.settings.leds.bias_light_2]
-voltage_limit = 5.0
-[experiment.settings.leds.bias_light_2.current]
-default = 0.0
-minimum = 0.0
-maximum = 0.02
-
-[experiment.settings.leds.bias_light_3]
-voltage_limit = 5.0
-[experiment.settings.leds.bias_light_3.current]
-default = 0.0
-minimum = 0.0
-maximum = 0.02

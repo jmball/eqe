@@ -1,8 +1,9 @@
-"""Run configured scans or explicit alignment actions on real instruments.
+"""Run configured EQE scans or explicit alignment actions.
 
-Unlike the hardware-free demonstrations, this example connects to hardware and
-can enable electrical outputs. Review the TOML installation settings first.
-Use --help to inspect arguments without connecting.
+The default experiment.toml connects to physical instruments and can enable
+outputs. Use --config examples/virtual-experiment.toml for a hardware-free run with the
+same experiment settings. Review installation settings before measurement;
+--help inspects arguments without connecting.
 """
 
 import argparse
@@ -12,8 +13,8 @@ from math import isfinite
 from pathlib import Path
 
 from eqe.experiment import (
+    Device,
     ScanRequest,
-    ScanTarget,
     load_experiment_config,
     run_experiment,
 )
@@ -22,32 +23,34 @@ from eqe.experiment.storage import timestamp
 from eqe.instruments import InstrumentSession, build_instruments
 
 
-def sample_argument(text: str) -> ScanTarget:
-    """Parse a name with an optional sample letter and one-based device number.
+def device_argument(text: str) -> Device:
+    """Parse a device identity and optional mounting slot.
 
     Parameters
     ----------
     text : str
-        NAME for direct wiring, or NAME:SAMPLE:DEVICE for a device selector.
+        SAMPLE_NAME:DEVICE_NUMBER for direct wiring, or append :SLOT for a
+        selector. Device numbers start at one; slot letters are A..Z.
 
     Returns
     -------
-    ScanTarget
-        Named target with an optional uppercase sample letter and positive device number.
+    Device
+        One numbered device on a named sample, with its optional mounting slot.
     """
     parts = text.split(":")
-    if len(parts) == 1 and parts[0]:
-        return ScanTarget(parts[0])
-    if len(parts) == 3 and parts[0] and len(parts[1]) == 1 and "A" <= parts[1] <= "Z":
+    if len(parts) in (2, 3) and parts[0]:
         try:
-            device = int(parts[2])
+            device_number = int(parts[1])
         except ValueError:
             pass
         else:
-            if device >= 1:
-                return ScanTarget(parts[0], parts[1], device)
+            slot = parts[2] if len(parts) == 3 else None
+            if device_number > 0 and (
+                slot is None or len(slot) == 1 and "A" <= slot <= "Z"
+            ):
+                return Device(parts[0], device_number, slot)
     raise argparse.ArgumentTypeError(
-        "expected NAME or NAME:SAMPLE:DEVICE with sample A..Z and device >= 1 (e.g. cell_1:A:1)"
+        "expected SAMPLE_NAME:DEVICE_NUMBER[:SLOT] (e.g. sample_1:2:A)"
     )
 
 
@@ -139,13 +142,17 @@ def parser(config: ExperimentConfig) -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--config", type=Path, default=config.source)
     commands = result.add_subparsers(dest="command", required=True)
-    scan = commands.add_parser("scan", help="Measure ordered DUTs or named references")
+    scan = commands.add_parser(
+        "scan",
+        help="Scan numbered devices on named samples, including reference devices",
+    )
     scan.add_argument(
-        "--dut",
+        "--device",
+        dest="devices",
         action="append",
         required=True,
-        type=sample_argument,
-        metavar="NAME[:SAMPLE:DEVICE]",
+        type=device_argument,
+        metavar="SAMPLE_NAME:DEVICE_NUMBER[:SLOT]",
     )
     scan.add_argument("--experiment-folder", default=None)
     for name, setting in config.limits.items():
@@ -171,7 +178,7 @@ def parser(config: ExperimentConfig) -> argparse.ArgumentParser:
                 default=argparse.SUPPRESS,
                 help=setting_help(setting),
             )
-    for name, led in config.leds.items():
+    for name, led in config.led_drivers.items():
         scan.add_argument(
             f"--led-{name}-current",
             dest=f"led_current:{name}",
@@ -185,7 +192,7 @@ def parser(config: ExperimentConfig) -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="NAME:CURRENT_A",
-        help="LED current override; configured LEDs: " + ", ".join(config.leds),
+        help="LED current override; configured LEDs: " + ", ".join(config.led_drivers),
     )
     chopper = commands.add_parser("chopper", help="Start or stop only the chopper")
     chopper.add_argument("action", choices=("start", "stop"))
@@ -256,7 +263,7 @@ def main() -> None:
     args, config = parse_arguments()
     argument_parser = parser(config)
     if args.command == "scan":
-        samples = args.dut
+        devices = args.devices
         settings = {
             key: value
             for key, value in vars(args).items()
@@ -271,17 +278,21 @@ def main() -> None:
             name, separator, current = value.partition(":")
             if not separator or name in currents:
                 argument_parser.error("Each --led must be a unique NAME:CURRENT_A")
-            if name not in config.leds:
+            if name not in config.led_drivers:
                 argument_parser.error(f"Unknown LED {name!r}")
             try:
-                currents[name] = numeric_argument(config.leds[name].current)(current)
+                currents[name] = numeric_argument(config.led_drivers[name].current)(
+                    current
+                )
             except argparse.ArgumentTypeError as error:
                 argument_parser.error(str(error))
         request = ScanRequest(
-            tuple(samples), args.experiment_folder or timestamp(), settings, currents
+            tuple(devices), args.experiment_folder or timestamp(), settings, currents
         )
         resolve_request(config, request)
-        instruments = build_instruments(config.system, led_driver_names=config.leds)
+        instruments = build_instruments(
+            config.system, led_driver_names=config.led_drivers
+        )
         with InstrumentSession(instruments):
             results = run_experiment(
                 instruments, config, request, on_point=report_point

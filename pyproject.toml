@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "eqe"
 version = "0.0.1"
-description = "EQE measurement functions"
+description = "Configuration-driven external quantum efficiency measurements"
 readme = "README.md"
 requires-python = ">=3.13"
 license = "GPL-3.0-only"
@@ -16,10 +16,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.13",
 ]
-dependencies = [
-    "scipy",
-    "numpy",
-]
+dependencies = []
 
 [project.optional-dependencies]
 dev = ["ruff==0.17.3", "ty==0.0.92", "packaging==26.3"]
@@ -31,7 +28,7 @@ hardware = [
     "keithley_2400 @ git+https://github.com/jmball/keithley_2400.git",
     "snaith-mux @ git+https://github.com/jmball/snaith_mux.git",
 ]
-testing = ["centralcontrol", "srs_sr830", "acton_sp2150", "rigol_dp800"]
+postprocessing = ["numpy", "scipy"]
 
 [project.urls]
 Homepage = "https://github.com/jmball/eqe"
@@ -47,12 +44,8 @@ line-length = 88
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]
 
-[tool.ruff.lint.per-file-ignores]
-"src/eqe/__init__.py" = ["E402", "F403"]  # Preserve the existing public re-exports.
-
 [tool.ty.environment]
 python-version = "3.13"
 
 [tool.ty.src]
-# The legacy hardware example uses an outdated scan API; include new code by default.
-exclude = ["examples/example.py", "build", "dist"]
+exclude = ["build", "dist"]

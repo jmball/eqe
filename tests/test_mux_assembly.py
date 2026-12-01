@@ -2,13 +2,13 @@
 
 import unittest
 from dataclasses import replace
-from pathlib import Path
 from unittest.mock import patch
 
 from eqe.instruments import InstrumentSession, Mode, Resource, build_instruments
 from eqe.instruments.adapters import snaith_mux
-from eqe.instruments.config import ResourceConfig, load_config
+from eqe.instruments.config import ResourceConfig
 from eqe.instruments.factories import create_device_selector
+from tests.support.configuration import selector_config
 from tests.support.snaith_mux import FakeSnaithMux
 
 
@@ -16,10 +16,8 @@ class MuxAssemblyTests(unittest.TestCase):
     """Check the TCP controller through the same factory/session path as other roles."""
 
     def setUp(self):
-        """Load the documented installation and replace native I/O with owned fakes."""
-        self.config = load_config(
-            Path(__file__).parents[1] / "examples/device_selector.toml"
-        )
+        """Create the selector fixture and replace native I/O with owned fakes."""
+        self.config = selector_config()
         self.native = FakeSnaithMux(slots=("A", "B"))
         patches = (
             patch.object(
@@ -38,7 +36,7 @@ class MuxAssemblyTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def test_template_builds_mux_without_connections(self):
+    def test_fixture_builds_mux_without_connections(self):
         """The role factory constructs the TCP resource from host-based properties."""
         setup = build_instruments(self.config)
         mux = setup.device_selector
@@ -67,7 +65,7 @@ class MuxAssemblyTests(unittest.TestCase):
         self.assertFalse(mux.resource.connected)
 
     def test_logical_selection_rejects_invalid_samples_and_devices(self):
-        """Validate uppercase sample letters and positive one-based devices."""
+        """Validate uppercase mounting slot letters and positive one-based devices."""
         setup = build_instruments(self.config)
         mux = setup.device_selector
         assert isinstance(mux, snaith_mux.SnaithMuxDeviceSelector)

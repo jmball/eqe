@@ -198,7 +198,7 @@ class VirtualSnaithMuxResource(SnaithMuxResource):
 
 
 class SnaithMuxDeviceSelector(DeviceSelector):
-    """Map logical sample letters/devices to acknowledged physical Snaith routes.
+    """Map mounted slot keys and device numbers to acknowledged Snaith routes.
 
     Each assignment acknowledges all-off before commanding its mapped pixel.
     Returning means both commands were acknowledged; the driver provides no
@@ -220,9 +220,10 @@ class SnaithMuxDeviceSelector(DeviceSelector):
     mode : Mode, optional
         Hardware mode by default; the factory selects virtual mode explicitly.
     mapping : mapping
-        Logical uppercase sample letters and one-based device numbers to physical
-        slot/pixel pairs. Device keys may be integers or decimal strings. Each
-        physical pixel is one-based.
+        Logical uppercase slot keys and one-based relative device numbers to
+        physical mux slot/pixel pairs. A logical slot key names a location where
+        a specimen is mounted; it is independent of the specimen's name. Device
+        keys may be integers or decimal strings. Each physical pixel is one-based.
     """
 
     def __init__(
@@ -235,9 +236,9 @@ class SnaithMuxDeviceSelector(DeviceSelector):
     ) -> None:
         self._mapping = self._validate_mapping(mapping)
         self._reverse_mapping = {
-            target: (sample, device)
-            for sample, devices in self._mapping.items()
-            for device, target in devices.items()
+            target: (slot_key, device_number)
+            for slot_key, devices in self._mapping.items()
+            for device_number, target in devices.items()
         }
         super().__init__(name, mode, resource=resource)
 
@@ -285,7 +286,8 @@ class SnaithMuxDeviceSelector(DeviceSelector):
         Parameters
         ----------
         mapping : mapping
-            Nested sample/device index mapping to physical slot/pixel pairs.
+            Nested mounted-slot/device-number mapping to physical mux
+            slot/pixel pairs.
 
         Returns
         -------
@@ -307,24 +309,24 @@ class SnaithMuxDeviceSelector(DeviceSelector):
             raise TypeError("mapping must be a nested mapping")
         normalized: dict[str, Mapping[int, tuple[str, int]]] = {}
         used_targets: set[tuple[str, int]] = set()
-        seen_samples: set[str] = set()
-        for raw_sample, raw_devices in source.items():
-            if not isinstance(raw_sample, str):
-                raise TypeError("mapping sample must be an uppercase letter")
-            if len(raw_sample) != 1 or not "A" <= raw_sample <= "Z":
-                raise ValueError("mapping sample must be an uppercase letter A..Z")
-            sample = raw_sample
-            if sample in seen_samples:
-                raise ValueError(f"duplicate mapping sample {sample}")
-            seen_samples.add(sample)
+        seen_slots: set[str] = set()
+        for raw_slot_key, raw_devices in source.items():
+            if not isinstance(raw_slot_key, str):
+                raise TypeError("mapping slot key must be an uppercase letter")
+            if len(raw_slot_key) != 1 or not "A" <= raw_slot_key <= "Z":
+                raise ValueError("mapping slot key must be an uppercase letter A..Z")
+            slot_key = raw_slot_key
+            if slot_key in seen_slots:
+                raise ValueError(f"duplicate mapping slot key {slot_key}")
+            seen_slots.add(slot_key)
             if not isinstance(raw_devices, Mapping):
-                raise TypeError("each mapping sample must contain a device mapping")
+                raise TypeError("each mapping slot key must contain a device mapping")
             devices: dict[int, tuple[str, int]] = {}
             for raw_device, raw_target in raw_devices.items():
-                device = cls._device_number(raw_device, "mapping device")
-                if device in devices:
+                device_number = cls._device_number(raw_device, "mapping device number")
+                if device_number in devices:
                     raise ValueError(
-                        f"duplicate mapping device {device} in sample {sample}"
+                        f"duplicate mapping device number {device_number} in slot {slot_key}"
                     )
                 if not isinstance(raw_target, (tuple, list)) or len(raw_target) != 2:
                     raise TypeError("mapping target must be a (slot, pixel) pair")
@@ -345,12 +347,12 @@ class SnaithMuxDeviceSelector(DeviceSelector):
                 if target in used_targets:
                     raise ValueError(f"duplicate physical mapping target {target!r}")
                 used_targets.add(target)
-                devices[device] = target
+                devices[device_number] = target
             if not devices:
-                raise ValueError(f"mapping sample {sample} has no devices")
-            normalized[sample] = MappingProxyType(devices)
+                raise ValueError(f"mapping slot key {slot_key} has no devices")
+            normalized[slot_key] = MappingProxyType(devices)
         if not normalized:
-            raise ValueError("mapping must contain at least one sample")
+            raise ValueError("mapping must contain at least one slot key")
         return MappingProxyType(normalized)
 
     @property
@@ -403,7 +405,7 @@ class SnaithMuxDeviceSelector(DeviceSelector):
         Parameters
         ----------
         value : object
-            Sample letter and device number tuple to validate.
+            Slot key and relative device number tuple to validate.
 
         Returns
         -------
@@ -417,10 +419,13 @@ class SnaithMuxDeviceSelector(DeviceSelector):
         ValueError
             If the logical indexes have no configured physical route.
         """
-        sample, device = super().validate_selection(value)
-        if sample not in self._mapping or device not in self._mapping[sample]:
+        slot_key, device_number = super().validate_selection(value)
+        if (
+            slot_key not in self._mapping
+            or device_number not in self._mapping[slot_key]
+        ):
             raise ValueError("selection has no configured physical route")
-        return sample, device
+        return slot_key, device_number
 
     @selection.setter
     def selection(self, value: tuple[str, int]) -> None:
@@ -429,10 +434,11 @@ class SnaithMuxDeviceSelector(DeviceSelector):
         Parameters
         ----------
         value : tuple of str and int
-            Logical sample and device. Unsupported selections fail before I/O.
+            Logical mounted slot key and relative device number. Unsupported
+            selections fail before I/O.
         """
-        sample, device = self.validate_selection(value)
-        slot, pixel = self._mapping[sample][device]
+        slot_key, device_number = self.validate_selection(value)
+        slot, pixel = self._mapping[slot_key][device_number]
         driver = self.resource.driver
         driver.deselect_all()
         driver.select_pixel(slot, pixel)

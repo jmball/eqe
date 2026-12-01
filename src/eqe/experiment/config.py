@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import math
-import tomllib
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
 
+from eqe.configuration import load_toml
 from eqe.instruments.config import SystemConfig, parse_config
 
 
@@ -36,14 +36,20 @@ class Setting:
 
 @dataclass(frozen=True)
 class ReferenceDetector:
-    """Calibration file for a named reference detector.
+    """Identify a calibrated reference device independently of its mounting slot.
 
     Parameters
     ----------
+    sample_name : str
+        Name of the physical sample containing the reference device.
+    device_number : int
+        One-based device number within that sample.
     calibration_file : pathlib.Path
-        Resolved path to the detector EQE calibration CSV.
+        Resolved fractional EQE calibration CSV.
     """
 
+    sample_name: str
+    device_number: int
     calibration_file: Path
 
 
@@ -55,17 +61,17 @@ class ReferenceInterval:
     ----------
     start_nm, stop_nm : float
         Inclusive lower and upper wavelengths in nanometres.
-    detector : str
+    reference_detector : str
         Name of a configured reference detector.
     """
 
     start_nm: float
     stop_nm: float
-    detector: str
+    reference_detector: str
 
 
 @dataclass(frozen=True)
-class LEDSettings:
+class LEDDriverSettings:
     """Fixed voltage limit and allowed current setting for one LED.
 
     Parameters
@@ -74,10 +80,15 @@ class LEDSettings:
         Fixed output voltage limit in volts.
     current : Setting
         Default and allowed current range in amperes.
+    overvoltage_limit, overcurrent_limit : float or None, optional
+        Hardware trip thresholds in volts and amperes. When provided, setup
+        assigns the corresponding adapter property and enables that protection.
     """
 
     voltage_limit: float
     current: Setting
+    overvoltage_limit: float | None = None
+    overcurrent_limit: float | None = None
 
 
 @dataclass(frozen=True)
@@ -92,18 +103,22 @@ class ExperimentConfig:
         Resolved source TOML file path.
     output_directory, reference_measurement_directory : pathlib.Path
         Resolved output and recorded-reference parent directories.
-    references : Mapping[str, ReferenceDetector]
+    reference_detectors : Mapping[str, ReferenceDetector]
         Named detector calibration files.
     intervals : tuple of ReferenceInterval
         Ordered wavelength intervals used to select detectors.
     limits : Mapping[str, Setting]
         Runtime defaults, ranges, and choices.
-    leds : Mapping[str, LEDSettings]
+    led_drivers : Mapping[str, LEDDriverSettings]
         LED voltage and current settings by logical name.
-    lock_in_settings, converter_settings : Mapping[str, object]
+    lock_in_amplifier_settings, current_to_voltage_converter_settings : Mapping[str, object]
         Explicit instrument setup values from TOML.
     chopper_settings : Mapping[str, str]
         Chopper properties explicitly applied after connecting, from TOML.
+    resolved_configuration : Mapping[str, object], optional
+        Snapshot of the merged TOML data used for this run.
+    configuration_text : Mapping[Path, str], optional
+        Original source text, including base configurations, captured during load.
     default_wavelength : float, optional
         Return wavelength in nanometres, defaulting to 550.
     """
@@ -112,46 +127,69 @@ class ExperimentConfig:
     source: Path
     output_directory: Path
     reference_measurement_directory: Path
-    references: Mapping[str, ReferenceDetector]
+    reference_detectors: Mapping[str, ReferenceDetector]
     intervals: tuple[ReferenceInterval, ...]
     limits: Mapping[str, Setting]
-    leds: Mapping[str, LEDSettings]
-    lock_in_settings: Mapping[str, object]
-    converter_settings: Mapping[str, object]
+    led_drivers: Mapping[str, LEDDriverSettings]
+    lock_in_amplifier_settings: Mapping[str, object]
+    current_to_voltage_converter_settings: Mapping[str, object]
     default_wavelength: float = 550.0
     chopper_settings: Mapping[str, str] = field(
         default_factory=lambda: MappingProxyType({})
     )
+    resolved_configuration: Mapping[str, object] = field(default_factory=dict)
+    configuration_text: Mapping[Path, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
-class ScanTarget:
-    """One named scan target and its optional logical selector address.
+class Device:
+    """Identify one device on a named sample and its location for this measurement.
 
     Parameters
     ----------
-    name : str
-        Safe single path component used to identify the scan target.
-    sample : str or None, optional
-        Logical sample letter A..Z, defaulting to None for direct wiring.
-    device : int or None, optional
-        One-based logical device number. Both sample and device must be supplied
-        together, or both omitted for a direct connection.
+    sample_name : str
+        Physical sample name, shared by all devices on that sample.
+    device_number : int
+        One-based number relative to that sample.
+    slot : str or None, optional
+        Mounting slot A..Z for a device selector, or None for direct wiring.
     """
 
-    name: str
-    sample: str | None = None
-    device: int | None = None
+    sample_name: str
+    device_number: int
+    slot: str | None = None
+
+    @property
+    def identity(self) -> tuple[str, int]:
+        """Read the device identity without its temporary mounting location.
+
+        Returns
+        -------
+        tuple of str and int
+            Sample name and relative device number.
+        """
+        return self.sample_name, self.device_number
+
+    @property
+    def identifier(self) -> str:
+        """Read the filename component distinguishing devices on the same sample.
+
+        Returns
+        -------
+        str
+            Sample name followed by device_N, where N is the relative number.
+        """
+        return f"{self.sample_name}_device_{self.device_number}"
 
 
 @dataclass(frozen=True)
 class ScanRequest:
-    """Ordered samples and optional overrides for one experiment invocation.
+    """Ordered devices and optional overrides for one experiment invocation.
 
     Parameters
     ----------
-    samples : tuple of ScanTarget
-        ScanTargets in scan order.
+    devices : tuple of Device
+        Devices in scan order.
     experiment_folder : str
         Relative output folder beneath the configured output directory.
     settings : Mapping[str, object], optional
@@ -160,7 +198,7 @@ class ScanRequest:
         LED current overrides in amperes.
     """
 
-    samples: tuple[ScanTarget, ...]
+    devices: tuple[Device, ...]
     experiment_folder: str
     settings: Mapping[str, object] = field(default_factory=dict)
     led_currents: Mapping[str, float] = field(default_factory=dict)
@@ -172,8 +210,8 @@ class ResolvedRequest:
 
     Parameters
     ----------
-    samples : tuple of ScanTarget
-        Validated ordered samples.
+    devices : tuple of Device
+        Validated ordered devices.
     experiment_folder : pathlib.Path
         Resolved output path contained by the configured output directory.
     settings : Mapping[str, float, int, or bool]
@@ -184,11 +222,54 @@ class ResolvedRequest:
         Increasing scan wavelengths in nanometres.
     """
 
-    samples: tuple[ScanTarget, ...]
+    devices: tuple[Device, ...]
     experiment_folder: Path
     settings: Mapping[str, float | int | bool | None]
     led_currents: Mapping[str, float]
     wavelengths: tuple[float, ...]
+
+
+def _sample_name(value: object) -> str:
+    """Validate a physical sample name used in saved device filenames.
+
+    Parameters
+    ----------
+    value : object
+        Requested sample name.
+
+    Returns
+    -------
+    str
+        Nonempty safe filename component.
+    """
+    if not isinstance(value, str):
+        raise TypeError("sample_name must be a string")
+    if (
+        not value
+        or value in {".", ".."}
+        or any(c in value for c in "/\\")
+        or any(ord(c) < 32 for c in value)
+    ):
+        raise ValueError(f"unsafe sample name {value!r}")
+    return value
+
+
+def _device_number(value: object) -> int:
+    """Validate a one-based device number relative to a physical sample.
+
+    Parameters
+    ----------
+    value : object
+        Requested device number.
+
+    Returns
+    -------
+    int
+        Positive integer; booleans are rejected.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("device_number must be a positive integer")
+    return value
 
 
 def _table(value: object, name: str) -> Mapping[str, object]:
@@ -363,12 +444,13 @@ def _validate_value(setting: Setting, value: object, name: str) -> float | int |
 
 
 def load_experiment_config(path: str | Path) -> ExperimentConfig:
-    """Load experiment and instrument settings from a TOML file.
+    """Resolve TOML inheritance and validate experiment and instrument settings.
 
     Parameters
     ----------
     path : str or pathlib.Path
-        TOML configuration path; relative configured paths use its parent.
+        Leaf TOML file; optional extends chains must stay in its directory.
+        Relative calibration and output paths use that same directory.
 
     Returns
     -------
@@ -376,16 +458,15 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         Validated immutable configuration.
     """
     source = Path(path).resolve()
-    with source.open("rb") as file:
-        raw: Any = tomllib.load(file)
-    root = _table(raw, "configuration")
+    loaded = load_toml(source)
+    root = _table(loaded.data, "configuration")
     exp = _table(root.get("experiment"), "experiment")
     system_data = {key: value for key, value in root.items() if key != "experiment"}
     system = parse_config(system_data)
     allowed = {
         "output_directory",
         "reference_measurement_directory",
-        "references",
+        "reference_detectors",
         "intervals",
         "settings",
     }
@@ -401,19 +482,33 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         exp.get("reference_measurement_directory"),
         "experiment.reference_measurement_directory",
     )
-    refs: dict[str, ReferenceDetector] = {}
+    reference_detectors: dict[str, ReferenceDetector] = {}
     for name, value in _table(
-        exp.get("references", {}), "experiment.references"
+        exp.get("reference_detectors", {}), "experiment.reference_detectors"
     ).items():
-        entry = _table(value, f"experiment.references.{name}")
-        if entry.keys() != {"calibration_file"}:
-            raise ValueError(f"experiment.references.{name} requires calibration_file")
-        refs[name] = ReferenceDetector(
+        entry = _table(value, f"experiment.reference_detectors.{name}")
+        if entry.keys() != {"sample_name", "device_number", "calibration_file"}:
+            raise ValueError(
+                f"reference detector {name!r} requires sample_name, device_number, calibration_file"
+            )
+        sample_name = _sample_name(entry["sample_name"])
+        device_number = _device_number(entry["device_number"])
+        if any(
+            (detector.sample_name, detector.device_number)
+            == (sample_name, device_number)
+            for detector in reference_detectors.values()
+        ):
+            raise ValueError(
+                f"duplicate reference device {sample_name!r}, device {device_number}"
+            )
+        reference_detectors[name] = ReferenceDetector(
+            sample_name,
+            device_number,
             _path(
                 source.parent,
                 entry["calibration_file"],
-                f"references.{name}.calibration_file",
-            )
+                f"reference_detectors.{name}.calibration_file",
+            ),
         )
     intervals: list[ReferenceInterval] = []
     ranges = exp.get("intervals", [])
@@ -421,9 +516,9 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         raise TypeError("experiment.intervals must be an array of tables")
     for i, value in enumerate(ranges):
         entry = _table(value, f"experiment.intervals[{i}]")
-        if entry.keys() != {"start_nm", "stop_nm", "detector"}:
+        if entry.keys() != {"start_nm", "stop_nm", "reference_detector"}:
             raise ValueError(
-                f"experiment.intervals[{i}] requires start_nm, stop_nm, detector"
+                f"experiment.intervals[{i}] requires start_nm, stop_nm, reference_detector"
             )
         start, stop = (
             _finite(entry["start_nm"], "interval.start_nm"),
@@ -431,13 +526,19 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         )
         if (
             start > stop
-            or not isinstance(entry["detector"], str)
-            or entry["detector"] not in refs
+            or not isinstance(entry["reference_detector"], str)
+            or entry["reference_detector"] not in reference_detectors
         ):
             raise ValueError(f"invalid reference interval {i}")
-        intervals.append(ReferenceInterval(start, stop, entry["detector"]))
+        intervals.append(ReferenceInterval(start, stop, entry["reference_detector"]))
     settings_raw = _table(exp.get("settings", {}), "experiment.settings")
-    allowed_groups = {"lock_in", "converter", "monochromator", "chopper", "leds"}
+    allowed_groups = {
+        "lock_in_amplifier",
+        "current_to_voltage_converter",
+        "monochromator",
+        "chopper",
+        "led_drivers",
+    }
     if settings_raw.keys() - allowed_groups:
         raise ValueError(
             f"unknown settings groups: {', '.join(sorted(settings_raw.keys() - allowed_groups))}"
@@ -462,7 +563,7 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         *,
         allow_default: bool = False,
     ) -> None:
-        """Parse a grouped runtime setting into the legacy request key."""
+        """Parse a grouped runtime setting into its request parameter."""
         if field_name in raw_group:
             limits[canonical] = _setting(
                 raw_group[field_name],
@@ -470,8 +571,8 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
                 allow_default=allow_default,
             )
 
-    lock_raw = group(
-        "lock_in",
+    lock_in_amplifier_raw = group(
+        "lock_in_amplifier",
         {
             "input_mode",
             "input_coupling",
@@ -499,13 +600,16 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         "settling_time_constants",
     ):
         add_setting(
-            lock_raw,
+            lock_in_amplifier_raw,
             field_name,
             field_name,
             allow_default=field_name == "settling_time_constants",
         )
-    converter_raw = group("converter", {"coupling", "remote_sense", "bias"})
-    add_setting(converter_raw, "bias", "bias")
+    current_to_voltage_converter_raw = group(
+        "current_to_voltage_converter",
+        {"coupling", "remote_sense", "current_range", "current_compliance", "bias"},
+    )
+    add_setting(current_to_voltage_converter_raw, "bias", "bias")
     mono_raw = group(
         "monochromator", {"default_wavelength", "start_nm", "stop_nm", "step_nm"}
     )
@@ -549,21 +653,42 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         limits["settling_time_constants"] = Setting(None, minimum=0)
     if "bias" in limits and limits["bias"].default is None:
         limits["bias"] = Setting(0)
-    leds: dict[str, LEDSettings] = {}
-    for name, value in _table(settings_raw.get("leds", {}), "settings.leds").items():
-        entry = _table(value, f"settings.leds.{name}")
-        if entry.keys() != {"voltage_limit", "current"}:
-            raise ValueError(f"LED {name} requires voltage_limit and current")
-        voltage_limit = _finite(entry["voltage_limit"], f"leds.{name}.voltage_limit")
+    led_drivers: dict[str, LEDDriverSettings] = {}
+    for name, value in _table(
+        settings_raw.get("led_drivers", {}), "settings.led_drivers"
+    ).items():
+        entry = _table(value, f"settings.led_drivers.{name}")
+        required = {"voltage_limit", "current"}
+        if not required.issubset(entry) or entry.keys() - required - {
+            "overvoltage_limit",
+            "overcurrent_limit",
+        }:
+            raise ValueError(
+                f"LED driver {name} requires voltage_limit and current; optional protections are overvoltage_limit and overcurrent_limit"
+            )
+        voltage_limit = _finite(
+            entry["voltage_limit"], f"led_drivers.{name}.voltage_limit"
+        )
         if voltage_limit < 0:
-            raise ValueError(f"leds.{name}.voltage_limit must be nonnegative")
-        current = _setting(entry["current"], f"leds.{name}.current", allow_default=True)
+            raise ValueError(f"led_drivers.{name}.voltage_limit must be nonnegative")
+        current = _setting(
+            entry["current"], f"led_drivers.{name}.current", allow_default=True
+        )
         if current.minimum is None or current.minimum < 0:
             current = Setting(current.default, 0, current.maximum, current.choices)
-        leds[name] = LEDSettings(voltage_limit, current)
+        protections: dict[str, float] = {}
+        for protection in ("overvoltage_limit", "overcurrent_limit"):
+            if protection in entry:
+                value = _finite(entry[protection], f"led_drivers.{name}.{protection}")
+                if value <= 0:
+                    raise ValueError(
+                        f"led_drivers.{name}.{protection} must be positive"
+                    )
+                protections[protection] = value
+        led_drivers[name] = LEDDriverSettings(voltage_limit, current, **protections)
 
-    lock_fixed = {
-        key: lock_raw[key]
+    lock_in_amplifier_fixed = {
+        key: lock_in_amplifier_raw[key]
         for key in (
             "input_mode",
             "input_coupling",
@@ -575,16 +700,21 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
             "harmonic",
             "synchronous_filter_enabled",
         )
-        if key in lock_raw
+        if key in lock_in_amplifier_raw
     }
-    converter = MappingProxyType(
+    current_to_voltage_converter_settings = MappingProxyType(
         {
-            key: converter_raw[key]
-            for key in ("coupling", "remote_sense")
-            if key in converter_raw
+            key: current_to_voltage_converter_raw[key]
+            for key in (
+                "coupling",
+                "remote_sense",
+                "current_compliance",
+                "current_range",
+            )
+            if key in current_to_voltage_converter_raw
         }
     )
-    lock = MappingProxyType(lock_fixed)
+    lock_in_amplifier_settings = MappingProxyType(lock_in_amplifier_fixed)
     default_wave = _finite(
         mono_raw.get("default_wavelength", 550),
         "settings.monochromator.default_wavelength",
@@ -594,14 +724,16 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         source,
         output,
         refdir,
-        MappingProxyType(refs),
+        MappingProxyType(reference_detectors),
         tuple(intervals),
         MappingProxyType(limits),
-        MappingProxyType(leds),
-        lock,
-        converter,
+        MappingProxyType(led_drivers),
+        lock_in_amplifier_settings,
+        current_to_voltage_converter_settings,
         default_wave,
         MappingProxyType(chopper_fixed),
+        MappingProxyType(deepcopy(loaded.data)),
+        MappingProxyType(dict(loaded.source_text)),
     )
 
 
@@ -613,7 +745,7 @@ def resolve_request(config: ExperimentConfig, request: ScanRequest) -> ResolvedR
     config : ExperimentConfig
         Validated installation configuration.
     request : ScanRequest
-        Ordered samples, output folder, and runtime overrides.
+        Ordered devices, output folder, and runtime overrides.
 
     Returns
     -------
@@ -627,33 +759,37 @@ def resolve_request(config: ExperimentConfig, request: ScanRequest) -> ResolvedR
     ValueError
         If a value is unsafe, outside its limits, or yields an invalid scan.
     """
-    if not request.samples:
-        raise ValueError("request must include at least one sample")
-    for sample in request.samples:
-        if (
-            not sample.name
-            or sample.name in {".", ".."}
-            or any(c in sample.name for c in "/\\")
-            or any(ord(c) < 32 for c in sample.name)
+    if not request.devices:
+        raise ValueError("request must include at least one device")
+    identities: set[tuple[str, int]] = set()
+    sample_slots: dict[str, str | None] = {}
+    occupants: dict[str, str] = {}
+    for device in request.devices:
+        _sample_name(device.sample_name)
+        _device_number(device.device_number)
+        if device.slot is not None and (
+            not isinstance(device.slot, str)
+            or len(device.slot) != 1
+            or not "A" <= device.slot <= "Z"
         ):
-            raise ValueError(f"unsafe sample name {sample.name!r}")
-        if (sample.sample is None) != (sample.device is None):
+            raise ValueError("slot must be an uppercase letter A..Z")
+        if device.identity in identities:
+            raise ValueError(f"duplicate device {device.identity!r}")
+        identities.add(device.identity)
+        if (
+            device.sample_name in sample_slots
+            and sample_slots[device.sample_name] != device.slot
+        ):
             raise ValueError(
-                "sample letter and device number must be supplied together"
+                f"sample {device.sample_name!r} must occupy one slot per run"
             )
-        if sample.sample is not None:
-            if (
-                not isinstance(sample.sample, str)
-                or len(sample.sample) != 1
-                or not "A" <= sample.sample <= "Z"
-            ):
-                raise ValueError("sample must be an uppercase letter A..Z")
-            if (
-                isinstance(sample.device, bool)
-                or not isinstance(sample.device, int)
-                or sample.device < 1
-            ):
-                raise ValueError("device number must be a positive integer")
+        sample_slots[device.sample_name] = device.slot
+        if device.slot is not None:
+            occupant = occupants.setdefault(device.slot, device.sample_name)
+            if occupant != device.sample_name:
+                raise ValueError(
+                    f"slot {device.slot} cannot contain samples {occupant!r} and {device.sample_name!r} in one run"
+                )
     folder = Path(request.experiment_folder)
     if folder.is_absolute():
         raise ValueError("experiment_folder must be relative")
@@ -729,9 +865,9 @@ def resolve_request(config: ExperimentConfig, request: ScanRequest) -> ResolvedR
         wavelengths.append(float(current))
         current += step
     led_currents: dict[str, float] = {}
-    if request.led_currents.keys() - config.leds.keys():
+    if request.led_currents.keys() - config.led_drivers.keys():
         raise ValueError("unknown LED current override")
-    for name, led in config.leds.items():
+    for name, led in config.led_drivers.items():
         led_currents[name] = float(
             _validate_value(
                 led.current,
@@ -740,7 +876,7 @@ def resolve_request(config: ExperimentConfig, request: ScanRequest) -> ResolvedR
             )
         )
     return ResolvedRequest(
-        request.samples,
+        request.devices,
         resolved,
         MappingProxyType(values),
         MappingProxyType(led_currents),

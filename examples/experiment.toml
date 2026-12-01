@@ -1,42 +1,73 @@
-# Installation template, not a runnable measurement. Replace addresses and
-# verify all wiring, thresholds, shunt resistance, limits, and chopper mapping.
+# Physical installation template. Replace every address and verify wiring,
+# thresholds, shunt resistance, limits, selector mapping, and chopper settings.
 # Built-in factories dispatch on the driver identifiers below.
+# Examples spell out constructor and experiment inputs. Optional values may be
+# omitted only when the documented library/native default is what you intend.
+# An overlay inherits explicit base values; inheritance is not a fallback.
+# Omitted writable setup settings are left at the instrument's current state,
+# which may be a reset default. They are not automatically restored from here.
 
 [resources.monochromator]
 driver = "acton_sp2150"
+reset = false  # Default false; this resource does not support reset.
 [resources.monochromator.properties]
 resource_name = "ASRL1::INSTR"
+# connect_options defaults to an empty table; timeout is a VISA value in ms.
+# Protocol-required serial settings and framing are owned by the native driver.
+connect_options = { timeout = 2000 }
 
 [resources.lock_in]
 driver = "srs_sr830"
-reset = true
+reset = true  # Default false; omit only when reset is not wanted.
 [resources.lock_in.properties]
 resource_name = "GPIB0::8::INSTR"
+# 1 selects GPIB responses; omission infers the interface from a VISA address.
+# connect_options defaults to an empty table; timeout is in ms.
+connect_options = { timeout = 2000, output_interface = 1 }
 
 [resources.led_supply]
 driver = "rigol_dp800"
-reset = true
+reset = true  # Default false; omit only when reset is not wanted.
 [resources.led_supply.properties]
 resource_name = "TCPIP0::led-supply.example::INSTR"
+# connect_options defaults to an empty table; timeout is in ms.
+connect_options = { timeout = 2000 }
 
 [resources.chopper]
 driver = "thorlabs_mc2000b"
+reset = false  # Default false; this resource does not support reset.
 [resources.chopper.properties]
 resource_name = "ASRL2::INSTR"
+# connect_options defaults to an empty table; MC2000B timeout defaults to 2000 ms.
+connect_options = { timeout = 2000 }
 
-[resources.bias_source]
+[resources.converter]
 driver = "keithley_2400"
-reset = true
-[resources.bias_source.properties]
+reset = true  # Default false; omit only when reset is not wanted.
+[resources.converter.properties]
 resource_name = "GPIB0::24::INSTR"
+# connect_options defaults to an empty table; timeout is in ms.
+connect_options = { timeout = 2000 }
+
+[resources.device_selector]
+driver = "snaith_mux"
+reset = false  # Default false; this resource does not support reset.
+[resources.device_selector.properties]
+host = "placeholder.example"
+# Installed slot boards are hardware facts; there is no settable slots field.
+# The adapter does not automatically probe/reinitialize the slot inventory.
+port = 23  # Default 23; may be omitted to use it.
+timeout = 5.0  # Default 5 seconds; applies to native socket communication.
+max_response_bytes = 2048  # Default 2048; native response-size limit.
 
 [instruments.monochromator]
 mode = "hardware"
 resource = "monochromator"
 [instruments.monochromator.properties]
-grating_thresholds = []
-# Legacy switching schedule: position 1 open; positions 2--5 are
-# nominal 320, 590, 665, 715 nm filters. Verify against the installed wheel.
+grating_thresholds = []  # Default empty: always use grating position 1.
+# Legacy filter positions: 1 open; 2--5 nominally 320, 590, 665, 715 nm.
+# Confirm the installed wheel before measurement. Default empty thresholds
+# select filter position 1 throughout; omit only when that is intended.
 filter_thresholds = [370.0, 640.0, 715.0, 765.0]
 
 [instruments.lock_in]
@@ -44,6 +75,7 @@ mode = "hardware"
 resource = "lock_in"
 [instruments.lock_in.properties]
 max_record_samples = 16383
+# Default omitted: use the hardware capacity alone (16383 pairs on the SR830).
 
 [instruments.bias_light]
 mode = "hardware"
@@ -51,99 +83,153 @@ resource = "led_supply"
 [instruments.bias_light.properties]
 channel = 1
 
+[instruments.bias_light_2]
+mode = "hardware"
+resource = "led_supply"
+[instruments.bias_light_2.properties]
+channel = 2
+
+[instruments.bias_light_3]
+mode = "hardware"
+resource = "led_supply"
+[instruments.bias_light_3.properties]
+channel = 3
+
 [instruments.converter]
 mode = "hardware"
-resource = "bias_source"
+resource = "converter"
 [instruments.converter.properties]
-# Illustrative values, not recommendations for a particular DUT.
+# Illustrative values; verify the external shunt and DUT limits.
 shunt_resistance = 1000.0
-current_compliance = 0.01
 
 [instruments.chopper]
 mode = "hardware"
 resource = "chopper"
 
-[roles]
-led_drivers = ["bias_light"]
-monochromator = "monochromator"
-lock_in_amplifier = "lock_in"
-current_to_voltage_converter = "converter"
-chopper = "chopper"
+[instruments.device_selector]
+mode = "hardware"
+resource = "device_selector"
+[instruments.device_selector.properties.mapping]
+# Logical selectors can map to different physical slots/pixels as installed.
+A = { 1 = ["A", 1], 2 = ["A", 2], 3 = ["A", 3] }
+B = { 1 = ["B", 1], 2 = ["B", 2], 3 = ["B", 3] }
 
-
-# Example only: review limits and replace detector calibration before use.
-# Paths are relative to this file. Do not use the illustrative calibration.
+# Example only: replace both illustrative calibration files before measurement.
+# Paths are relative to this file.
 [experiment]
 output_directory = "measurements"
 reference_measurement_directory = "measurements"
 
-[experiment.settings.lock_in]
+[experiment.reference_detectors.ref_si]
+sample_name = "reference_sample"
+device_number = 1
+calibration_file = "reference-si.csv"
+[experiment.reference_detectors.ref_ge]
+sample_name = "reference_sample"
+device_number = 2
+calibration_file = "reference-ge.csv"
+
+[[experiment.intervals]]
+start_nm = 300.0
+stop_nm = 1100.0
+reference_detector = "ref_si"
+
+[[experiment.intervals]]
+start_nm = 1100.0
+stop_nm = 1500.0
+reference_detector = "ref_ge"
+
+[experiment.settings.lock_in_amplifier]
 input_mode = "differential"
 input_coupling = "ac"
 input_grounding = "floating"
 reference_source = "external"
 reference_trigger = "TTL_RISING_EDGE"
 line_notch_filter = "BOTH"
-auto_range_mode = "custom"
+auto_range_mode = "custom"  # Adapter default native; custom must be explicit.
 harmonic = 1
 synchronous_filter_enabled = false
-[experiment.settings.converter]
-remote_sense = true
-[experiment.references.ref_si]
-calibration_file = "reference-detector.csv"
-[[experiment.intervals]]
-start_nm = 350.0
-stop_nm = 1100.0
-detector = "ref_si"
+# Alternatives: replace the active setting above rather than defining it twice.
+# input_mode = "single_ended"  # Use input A instead of A minus B.
+# input_coupling = "dc"
+# input_grounding = "grounded"
+# reference_trigger = "ZERO_CROSSING"  # Sine reference.
+# reference_trigger = "TTL_FALLING_EDGE"
+# line_notch_filter = "OFF"  # Also LINE or SECOND_HARMONIC.
+# synchronous_filter_enabled = true  # Native frequency gating still applies.
+# auto_range_mode = "native"  # Native Auto Gain requires time_constant <= 1 s.
+# Custom mode supports longer time constants and settles at each range candidate.
 
-[experiment.settings.converter.bias]
+[experiment.settings.lock_in_amplifier.time_constant]
+default = 0.01
+choices = [
+    0.00001, 0.00003, 0.0001, 0.0003,
+    0.001, 0.003, 0.01, 0.03,
+    0.1, 0.3, 1.0, 3.0,
+    10.0, 30.0, 100.0, 300.0,
+    1000.0, 3000.0, 10000.0, 30000.0,
+]
+
+[experiment.settings.lock_in_amplifier.filter_order]
+default = 1
+choices = [1, 2, 3, 4]
+
+[experiment.settings.lock_in_amplifier.sample_rate]
+default = 128.0
+choices = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0]
+
+[experiment.settings.lock_in_amplifier.duration]
+default = 0.02
+minimum = 0.0
+# At zero, acquire one sample pair; positive durations request complete records.
+# Alternative one-shot acquisition: default = 0.0.
+maximum = 262128.0
+
+[experiment.settings.lock_in_amplifier.auto_settle]
+default = true
+# default = false  # Use the manual multiplier in the next table instead.
+
+[experiment.settings.lock_in_amplifier.settling_time_constants]
+# Explicit manual default, used only when auto_settle is false.
+# Omit default to require a runtime multiplier whenever auto_settle is false.
+default = 10.0
+minimum = 0.0
+maximum = 100.0
+# Alternative: replace the manual default with 0.0 to skip settling.
+# With auto_settle true, the adapter recommendation is used instead of this value.
+
+[experiment.settings.current_to_voltage_converter]
+# Current measurement range in A; assignment explicitly disables autoranging.
+# Source current_compliance is a writable experiment setting separate from range.
+# The Keithley may round to a supported range; the adapter getter reads it back.
+# Omission leaves the existing range/autorange state, so keep this explicit.
+current_range = 0.01
+current_compliance = 0.01  # Source current limit in A; separate from measurement range.
+remote_sense = true
+# Set false for two-wire installations.
+
+[experiment.settings.current_to_voltage_converter.bias]
 default = 0.0
 minimum = -1.0
 maximum = 1.0
 
 [experiment.settings.monochromator]
-default_wavelength = 550.0
+default_wavelength = 550.0  # Default 550 nm; may be omitted to use it.
 
 [experiment.settings.monochromator.start_nm]
-default = 350.0
-minimum = 350.0
-maximum = 1100.0
+default = 500.0
+minimum = 300.0
+maximum = 1500.0
 
 [experiment.settings.monochromator.stop_nm]
-default = 1100.0
-minimum = 350.0
-maximum = 1100.0
+default = 501.0
+minimum = 300.0
+maximum = 1500.0
 
 [experiment.settings.monochromator.step_nm]
-default = 10.0
+default = 1.0
 minimum = 0.1
-maximum = 750.0
-
-[experiment.settings.lock_in.time_constant]
-default = 0.1
-minimum = 0.00001
-maximum = 30000.0
-
-[experiment.settings.lock_in.filter_order]
-default = 4
-choices = [1, 2, 3, 4]
-
-[experiment.settings.lock_in.sample_rate]
-default = 128.0
-choices = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0]
-
-[experiment.settings.lock_in.duration]
-default = 0.0
-minimum = 0.0
-# 16383 pairs / 0.0625 Hz; capacity at the selected rate is also checked.
-maximum = 262128.0
-
-[experiment.settings.lock_in.auto_settle]
-default = true
-
-[experiment.settings.lock_in.settling_time_constants]
-minimum = 0.0
-maximum = 100.0
+maximum = 1200.0
 
 [experiment.settings.chopper]
 blade = "MC1F10HP"
@@ -155,13 +241,35 @@ default = 137.0
 minimum = 20.0
 maximum = 1000.0
 
-[experiment.settings.leds.bias_light]
+[experiment.settings.led_drivers.bias_light]
 voltage_limit = 5.0
-[experiment.settings.leds.bias_light.current]
+overvoltage_limit = 5.5  # Protection trip threshold in V, above normal limit.
+overcurrent_limit = 0.025  # Protection trip threshold in A, above normal maximum.
+[experiment.settings.led_drivers.bias_light.current]
 default = 0.0
 minimum = 0.0
 maximum = 0.02
 
-# For direct wiring, use --dut NAME.
-# For multiplexing, add a resource, adapter and role as in device_selector.toml,
-# then configure its logical mapping and pass, for example, --dut NAME:A:1.
+[experiment.settings.led_drivers.bias_light_2]
+voltage_limit = 5.0
+overvoltage_limit = 5.5
+overcurrent_limit = 0.025
+[experiment.settings.led_drivers.bias_light_2.current]
+default = 0.0
+minimum = 0.0
+maximum = 0.02
+
+[experiment.settings.led_drivers.bias_light_3]
+voltage_limit = 5.0
+overvoltage_limit = 5.5
+overcurrent_limit = 0.025
+[experiment.settings.led_drivers.bias_light_3.current]
+default = 0.0
+minimum = 0.0
+maximum = 0.02
+
+# Alternative LED current defaults/limits belong in each channel's current table.
+# Keep each maximum within that channel's installed supply and LED rating.
+# Sample names describe specimens; numbered devices and mounting slots are
+# separate. The examples place reference_sample (devices 1 and 2) on slot A,
+# and DUT samples on slot B. Update the mapping to match installed hardware.

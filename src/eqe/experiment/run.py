@@ -12,9 +12,20 @@ from typing import Any
 from ..instruments.assembly import Instruments
 from ..instruments.base import Instrument
 from ..instruments.filters import RCFilter
-from .config import ExperimentConfig, ScanRequest, ScanTarget, resolve_request
-from .reference import detector_assignments, load_detector_eqe, select_references
-from .storage import timestamp, write_metadata, write_samples, write_summary
+from .config import Device, ExperimentConfig, ScanRequest, resolve_request
+from .reference import (
+    load_reference_detector_eqe,
+    reference_detector_assignments,
+    reference_detector_for_device,
+    select_references,
+)
+from .storage import (
+    timestamp,
+    write_configuration,
+    write_metadata,
+    write_samples,
+    write_summary,
+)
 
 PointCallback = Callable[[Mapping[str, object], Path, Path], None]
 
@@ -144,50 +155,58 @@ def _validate_hardware(
     wavelengths : tuple of float
         Requested wavelengths in nm.
     """
-    lock_in = instruments.lock_in_amplifier
-    mono = instruments.monochromator
-    converter = instruments.current_to_voltage_converter
-    if lock_in is None or mono is None or converter is None:
+    lock_in_amplifier = instruments.lock_in_amplifier
+    monochromator = instruments.monochromator
+    current_to_voltage_converter = instruments.current_to_voltage_converter
+    if (
+        lock_in_amplifier is None
+        or monochromator is None
+        or current_to_voltage_converter is None
+    ):
         raise ValueError("EQE requires a lock-in, monochromator, and current converter")
     for wavelength in (*wavelengths, config.default_wavelength):
-        _setting(mono, "wavelength", wavelength)
-    _setting(lock_in, "sample_rate", settings["sample_rate"])
+        _setting(monochromator, "wavelength", wavelength)
+    _setting(lock_in_amplifier, "sample_rate", settings["sample_rate"])
     duration = settings["duration"]
     rate = settings["sample_rate"]
-    if duration * rate > lock_in.buffer_capacity:
+    if duration * rate > lock_in_amplifier.buffer_capacity:
         raise ValueError(
             f"Duration {duration:g} s at {rate:g} samples/s exceeds buffer capacity "
-            f"{lock_in.buffer_capacity}; maximum duration is "
-            f"{lock_in.buffer_capacity / rate:g} s"
+            f"{lock_in_amplifier.buffer_capacity}; maximum duration is "
+            f"{lock_in_amplifier.buffer_capacity / rate:g} s"
         )
     _setting(
-        lock_in,
+        lock_in_amplifier,
         "low_pass_filter",
         RCFilter(settings["time_constant"], settings["filter_order"]),
     )
-    for name, value in config.lock_in_settings.items():
-        _setting(lock_in, name, value)
-    for name, value in config.converter_settings.items():
-        _setting(converter, name, value)
-    if "gain" not in converter.attributes:
+    for name, value in config.lock_in_amplifier_settings.items():
+        _setting(lock_in_amplifier, name, value)
+    for name, value in config.current_to_voltage_converter_settings.items():
+        _setting(current_to_voltage_converter, name, value)
+    if "gain" not in current_to_voltage_converter.attributes:
         raise ValueError("Current converter must expose conversion gain")
-    gain = converter.gain
+    gain = current_to_voltage_converter.gain
     if not isfinite(gain) or gain <= 0:
         raise ValueError("Conversion gain must be finite and positive")
-    if "bias" in converter.attributes:
-        _setting(converter, "bias", settings["bias"])
-        _setting(converter, "bias", 0.0)
+    if "bias" in current_to_voltage_converter.attributes:
+        _setting(current_to_voltage_converter, "bias", settings["bias"])
+        _setting(current_to_voltage_converter, "bias", 0.0)
     elif settings["bias"] != 0:
         raise ValueError("Converter cannot apply the requested nonzero bias")
-    if set(config.leds) != set(instruments.led_drivers):
+    if set(config.led_drivers) != set(instruments.led_drivers):
         raise ValueError(
             "Assemble exactly the LED drivers configured for the experiment"
         )
     for name, led in instruments.led_drivers.items():
         _setting(led, "current", led_currents[name])
-        _setting(led, "voltage_limit", config.leds[name].voltage_limit)
+        _setting(led, "voltage_limit", config.led_drivers[name].voltage_limit)
         _setting(led, "enabled", bool(led_currents[name] > 0))
-        if led_currents[name] > 0 and config.leds[name].voltage_limit <= 0:
+        for protection in ("overvoltage_limit", "overcurrent_limit"):
+            threshold = getattr(config.led_drivers[name], protection)
+            if threshold is not None:
+                _setting(led, protection, threshold)
+        if led_currents[name] > 0 and config.led_drivers[name].voltage_limit <= 0:
             raise ValueError(f"LED {name} requires a positive fixed voltage limit")
     chopper = instruments.chopper
     if chopper is not None:
@@ -200,7 +219,7 @@ def _validate_hardware(
 def _scan(
     instruments: Instruments,
     config: ExperimentConfig,
-    sample: ScanTarget,
+    device: Device,
     settings: Mapping[str, Any],
     led_currents: Mapping[str, float],
     wavelengths: tuple[float, ...],
@@ -208,7 +227,7 @@ def _scan(
     on_point: PointCallback | None,
     requested_settings: Mapping[str, object],
 ) -> ScanResult:
-    """Save one sample scan and restore electrical outputs and alignment wavelength.
+    """Save one device scan and restore electrical outputs and alignment wavelength.
 
     Parameters
     ----------
@@ -216,8 +235,8 @@ def _scan(
         Borrowed connected adapters.
     config : ExperimentConfig
         Installation settings and reference definitions.
-    sample : ScanTarget
-        Runtime sample identity and slot.
+    device : Device
+        Sample name, relative device number, and mounting slot.
     settings, led_currents : mapping
         Validated resolved settings and currents in amperes.
     wavelengths : tuple of float
@@ -234,21 +253,29 @@ def _scan(
     ScanResult
         Saved paths and summaries, without retaining raw buffers.
     """
-    lock_in = instruments.lock_in_amplifier
-    mono = instruments.monochromator
-    converter = instruments.current_to_voltage_converter
-    assert lock_in is not None and mono is not None and converter is not None
-    is_reference = sample.name in config.references
+    lock_in_amplifier = instruments.lock_in_amplifier
+    monochromator = instruments.monochromator
+    current_to_voltage_converter = instruments.current_to_voltage_converter
+    assert (
+        lock_in_amplifier is not None
+        and monochromator is not None
+        and current_to_voltage_converter is not None
+    )
+    detector_name = reference_detector_for_device(config, device)
+    is_reference = detector_name is not None
     references = {} if is_reference else select_references(config, wavelengths)
-    assignments = () if is_reference else detector_assignments(config, wavelengths)
+    assignments = (
+        () if is_reference else reference_detector_assignments(config, wavelengths)
+    )
     calibration = None
     if is_reference:
-        calibration = config.references[sample.name].calibration_file
-        curve = load_detector_eqe(calibration)
+        assert detector_name is not None
+        calibration = config.reference_detectors[detector_name].calibration_file
+        curve = load_reference_detector_eqe(calibration)
         for wavelength in wavelengths:
             curve(wavelength)
 
-    stem = f"{timestamp()}_{sample.name}"
+    stem = f"{timestamp()}_{device.identifier}"
     directory = parent / stem
     directory.mkdir(parents=True, exist_ok=False)
     (directory / "samples").mkdir()
@@ -260,13 +287,24 @@ def _scan(
         shutil.copytree(
             reference.directory, directory / "references" / reference.directory.name
         )
-    shutil.copy2(config.source, directory / "configuration.toml")
+    write_configuration(
+        directory,
+        config.source,
+        config.configuration_text,
+        config.resolved_configuration,
+    )
     metadata: dict[str, Any] = {
-        "format_version": 1,
+        "format_version": 2,
+        "configuration_sources": [
+            f"configuration-sources/{path.name}" for path in config.configuration_text
+        ],
+        "resolved_configuration_file": "configuration.resolved.json",
+        "configuration_source_file": str(config.source),
         "kind": "reference" if is_reference else "eqe",
-        "sample_name": sample.name,
-        "sample": sample.sample,
-        "device": sample.device,
+        "sample_name": device.sample_name,
+        "slot": device.slot,
+        "device_number": device.device_number,
+        "reference_detector": detector_name,
         "started_at": datetime.now(UTC).isoformat(),
         "summary_file": summary.name,
         "calibration_file": "detector_eqe.csv" if is_reference else None,
@@ -291,19 +329,21 @@ def _scan(
         _electrical_off(instruments)
         if instruments.device_selector is not None:
             _assign(
-                instruments.device_selector, "selection", (sample.sample, sample.device)
+                instruments.device_selector,
+                "selection",
+                (device.slot, device.device_number),
             )
-        elif sample.sample is not None:
+        elif device.slot is not None:
             raise ValueError("A selection was requested without a device selector")
 
-        for name, value in config.lock_in_settings.items():
-            _assign(lock_in, name, value)
-        for name, value in config.converter_settings.items():
-            _assign(converter, name, value)
-        lock_in.low_pass_filter = RCFilter(
+        for name, value in config.lock_in_amplifier_settings.items():
+            _assign(lock_in_amplifier, name, value)
+        for name, value in config.current_to_voltage_converter_settings.items():
+            _assign(current_to_voltage_converter, name, value)
+        lock_in_amplifier.low_pass_filter = RCFilter(
             settings["time_constant"], settings["filter_order"]
         )
-        lock_in.sample_rate = settings["sample_rate"]
+        lock_in_amplifier.sample_rate = settings["sample_rate"]
         if instruments.chopper is not None:
             if config.chopper_settings:
                 _optional(instruments.chopper, "enabled", False)
@@ -312,11 +352,15 @@ def _scan(
             _assign(instruments.chopper, "frequency", settings["chopper_frequency"])
             _optional(instruments.chopper, "enabled", True)
         for name, led in instruments.led_drivers.items():
-            _assign(led, "voltage_limit", config.leds[name].voltage_limit)
+            for protection in ("overvoltage_limit", "overcurrent_limit"):
+                threshold = getattr(config.led_drivers[name], protection)
+                if threshold is not None:
+                    _assign(led, protection, threshold)
+            _assign(led, "voltage_limit", config.led_drivers[name].voltage_limit)
             _assign(led, "current", led_currents[name])
-        if "bias" in converter.attributes:
-            _assign(converter, "bias", settings["bias"])
-        _optional(converter, "bias_enabled", True)
+        if "bias" in current_to_voltage_converter.attributes:
+            _assign(current_to_voltage_converter, "bias", settings["bias"])
+        _optional(current_to_voltage_converter, "bias_enabled", True)
         for name, led in instruments.led_drivers.items():
             _assign(led, "enabled", bool(led_currents[name] > 0))
 
@@ -324,18 +368,18 @@ def _scan(
             None if settings["auto_settle"] else settings["settling_time_constants"]
         )
         for index, wavelength in enumerate(wavelengths):
-            mono.wavelength = wavelength
-            actual = mono.wavelength
+            monochromator.wavelength = wavelength
+            actual = monochromator.wavelength
             if not isclose(actual, wavelength, rel_tol=0, abs_tol=1e-6):
                 raise RuntimeError(
                     f"Monochromator returned {actual} nm, requested {wavelength} nm"
                 )
-            lock_in.auto_range()
-            acquisition = lock_in.acquire(
+            lock_in_amplifier.auto_range()
+            acquisition = lock_in_amplifier.acquire(
                 duration=settings["duration"] or None,
                 settling_time_constants=settling,
             )
-            gain = converter.gain
+            gain = current_to_voltage_converter.gain
             if not isfinite(gain) or gain <= 0:
                 raise ValueError("Conversion gain must be finite and positive")
             row: dict[str, Any] = {
@@ -348,12 +392,12 @@ def _scan(
                 "current_a": acquisition.magnitude / gain,
             }
             if not is_reference:
-                detector = assignments[index]
-                reference = references[detector]
+                reference_detector = assignments[index]
+                reference = references[reference_detector]
                 ref_current = reference.current(wavelength)
-                ref_eqe = reference.detector_eqe(wavelength)
+                ref_eqe = reference.reference_detector_eqe(wavelength)
                 row.update(
-                    reference_detector=detector,
+                    reference_detector=reference_detector,
                     reference_current_a=ref_current,
                     reference_eqe=ref_eqe,
                     eqe=ref_eqe * row["current_a"] / ref_current,
@@ -399,7 +443,7 @@ def _scan(
         except BaseException as error:
             failures.append(error)
         try:
-            mono.wavelength = config.default_wavelength
+            monochromator.wavelength = config.default_wavelength
         except BaseException as error:
             failures.append(error)
         metadata["finished_at"] = datetime.now(UTC).isoformat()
@@ -421,7 +465,7 @@ def run_experiment(
     *,
     on_point: PointCallback | None = None,
 ) -> tuple[ScanResult, ...]:
-    """Measure ordered samples, selecting current references before each DUT.
+    """Measure ordered devices, selecting current references before each DUT.
 
     Connection ownership remains with the caller. On failure, stop the invocation,
     preserve completed data, and attempt electrical shutdown and monochromator
@@ -434,7 +478,7 @@ def run_experiment(
     config : ExperimentConfig
         Validated installation settings, limits, storage, and reference definitions.
     request : ScanRequest
-        Ordered sample identities, runtime folder, and overrides of TOML defaults.
+        Ordered device identities, runtime folder, and overrides of TOML defaults.
     on_point : callable or None, optional
         Receives summary row, scan directory, and samples path after each point
         has been saved. Exceptions stop the run and trigger cleanup.
@@ -453,20 +497,20 @@ def run_experiment(
         resolved.wavelengths,
     )
     if instruments.device_selector is None and any(
-        sample.sample is not None for sample in resolved.samples
+        device.slot is not None for device in resolved.devices
     ):
         raise ValueError("A selection was requested without a device selector")
     if instruments.device_selector is not None:
-        for sample in resolved.samples:
-            if sample.sample is None or sample.device is None:
-                raise ValueError(
-                    "A logical sample letter and device number are required with a device selector"
-                )
+        for device in resolved.devices:
+            if device.slot is None:
+                raise ValueError("A mounting slot is required with a device selector")
             instruments.device_selector.validate_selection(
-                (sample.sample, sample.device)
+                (device.slot, device.device_number)
             )
             _setting(
-                instruments.device_selector, "selection", (sample.sample, sample.device)
+                instruments.device_selector,
+                "selection",
+                (device.slot, device.device_number),
             )
     parent = config.output_directory / resolved.experiment_folder
     requested_settings = dict(request.settings)
@@ -480,12 +524,12 @@ def run_experiment(
             requested_settings["settling_time_constants"]
         )
     results = []
-    for sample in resolved.samples:
+    for device in resolved.devices:
         results.append(
             _scan(
                 instruments,
                 config,
-                sample,
+                device,
                 resolved.settings,
                 resolved.led_currents,
                 resolved.wavelengths,

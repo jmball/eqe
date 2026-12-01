@@ -31,6 +31,9 @@ class VirtualCLITests(unittest.TestCase):
         self.config_path = self.directory / "setup.toml"
         shutil.copy2(ROOT / "examples/virtual-experiment.toml", self.config_path)
         shutil.copy2(
+            ROOT / "examples/experiment.toml", self.directory / "experiment.toml"
+        )
+        shutil.copy2(
             ROOT / "examples/reference-si.csv",
             self.directory / "reference-si.csv",
         )
@@ -41,7 +44,7 @@ class VirtualCLITests(unittest.TestCase):
         self.config = load_experiment_config(self.config_path)
         self.assertEqual(len(self.config.system.roles), 5)
         self.assertEqual(
-            set(self.config.leds), {"bias_light", "bias_light_2", "bias_light_3"}
+            set(self.config.led_drivers), {"bias_light", "bias_light_2", "bias_light_3"}
         )
         for instrument in self.config.system.instruments.values():
             self.assertEqual(instrument.mode, Mode.VIRTUAL)
@@ -60,7 +63,7 @@ class VirtualCLITests(unittest.TestCase):
         result = subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "examples/run_eqe.py"),
+                str(ROOT / "examples/experiment_cli.py"),
                 "--config",
                 str(self.config_path),
                 *arguments,
@@ -85,10 +88,10 @@ class VirtualCLITests(unittest.TestCase):
             "scan",
             "--experiment-folder",
             "operator/smoke",
-            "--dut",
-            "ref_si:A:1",
-            "--dut",
-            "sample:A:2",
+            "--device",
+            "reference_sample:1:A",
+            "--device",
+            "sample:1:B",
             "--duration",
             str(duration),
             "--bias",
@@ -101,12 +104,24 @@ class VirtualCLITests(unittest.TestCase):
             "0.015",
         )
         parent = self.config.output_directory / "operator/smoke"
-        reference = next(parent.glob("*_ref_si"))
-        dut = next(parent.glob("*_sample"))
+        reference = next(parent.glob("*_reference_sample_device_1"))
+        dut = next(parent.glob("*_sample_device_1"))
         expected_count = max(1, math.ceil(duration * 128))
         for directory, suffix in ((reference, "ref"), (dut, "eqe")):
             metadata = json.loads((directory / "metadata.json").read_text())
             self.assertEqual(metadata["status"], "complete")
+            self.assertEqual(metadata["format_version"], 2)
+            self.assertIn("sample_name", metadata)
+            self.assertIn("device_number", metadata)
+            self.assertIn("slot", metadata)
+            self.assertNotIn("sample", metadata)
+            identity = (
+                ("reference_sample", 1, "A") if suffix == "ref" else ("sample", 1, "B")
+            )
+            self.assertEqual(
+                (metadata["sample_name"], metadata["device_number"], metadata["slot"]),
+                identity,
+            )
             for point in metadata["points"]:
                 self.assertEqual(
                     set(point["auxiliary"]), {"aux1", "aux2", "aux3", "aux4"}
@@ -115,7 +130,7 @@ class VirtualCLITests(unittest.TestCase):
             self.assertEqual(set(metadata["instrument_modes"].values()), {"virtual"})
             self.assertEqual(
                 len(metadata["instrument_modes"]),
-                len(self.config.system.roles) + len(self.config.leds),
+                len(self.config.system.roles) + len(self.config.led_drivers),
             )
             self.assertEqual(
                 metadata["led_currents_a"],
@@ -147,6 +162,34 @@ class VirtualCLITests(unittest.TestCase):
                 else:
                     self.assertNotIn("eqe", row)
             self.assertTrue((directory / "configuration.toml").is_file())
+            sources = directory / "configuration-sources"
+            self.assertEqual(
+                {path.name for path in sources.iterdir()},
+                {"experiment.toml", "setup.toml"},
+            )
+            self.assertEqual(
+                (sources / "setup.toml").read_bytes(), self.config_path.read_bytes()
+            )
+            resolved = json.loads(
+                (directory / "configuration.resolved.json").read_text()
+            )
+            self.assertNotIn("extends", resolved)
+            self.assertEqual(
+                resolved["experiment"]["settings"]["current_to_voltage_converter"][
+                    "current_range"
+                ],
+                0.01,
+            )
+            self.assertNotIn("roles", resolved)
+            self.assertEqual(
+                resolved["resources"]["lock_in"]["driver"], "virtual_sr830"
+            )
+            self.assertEqual(
+                resolved["experiment"]["settings"]["lock_in_amplifier"][
+                    "auto_range_mode"
+                ],
+                "custom",
+            )
         copied_reference = dut / "references" / reference.name
         self.assertTrue((copied_reference / "detector_eqe.csv").is_file())
         self.assertEqual(len(list((copied_reference / "samples").glob("*.tsv"))), 2)
@@ -172,8 +215,8 @@ class VirtualCLITests(unittest.TestCase):
             "scan",
             "--experiment-folder",
             "operator/si-ge",
-            "--dut",
-            "ref_si:A:1",
+            "--device",
+            "reference_sample:1:A",
             "--start-nm",
             "1099",
             "--stop-nm",
@@ -185,8 +228,8 @@ class VirtualCLITests(unittest.TestCase):
             "scan",
             "--experiment-folder",
             "operator/si-ge",
-            "--dut",
-            "ref_ge:A:1",
+            "--device",
+            "reference_sample:2:A",
             "--start-nm",
             "1100",
             "--stop-nm",
@@ -198,8 +241,8 @@ class VirtualCLITests(unittest.TestCase):
             "scan",
             "--experiment-folder",
             "operator/si-ge",
-            "--dut",
-            "boundary_sample:A:3",
+            "--device",
+            "boundary_sample:3:B",
             "--start-nm",
             "1099",
             "--stop-nm",
@@ -209,7 +252,12 @@ class VirtualCLITests(unittest.TestCase):
         )
 
         parent = self.config.output_directory / "operator/si-ge"
-        dut = next(parent.glob("*_boundary_sample"))
+        dut = next(parent.glob("*_boundary_sample_device_3"))
+        reference_devices = {
+            json.loads((path / "metadata.json").read_text())["device_number"]
+            for path in parent.glob("*_reference_sample_device_*")
+        }
+        self.assertEqual(reference_devices, {1, 2})
         metadata = json.loads((dut / "metadata.json").read_text())
         self.assertEqual(set(metadata["references"]), {"ref_si", "ref_ge"})
         with next(dut.glob("*.eqe.tsv")).open(newline="") as stream:

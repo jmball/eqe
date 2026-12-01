@@ -626,8 +626,8 @@ class Monochromator(Instrument):
 def wavelength_position(wavelength: float, thresholds: tuple[float, ...]) -> int:
     """One-based grating/filter position; equality remains on the lower position.
 
-    This preserves the existing set_wavelength threshold convention. Concrete
-    adapters supply validated installation thresholds and perform the movement.
+    Concrete adapters supply validated installation thresholds and perform
+    the movement. A threshold is crossed only above its exact wavelength.
 
     Parameters
     ----------
@@ -766,9 +766,10 @@ class DeviceSelector(Instrument):
     """Define the interface for switching the measurement path to a DUT.
 
     A device selector routes the connected instruments to a selected device under
-    test (DUT). Callers supply an uppercase sample letter and one-based device number;
-    adapters map them to physical routes and wait for their documented
-    completion condition.
+    test (DUT). A sample is the physical specimen being measured. Callers supply
+    an uppercase slot key identifying where that specimen is mounted and a
+    one-based device number within that slot. Adapters map the logical selection
+    to a physical route and wait for their documented completion condition.
     They implement the selection property, initialization, and any device-specific
     interlocks. Completion may be command acknowledgement rather than contact
     readback; concrete adapters document which state they report.
@@ -780,20 +781,21 @@ class DeviceSelector(Instrument):
     Attributes
     ----------
     selection : tuple of str and int
-        Uppercase sample letter and one-based device number. Assignment blocks until
-        the adapter's documented completion condition is met, which may be
-        acknowledgement rather than physical contact readback.
+        Uppercase mounted slot key and one-based relative device number.
+        Assignment blocks until the adapter's documented completion condition
+        is met, which may be acknowledgement rather than physical contact
+        readback.
     """
 
     @instrument_attribute(tuple)
     @abstractmethod
     def selection(self) -> tuple[str, int]:
-        """Return the selected logical sample letter and one-based device.
+        """Return the selected logical slot key and one-based device.
 
         Returns
         -------
         tuple of str and int
-            Current logical sample and device.
+            Current logical slot and device number.
         """
         ...
 
@@ -803,29 +805,30 @@ class DeviceSelector(Instrument):
         Parameters
         ----------
         value : object
-            Requested tuple containing an uppercase sample letter and positive device number.
+            Requested tuple containing an uppercase slot key and positive device
+            number.
 
         Returns
         -------
         tuple of str and int
-            Validated sample letter and device number.
+            Validated slot key and device number.
 
         Raises
         ------
         TypeError
             If value has the wrong shape or a field has the wrong type.
         ValueError
-            If sample is not A..Z or device is less than one.
+            If slot is not A..Z or device is less than one.
         """
         if not isinstance(value, tuple) or len(value) != 2:
-            raise TypeError("selection must be a (sample, device) tuple")
-        sample, device = value
-        if not isinstance(sample, str):
-            raise TypeError("selection sample must be an uppercase letter")
-        if len(sample) != 1 or not "A" <= sample <= "Z":
-            raise ValueError("selection sample must be an uppercase letter A..Z")
-        if isinstance(device, bool) or not isinstance(device, int):
-            raise TypeError("selection device must be an integer")
-        if device < 1:
-            raise ValueError("selection device must be at least 1")
-        return sample, device
+            raise TypeError("selection must be a (slot, device_number) tuple")
+        slot, device_number = value
+        if not isinstance(slot, str):
+            raise TypeError("selection slot must be an uppercase letter")
+        if len(slot) != 1 or not "A" <= slot <= "Z":
+            raise ValueError("selection slot must be an uppercase letter A..Z")
+        if isinstance(device_number, bool) or not isinstance(device_number, int):
+            raise TypeError("selection device_number must be an integer")
+        if device_number < 1:
+            raise ValueError("selection device_number must be at least 1")
+        return slot, device_number

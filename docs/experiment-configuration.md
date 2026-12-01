@@ -7,17 +7,15 @@ those settings to a full wavelength scan. Precision means repeatability here;
 more averaging cannot be relied on to fix calibration errors, overload, drift,
 or alias bias.
 
-The operating procedure below is independent of the library API. Currently the
-repository provides role interfaces and hardware-free examples, not a production
-SR830 adapter or a migrated experiment routine. The new interface has explicit
-sample_rate assignment and a read-only effective record capacity: the smaller of
+The operating procedure below applies to the current experiment and SR830
+adapter. The lock-in interface has explicit sample_rate assignment and a
+read-only effective record capacity: the smaller of
 hardware capacity and an optional configured max_record_samples. Streaming
 adapters require the configured limit. Acquisition includes recommended settling;
 settling_time_constants overrides that recommendation and zero skips waiting.
 Synchronous-filter enablement is explicit and its actual activity is recorded
-when supported. The standalone lock-in example demonstrates sample-rate and
-capacity inputs using its companion TOML file; a production setup needs the
-corresponding concrete adapter. The legacy scan remains separate. See the
+when supported. The experiment configurations show installation capacity
+properties and runtime sample-rate choices. See the
 [instrument interfaces guide](instruments.md) and [cached manual index](reference-manuals.md).
 
 ## What the settings control

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from ..attributes import instrument_attribute
 from ..config import Mode
+from ..filters import positive_number
 from ..roles import LEDDriver
 from .common import DriverResource
 
@@ -21,8 +22,11 @@ class DP800LEDDriver(LEDDriver):
     The adapter borrows a shared DriverResource and never connects or
     disconnects its supply. Current maps to the channel current setting in
     amperes, voltage_limit maps to its voltage setting in volts, and enabled
-    maps to its output enable state. Setters wait for pending SCPI operations
-    to complete before returning.
+    maps to its output enable state. Protection limit assignments set the
+    threshold and enable that protection without enabling the output. These
+    limits are separate from normal current and voltage setpoints; protection
+    trips are not cleared automatically. Setters wait for pending SCPI
+    operations to complete before returning.
 
     Parameters
     ----------
@@ -185,6 +189,82 @@ class DP800LEDDriver(LEDDriver):
         """
         self._channel_view().output_enabled = value
         self.resource.driver.wait()
+
+    @instrument_attribute(float, unit="V")
+    def overvoltage_limit(self) -> float:
+        """Read this channel's overvoltage protection threshold in volts.
+
+        Returns
+        -------
+        float
+            Actual configured overvoltage trip threshold in volts.
+        """
+        return self._channel_view().ovp_value
+
+    @overvoltage_limit.setter
+    def overvoltage_limit(self, value: float) -> None:
+        """Set a positive threshold and enable overvoltage protection.
+
+        Assignment does not enable the output or clear a protection trip.
+
+        Parameters
+        ----------
+        value : float
+            Positive overvoltage protection threshold in volts.
+
+        Raises
+        ------
+        ValueError
+            If value is not positive and finite.
+        RuntimeError
+            If the instrument does not enable protection.
+        """
+        value = positive_number(value, "overvoltage_limit")
+        channel = self._channel_view()
+        channel.ovp_value = value
+        self.resource.driver.wait()
+        channel.ovp_enabled = True
+        self.resource.driver.wait()
+        if not channel.ovp_enabled:
+            raise RuntimeError(f"{self.name}: overvoltage protection did not enable")
+
+    @instrument_attribute(float, unit="A")
+    def overcurrent_limit(self) -> float:
+        """Read this channel's overcurrent protection threshold in amperes.
+
+        Returns
+        -------
+        float
+            Actual configured overcurrent trip threshold in amperes.
+        """
+        return self._channel_view().ocp_value
+
+    @overcurrent_limit.setter
+    def overcurrent_limit(self, value: float) -> None:
+        """Set a positive threshold and enable overcurrent protection.
+
+        Assignment does not enable the output or clear a protection trip.
+
+        Parameters
+        ----------
+        value : float
+            Positive overcurrent protection threshold in amperes.
+
+        Raises
+        ------
+        ValueError
+            If value is not positive and finite.
+        RuntimeError
+            If the instrument does not enable protection.
+        """
+        value = positive_number(value, "overcurrent_limit")
+        channel = self._channel_view()
+        channel.ocp_value = value
+        self.resource.driver.wait()
+        channel.ocp_enabled = True
+        self.resource.driver.wait()
+        if not channel.ocp_enabled:
+            raise RuntimeError(f"{self.name}: overcurrent protection did not enable")
 
 
 def _create_driver() -> DP800:

@@ -5,22 +5,13 @@ For choosing measurement settings and assessing data, see the
 
 The `eqe.instruments` package provides disconnected factories, role interfaces,
 Tango-like attributes, shared-resource assembly, and session lifecycle management.
-It coexists with the original `eqe.scan()` API; that function has not migrated to
-these interfaces. Python 3.13+ is required.
+Python 3.13+ is required.
 
-The [concrete adapters](concrete-adapters.md) support five hardware drivers from
+The [concrete adapters](concrete-adapters.md) support six hardware drivers from
 GitHub through explicit per-role factory dispatch. Each selected role factory
 chooses both its adapter and its resource implementation. Virtual SR830, SP-2150,
 and DP800 adapters are available through the same factories. There is no runtime
 registration or plugin discovery.
-The runnable [demonstration](../examples/instrument_setup.py) uses in-memory test
-adapters and [TOML configuration](../examples/instruments.toml), without connecting
-hardware:
-
-```sh
-python examples/instrument_setup.py
-```
-
 ## Role naming
 
 The public roles are LockInAmplifier, CurrentToVoltageConverter, LEDDriver,
@@ -29,66 +20,55 @@ TIAs, passive shunts, and SMU-based conversion; gain remains in V/A and unsuppor
 controls remain absent. Each LEDDriver represents one independently controlled
 logical channel, even when several channels share a physical power supply.
 
-The role API and configuration vocabulary have been renamed together:
-
-| Previous name | Current name |
-| --- | --- |
-| TIA | CurrentToVoltageConverter |
-| LockIn | LockInAmplifier |
-| LEDOutput | LEDDriver |
-| create_tia | create_current_to_voltage_converter |
-| create_lockin | create_lock_in_amplifier |
-| create_led_output | create_led_driver |
-| instruments.tia / roles.tia | current_to_voltage_converter field/key |
-| instruments.lockin / roles.lockin | lock_in_amplifier field/key |
-| build_instruments(..., led_names=...) | build_instruments(..., led_driver_names=...) |
-
-Update imports and role keys together. Logical instrument names
-remain arbitrary; for example, current_to_voltage_converter may select an
-instrument named passive_converter. LockInAcquisition retains its name because
-it represents acquired data. The legacy scan interface is unchanged.
+Logical instrument names are arbitrary; for example,
+current_to_voltage_converter may select an instrument named passive_converter.
+LockInAcquisition names acquired data.
 
 ## Configuration and selection
 
-Load a file with `load_config(path)`, or pass a decoded mapping to `parse_config()`.
-Both return dataclasses. Top-level tables are `resources`, `instruments`, and
-`roles`. Unknown keys, invalid types, and unresolved references are rejected.
-DeviceSelector selections use logical sample letters A through Z and positive,
+For instrument-only configurations, load a file with `load_config(path)`, or pass a decoded mapping to `parse_config()`.
+Both return dataclasses. Top-level tables are `resources` and `instruments`;
+role assignments are inferred from supported adapter drivers. Unknown keys,
+invalid types, ambiguous role assignments, and unresolved references are
+rejected. Experiment configuration loading also supports the single-base
+`extends` overlay described in the [experiment guide](eqe-experiment.md).
+DeviceSelector selections use mounting slot letters A through Z and positive,
 one-based device numbers; explicit instrument mappings connect those identifiers
-to physical wiring.
+to physical wiring. Device sample names identify specimens independently of slots.
 
 ```toml
 [resources.controller]
-driver = "my_controller"
-
+driver = "rigol_dp800"
 [resources.controller.properties]
-address = "installation-specific-address"
+resource_name = "TCPIP0::led-supply.example::INSTR"
 
 [instruments.red]
-driver = "my_led_channel"
 mode = "hardware"
 resource = "controller"
-
 [instruments.red.properties]
 channel = 1
 
-[instruments.converter_a]
-driver = "my_passive_converter"
+[resources.bias_source]
+driver = "keithley_2400"
+[resources.bias_source.properties]
+resource_name = "GPIB0::24::INSTR"
+
+[instruments.converter]
 mode = "hardware"
-
-[instruments.converter_a.properties]
-fixed_gain_v_per_a = 1e6
-
-[roles]
-current_to_voltage_converter = "converter_a"
+resource = "bias_source"
+[instruments.converter.properties]
+shunt_resistance = 1000.0
 ```
 
-This is a schema illustration; driver identifiers are handled by the built-in
-factories.
+These identifiers select built-in adapters. Replace the example addresses and
+verify the construction values before connecting.
+Keithley `shunt_resistance` is an installation property. Set `current_range` and
+`current_compliance` under `experiment.settings.current_to_voltage_converter`;
+both are writable experiment setup settings in amperes.
 
-- `properties` contains installation parameters consumed by the selected driver's
-  validator and constructor, such as channel number or fixed gain. Validators
-  return driver-specific configuration dataclasses and reject unknown fields.
+- `properties` contains installation parameters passed to resource or adapter
+  constructors, such as channel number or shunt resistance. Constructors validate
+  them without opening connections.
 - Instrument configuration contains installation properties only. Keep desired
   runtime values in caller-owned data and assign them explicitly through adapter
   properties after connection; assignments validate and write the values.
@@ -96,17 +76,20 @@ factories.
   factory branch: `hardware`, `virtual`, or `disabled`. There is no fallback on
   hardware failure.
 - `resource` optionally refers to a named shared controller. Register each physical
-  connection once; reuse that name across its logical adapters. A passive adapter
-  need not reference a resource.
+  connection once; reuse that name across its logical adapters. The current native
+  adapters require a resource; passive custom objects can be constructed in Python.
 - Singular roles are `lock_in_amplifier`, `monochromator`, `current_to_voltage_converter`, `chopper`, and `device_selector`.
-  A role maps to one named adapter. Missing roles remain `None` in the collection;
-  measurement code must require the roles it needs. A disabled role is an actual
-  selected adapter, rather than `None`.
-- LEDs are selected separately through `led_driver_names`, a list of logical names.
-  Assembly rejects two selected LED adapters targeting the same channel on the
-  same named resource, even if they use different drivers. Each LED
-  driver supplies a canonical channel identity for that check. Unselected outputs
-  and their unused resources are not constructed or connected.
+  The parser infers each role from supported adapter drivers. If more than one
+  enabled instrument can fill a singular role, configuration fails and the
+  installation must be made unambiguous. Disabled instruments are ignored.
+  Missing roles remain `None` in the collection; measurement code must require
+  the roles it needs.
+- Every enabled LED driver is collected automatically, using the logical
+  instrument names. There is no role list to maintain. Assembly rejects two
+  selected LED adapters targeting the same channel on the same named resource,
+  even if they use different drivers. Each LED driver supplies a canonical
+  channel identity for that check. Unused resources are not constructed or
+  connected.
 
 The virtual identifiers `virtual_sr830`, `virtual_sp2150`, and `virtual_dp800`
 select virtual lock-in, monochromator, and LED supply adapters through the same
@@ -207,8 +190,9 @@ is the configuration for the named resource referenced by the instrument, or
 cache keyed by resource name. A factory borrows a compatible cached resource or
 creates and stores one; this lets callers share a connection across adapters.
 `build_instruments(config, *, led_driver_names=None)` supplies
-one cache to all selected factories. Omitting led_driver_names selects the
-collection declared by roles.led_drivers; passing an empty tuple selects none.
+one cache to all selected factories. Omitting led_driver_names uses every
+inferred enabled LED; passing an empty tuple selects none, and an explicit list
+can select a subset.
 Each instrument references a resource. The optional instrument driver identifier
 defaults to that resource's driver, so normal installations declare it only once
 on the resource. Explicit identifiers remain supported for adapters with distinct
@@ -217,9 +201,10 @@ identifiers and for resource-free instruments.
 For standalone construction, the caller can own the cache directly:
 
 ```python
-from eqe.instruments import create_led_driver, load_config
+from eqe.experiment import load_experiment_config
+from eqe.instruments import create_led_driver
 
-config = load_config("examples/hardware-instruments.toml")
+config = load_experiment_config("examples/experiment.toml").system
 resource_cache = {}
 led = create_led_driver(
     "bias_light",
@@ -229,20 +214,23 @@ led = create_led_driver(
 )
 ```
 
-To add a supported identifier, add a branch to its role factory that imports
+To add a supported identifier, extend role inference in instruments/config.py
+and add a branch to its role factory that imports
 the selected adapter and resource implementations. Adapter modules import the
 installed native class in their driver constructor when it is first needed.
-SR830 model metadata and MC2000B enums are needed during adapter construction;
-other native drivers can remain unconstructed until connection. No constructor
+SR830 model metadata is read during adapter construction; other native drivers
+can remain unconstructed until connection. MC2000B enum choices are populated
+during adapter initialization. No constructor
 opens hardware. No module paths or classes are loaded from configuration.
 
 For example:
 
 ```python
-from eqe.instruments import build_instruments, load_config
+from eqe.experiment import load_experiment_config
+from eqe.instruments import build_instruments
 
 instruments = build_instruments(
-    load_config("examples/hardware-instruments.toml"),
+    load_experiment_config("examples/experiment.toml").system,
     led_driver_names=("bias_light",),
 )
 ```
@@ -280,8 +268,8 @@ with InstrumentSession(instruments):
         led.enabled = cast(bool, values["enabled"])
 ```
 
-The executable demo includes typed assignments. Keep caller-owned setting data
-typed for the expected attributes. A cast only affects type checking; each
+Keep caller-owned setting data typed for the expected attributes. A cast only
+affects type checking; each
 property assignment performs runtime validation. Construct enums and filter values
 explicitly from input data. Fixed read-only values belong in installation
 properties, not runtime assignments.
@@ -359,7 +347,7 @@ sampling configuration.
 | current-to-voltage converter | `gain` (V/A), `coupling`, `bias` (V), `bias_enabled`, `remote_sense` | Bias assignment blocks; disabling bias opens the circuit without changing the stored voltage |
 | Chopper | `frequency` (Hz), `enabled` | Driver-specific completion; lock-in reference source remains independent |
 | LED output | `current` (A), `voltage_limit` (V), `enabled` | Independent output; disable blocks without resetting siblings |
-| DeviceSelector | `selection` (logical sample/device tuple) | Selection assignment blocks; per-instrument mapping and relay interlocks belong to the adapter |
+| DeviceSelector | `selection` (mounting slot/device number tuple) | Selection assignment blocks; per-instrument mapping and relay interlocks belong to the adapter |
 
 Enums are `Coupling.AC/DC`, `InputMode.SINGLE_ENDED/DIFFERENTIAL`,
 `InputGrounding.GROUNDED/FLOATING`, and
@@ -488,8 +476,8 @@ max_record_samples = 4096
 
 Each concrete driver's properties validator accepts the appropriate schema and
 passes the ceiling to the role constructor. Other required connection/channel
-properties depend on that driver. The hardware-free lock-in example loads its
-own companion lock_in_acquisition.toml and demonstrates the same separation.
+properties depend on that driver. The experiment configurations demonstrate the
+same separation between installation properties and runtime settings.
 
 A timed record's nominal duration is len(record.x) / record.sample_rate; its
 first-to-last span is one interval shorter. Selected rate, requested/actual
@@ -596,11 +584,6 @@ synchronous/sinc filtering, including native frequency/reference-mode behaviour.
 Noise bandwidth and attenuation diagnostics still describe the RC stages only;
 they do not claim to model the complete active chain.
 
-Run `python examples/lock_in_acquisition.py` for a synthetic, hardware-free
-example of immutable filter assignment, both acquisition modes, and saving. It returns
-synthetic samples immediately and is not a hardware simulator or production
-adapter.
-
 `wavelength_position(wavelength, thresholds)` is a small helper preserving the
 original one-based threshold convention: equality stays on the lower position.
 Adapters still own installation threshold configuration, motion, and waiting.
@@ -610,19 +593,18 @@ Adapters still own installation threshold configuration, motion, and waiting.
 Run hardware-free tests and all quality tools:
 
 ```sh
-python -m unittest discover -s tests
-ruff check .
-ruff format --check .
-ty check
+uv run --no-sync python -m unittest discover -s tests
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync ty check
 ```
 
-CI checks Python 3.13. A dependency-free unit job runs the hardware-free demos;
+CI checks Python 3.13. A unit job without native driver packages runs the virtual CLI example;
 a second job installs the native drivers and runs type checking and integration
 tests with repo-owned fake transports. Tests cover descriptor
 validation and metadata, config errors, factories/modes, resource and channel
 ownership, assignment validation, disconnected-write rejection, settling, and lifecycle failures.
 
-Production adapters, migration of `scan()`, experiment sequencing and recording integration,
-Tango servers, YAML/database inputs, and plugin auto-discovery remain follow-up
-work. See the [agreed design](instrument-abstraction-plan.md) for experiment
-requirements to preserve during that later integration.
+Tango servers, YAML/database inputs, and plugin auto-discovery are outside the
+current interface. Experiment sequencing and recording are documented in the
+[EQE experiment guide](eqe-experiment.md).

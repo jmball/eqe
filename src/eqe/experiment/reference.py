@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Mapping
 
 if TYPE_CHECKING:
-    from .config import ExperimentConfig
+    from .config import Device, ExperimentConfig
 
 
 @dataclass(frozen=True)
@@ -89,17 +89,17 @@ class ReferenceScan:
         Parsed scan metadata.
     current : Curve
         Measured photocurrent in amperes against wavelength in nanometres.
-    detector_eqe : Curve
+    reference_detector_eqe : Curve
         Snapshotted fractional detector EQE against wavelength in nanometres.
     """
 
     directory: Path
     metadata: Mapping[str, object]
     current: Curve
-    detector_eqe: Curve
+    reference_detector_eqe: Curve
 
 
-def load_detector_eqe(path: Path) -> Curve:
+def load_reference_detector_eqe(path: Path) -> Curve:
     """Load a detector EQE calibration CSV.
 
     Parameters
@@ -132,7 +132,7 @@ def load_detector_eqe(path: Path) -> Curve:
     return curve
 
 
-def detector_assignments(
+def reference_detector_assignments(
     config: ExperimentConfig, wavelengths: tuple[float, ...]
 ) -> tuple[str, ...]:
     """Assign requested wavelengths to reference detectors.
@@ -159,11 +159,15 @@ def detector_assignments(
         if interval.start_nm <= min(wavelengths) and interval.stop_nm >= max(
             wavelengths
         ):
-            return (interval.detector,) * len(wavelengths)
+            return (interval.reference_detector,) * len(wavelengths)
     result: list[str] = []
     for wavelength in wavelengths:
         match = next(
-            (i.detector for i in intervals if i.start_nm <= wavelength <= i.stop_nm),
+            (
+                i.reference_detector
+                for i in intervals
+                if i.start_nm <= wavelength <= i.stop_nm
+            ),
             None,
         )
         if match is None:
@@ -172,6 +176,33 @@ def detector_assignments(
             )
         result.append(match)
     return tuple(result)
+
+
+def reference_detector_for_device(
+    config: ExperimentConfig, device: Device
+) -> str | None:
+    """Find the calibrated detector identity associated with a measured device.
+
+    Parameters
+    ----------
+    config : ExperimentConfig
+        Configured reference devices and their calibration curves.
+    device : Device
+        Sample name and relative device number; mounting slot is irrelevant.
+
+    Returns
+    -------
+    str or None
+        Reference detector identifier, or None for an ordinary DUT device.
+    """
+    return next(
+        (
+            name
+            for name, detector in config.reference_detectors.items()
+            if (detector.sample_name, detector.device_number) == device.identity
+        ),
+        None,
+    )
 
 
 def select_references(
@@ -194,8 +225,16 @@ def select_references(
     mapping of str to ReferenceScan
         Selected reference scan keyed by detector name.
     """
-    assignments = detector_assignments(config, wavelengths)
+    assignments = reference_detector_assignments(config, wavelengths)
     needed = dict.fromkeys(assignments)
+    identities = {
+        (
+            config.reference_detectors[name].sample_name,
+            config.reference_detectors[name].device_number,
+        ): name
+        for name in needed
+    }
+    sample_names = {sample_name for sample_name, _ in identities}
     candidates: dict[str, tuple[datetime, Path, dict[str, object]]] = {}
     root = config.reference_measurement_directory
     for directory, subdirectories, filenames in root.walk():
@@ -215,7 +254,22 @@ def select_references(
         if not isinstance(metadata, dict) or metadata.get("kind") != "reference":
             continue
         try:
-            name = metadata["sample_name"]
+            sample_name = metadata["sample_name"]
+            if not isinstance(sample_name, str) or not sample_name:
+                raise ValueError("invalid sample_name")
+            if sample_name not in sample_names:
+                continue
+            # Older numbered-device records used the key device.
+            device_number = metadata.get("device_number", metadata.get("device"))
+            if (
+                isinstance(device_number, bool)
+                or not isinstance(device_number, int)
+                or device_number < 1
+            ):
+                raise ValueError("missing or invalid device_number in reference record")
+            name = identities.get((sample_name, device_number))
+            if name is None:
+                continue
             started = datetime.fromisoformat(
                 str(metadata["started_at"]).replace("Z", "+00:00")
             )
@@ -250,13 +304,13 @@ def select_references(
         current = _load_current_summary(summary_path)
         calibration_path = directory / str(metadata["calibration_file"])
         selected[name] = ReferenceScan(
-            directory, metadata, current, load_detector_eqe(calibration_path)
+            directory, metadata, current, load_reference_detector_eqe(calibration_path)
         )
         for wavelength, detector in zip(wavelengths, assignments):
             if detector == name:
                 try:
                     value = current(wavelength)
-                    eqe = selected[name].detector_eqe(wavelength)
+                    eqe = selected[name].reference_detector_eqe(wavelength)
                 except ValueError as exc:
                     raise ValueError(
                         f"reference {name!r} does not cover {wavelength:g} nm: {exc}"

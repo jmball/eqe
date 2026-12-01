@@ -21,7 +21,6 @@ from eqe.instruments.config import (
     InstrumentConfig,
     Mode,
     ResourceConfig,
-    load_config,
     parse_config,
 )
 from eqe.instruments.factories import (
@@ -38,18 +37,18 @@ from eqe.instruments.roles import (
     LockInAmplifier,
     Monochromator,
 )
+from tests.support.configuration import hardware_config
 from tests.support.mc2000b import mock_native_package
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE_CONFIG = ROOT / "examples" / "hardware-instruments.toml"
 
 
 class AdapterDispatchTests(unittest.TestCase):
     """Check selected role assembly, resource sharing, and deferred dependencies."""
 
     def setUp(self):
-        """Load the documented hardware template."""
-        self.config = load_config(EXAMPLE_CONFIG)
+        """Create the repository-owned hardware installation fixture."""
+        self.config = hardware_config()
         metadata_driver = SimpleNamespace(buffer_capacity=97, harmonic_limits=(1, 123))
         self.sr830_driver_patches = {}
         for name in ("_create_driver", "_create_virtual_driver"):
@@ -71,7 +70,7 @@ class AdapterDispatchTests(unittest.TestCase):
         )
 
     def replace_instrument(self, name, *, properties=None, resource=None, mode=None):
-        """Return the example configuration with one instrument changed."""
+        """Return the fixture configuration with one instrument changed."""
         instruments = dict(self.config.instruments)
         item = instruments[name]
         changes = {}
@@ -84,7 +83,7 @@ class AdapterDispatchTests(unittest.TestCase):
         instruments[name] = replace(item, **changes)
         return replace(self.config, instruments=instruments)
 
-    def test_example_assembles_roles_without_connecting_drivers(self):
+    def test_fixture_assembles_roles_without_connecting_drivers(self):
         """Construction selects adapters and reads only SR830 native capabilities."""
         sr830_driver = SimpleNamespace(buffer_capacity=97, harmonic_limits=(1, 123))
         with (
@@ -259,7 +258,6 @@ class AdapterDispatchTests(unittest.TestCase):
                         "resource": "lock",
                     }
                 },
-                "roles": {"lock_in_amplifier": "lock"},
             }
         )
         assembled = build_instruments(config)
@@ -283,7 +281,6 @@ class AdapterDispatchTests(unittest.TestCase):
                                 "resource": "lock",
                             }
                         },
-                        "roles": {"lock_in_amplifier": "lock"},
                     }
                 )
             )
@@ -306,7 +303,7 @@ class AdapterDispatchTests(unittest.TestCase):
                 "keithley2400",
                 "keithley2400",
                 create_current_to_voltage_converter,
-                {"shunt_resistance": 1000, "current_compliance": 1},
+                {"shunt_resistance": 1000},
             ),
             (
                 "virtual_sr830",

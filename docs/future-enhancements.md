@@ -14,7 +14,7 @@ derivative is continuous, but its second derivative need not be.
 A standard-library implementation can calculate point derivatives once using
 weighted harmonic means for interior points and shape-limited one-sided
 derivatives at endpoints, then evaluate cubic Hermite polynomials between
-points. This would avoid adding a numerical dependency to the new experiment
+points. This would avoid adding a numerical dependency to the experiment
 code. Supporting PCHIP does not require implementing SciPy's full interpolation
 API.
 

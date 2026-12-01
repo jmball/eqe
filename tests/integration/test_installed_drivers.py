@@ -224,6 +224,12 @@ class InstalledDriverTests(unittest.TestCase):
             str
                 Deterministic response supplied by this repository's test.
             """
+            if command in (":OUTP:OVP? CH1", ":OUTP:OCP? CH1"):
+                return "ON"
+            if command == ":OUTP:OVP:VAL? CH1":
+                return "5.5"
+            if command == ":OUTP:OCP:VAL? CH1":
+                return "0.025"
             if command == ":SYST:ERR?":
                 return '0,"No error"'
             if command == "*IDN?":
@@ -241,6 +247,18 @@ class InstalledDriverTests(unittest.TestCase):
         resource.connect()
         adapter = DP800LEDDriver("led", resource, channel=1)
         adapter.initialize()
+        adapter.overvoltage_limit = 5.5
+        adapter.overcurrent_limit = 0.025
+        self.assertEqual(adapter.overvoltage_limit, 5.5)
+        self.assertEqual(adapter.overcurrent_limit, 0.025)
+        self.assertLess(
+            visa.commands.index(("write", ":OUTP:OVP:VAL CH1,5.5")),
+            visa.commands.index(("write", ":OUTP:OVP CH1,ON")),
+        )
+        self.assertLess(
+            visa.commands.index(("write", ":OUTP:OCP:VAL CH1,0.025")),
+            visa.commands.index(("write", ":OUTP:OCP CH1,ON")),
+        )
         adapter.current = 0.25
         self.assertIn(("write", ":SOUR1:CURR 0.25"), visa.commands)
         resource.disconnect()
@@ -267,6 +285,10 @@ class InstalledDriverTests(unittest.TestCase):
             """
             if command == "*OPC?":
                 return "1"
+            if command == ":SENS:CURR:RANG:AUTO?":
+                return "0"
+            if command == ":SENS:CURR:RANG?":
+                return "0.0105"
             if command == ":OUTP:STAT?":
                 return "0"
             if command in (":SOUR:FUNC?",):
@@ -280,10 +302,19 @@ class InstalledDriverTests(unittest.TestCase):
             "GPIB0::1::INSTR", connect_options={"resource_manager": visa.manager}
         )
         resource.connect()
-        adapter = Keithley2400Converter(
-            "smu", resource, shunt_resistance=100, current_compliance=0.01
-        )
+        adapter = Keithley2400Converter("smu", resource, shunt_resistance=100)
         adapter.initialize()
+        adapter.current_compliance = 0.01
+        adapter.current_range = 0.01
+        self.assertEqual(adapter.current_range, 0.0105)
+        range_writes = [
+            command
+            for kind, command in visa.commands
+            if kind == "write" and command.startswith(":SENS:CURR:RANG")
+        ]
+        self.assertEqual(range_writes[0], ":SENS:CURR:RANG:AUTO OFF")
+        self.assertTrue(range_writes[1].startswith(":SENS:CURR:RANG "))
+        self.assertEqual(float(range_writes[1].split()[-1]), 0.01)
         adapter.bias = 0.5
         self.assertTrue(
             any(command.startswith(":SOUR:VOLT:LEV ") for _, command in visa.commands)

@@ -118,7 +118,7 @@ class FactoryDispatchTests(unittest.TestCase):
                 create_current_to_voltage_converter,
                 "keithley_2400",
                 Keithley2400Resource,
-                {"shunt_resistance": 1000, "current_compliance": 1},
+                {"shunt_resistance": 1000},
             ),
         )
         for factory, driver, expected_type, properties in cases:
@@ -277,8 +277,8 @@ class FactoryDispatchTests(unittest.TestCase):
                 resource_config("rigol_dp800"),
             )
 
-    def test_build_uses_configured_led_names_by_default(self):
-        """Select the configured three-channel LED group unless explicitly overridden."""
+    def test_build_uses_inferred_led_names_by_default(self):
+        """Select every inferred LED driver unless explicitly overridden."""
         config = parse_config(
             {
                 "resources": {
@@ -295,7 +295,6 @@ class FactoryDispatchTests(unittest.TestCase):
                     }
                     for channel in (1, 2, 3)
                 },
-                "roles": {"led_drivers": ["led_1", "led_2", "led_3"]},
             }
         )
         selected = build_instruments(config)

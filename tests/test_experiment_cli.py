@@ -8,10 +8,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from examples.run_eqe import main, parse_arguments, sample_argument
+from examples.experiment_cli import device_argument, main, parse_arguments
 
 
-class RunEQECLITests(unittest.TestCase):
+class ExperimentCLITests(unittest.TestCase):
     """Exercise two-stage parsing against a different installation file."""
 
     def setUp(self) -> None:
@@ -59,8 +59,8 @@ class RunEQECLITests(unittest.TestCase):
                 "--config",
                 str(self.path),
                 "scan",
-                "--dut",
-                "cell",
+                "--device",
+                "cell:1:A",
                 "--bias",
                 "0.1",
                 "--led-probe-current",
@@ -86,7 +86,15 @@ class RunEQECLITests(unittest.TestCase):
                 self.assertRaises(SystemExit) as caught,
             ):
                 parse_arguments(
-                    ["--config", str(self.path), "scan", "--dut", "cell", option, value]
+                    [
+                        "--config",
+                        str(self.path),
+                        "scan",
+                        "--device",
+                        "cell:1:A",
+                        option,
+                        value,
+                    ]
                 )
             self.assertEqual(caught.exception.code, 2)
 
@@ -100,10 +108,10 @@ class RunEQECLITests(unittest.TestCase):
         with (
             patch(
                 "sys.argv",
-                ["run_eqe.py", "--config", str(self.path), "chopper", "stop"],
+                ["experiment_cli.py", "--config", str(self.path), "chopper", "stop"],
             ),
-            patch("examples.run_eqe.build_instruments") as build,
-            patch("examples.run_eqe.InstrumentSession"),
+            patch("examples.experiment_cli.build_instruments") as build,
+            patch("examples.experiment_cli.InstrumentSession"),
         ):
             build.return_value.chopper.attributes = {
                 "enabled": SimpleNamespace(writable=True)
@@ -147,10 +155,10 @@ class RunEQECLITests(unittest.TestCase):
         with (
             patch(
                 "sys.argv",
-                ["run_eqe.py", "--config", str(self.path), "chopper", "start"],
+                ["experiment_cli.py", "--config", str(self.path), "chopper", "start"],
             ),
-            patch("examples.run_eqe.build_instruments") as build,
-            patch("examples.run_eqe.InstrumentSession"),
+            patch("examples.experiment_cli.build_instruments") as build,
+            patch("examples.experiment_cli.InstrumentSession"),
         ):
             build.return_value.chopper = RecordingChopper()
             main()
@@ -166,25 +174,25 @@ class RunEQECLITests(unittest.TestCase):
             ],
         )
 
-    def test_device_argument_uses_sample_letter_and_one_based_device(self) -> None:
-        """Accept sample letters and one-based devices; reject invalid coordinates."""
+    def test_device_argument_uses_name_and_one_based_number(self) -> None:
+        """Accept named devices with optional slots; reject invalid coordinates."""
         import argparse
 
-        sample = sample_argument("cell_1:A:2")
+        device = device_argument("cell_1:2:A")
         self.assertEqual(
-            (sample.name, sample.sample, sample.device), ("cell_1", "A", 2)
+            (device.sample_name, device.slot, device.device_number), ("cell_1", "A", 2)
         )
-        self.assertIsNone(sample_argument("cell_1").sample)
+        self.assertIsNone(device_argument("cell_1:2").slot)
         for value in (
             "cell:left",
-            "cell:A",
-            "cell:A:0",
-            "cell:a:1",
-            "cell:A:no",
-            "cell:0:1",
+            "cell:0",
+            "cell:a:A",
+            "cell:1:a",
+            "cell:1:AA",
+            "cell:1:no:extra",
         ):
             with (
                 self.subTest(value=value),
                 self.assertRaises(argparse.ArgumentTypeError),
             ):
-                sample_argument(value)
+                device_argument(value)

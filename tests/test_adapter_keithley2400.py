@@ -26,6 +26,10 @@ class FakeKeithley2400:
         self._source_voltage_level = 0.0
         self._current_compliance = 0.0
         self._remote_sense = False
+        self._sense_current_range = 0.1
+        self._sense_current_auto_range = True
+        self.auto_range_sticks = False
+        self.range_write_error = None
 
     @property
     def output_enabled(self):
@@ -104,6 +108,31 @@ class FakeKeithley2400:
         self.calls.append(("remote_sense", value))
         self._remote_sense = value
 
+    @property
+    def sense_current_range(self):
+        """Return the native current measurement range."""
+        return self._sense_current_range
+
+    @sense_current_range.setter
+    def sense_current_range(self, value):
+        """Record a range request and model native range quantization."""
+        self.calls.append(("sense_current_range", value))
+        if self.range_write_error is not None:
+            raise self.range_write_error
+        self._sense_current_range = max(value, 0.01)
+
+    @property
+    def sense_current_auto_range(self):
+        """Return current autorange state."""
+        return self._sense_current_auto_range
+
+    @sense_current_auto_range.setter
+    def sense_current_auto_range(self, value):
+        """Record autorange changes, optionally modeling a stuck setting."""
+        self.calls.append(("sense_current_auto_range", value))
+        if not self.auto_range_sticks:
+            self._sense_current_auto_range = value
+
     def wait_complete(self):
         """Record the driver's operation completion barrier."""
         self.calls.append(("wait_complete",))
@@ -141,7 +170,6 @@ class Keithley2400ConverterTests(unittest.TestCase):
             "converter",
             cast(DriverResource, self.resource),
             shunt_resistance=100.0,
-            current_compliance=0.01,
         )
         assert_resource_readonly(self, self.adapter, self.resource)
 
@@ -158,8 +186,8 @@ class Keithley2400ConverterTests(unittest.TestCase):
             self.adapter.gain = 200.0
         self.assertEqual(self.driver.calls, [])
 
-    def test_initialization_configures_compliance_without_enabling_output(self):
-        """Initialize fixed voltage source and high impedance with output off."""
+    def test_initialization_configures_source_without_compliance_write(self):
+        """Initialize source mode and high impedance without changing limits."""
         with self.assertRaisesRegex(RuntimeError, "not connected"):
             self.adapter.initialize()
         self.assertEqual(self.driver.calls, [])
@@ -172,7 +200,6 @@ class Keithley2400ConverterTests(unittest.TestCase):
                 ("output_off_mode", "HIMP"),
                 ("source_function", "VOLT"),
                 ("source_voltage_mode", "FIX"),
-                ("current_compliance", 0.01),
                 ("wait_complete",),
                 ("check_errors",),
             ],
@@ -226,6 +253,71 @@ class Keithley2400ConverterTests(unittest.TestCase):
             self.adapter.bias_enabled = True
         self.assertEqual(self.driver.calls, [])
 
+    def test_current_range_disables_autorange_then_sets_and_reads_native_range(self):
+        """Write order fixes measurement range without changing source controls."""
+        self.connect_fake()
+        self.adapter.current_range = 0.005
+        self.assertEqual(self.adapter.current_range, 0.01)
+        self.assertEqual(
+            self.driver.calls,
+            [
+                ("sense_current_auto_range", False),
+                ("sense_current_range", 0.005),
+                ("wait_complete",),
+                ("check_errors",),
+            ],
+        )
+        self.assertFalse(self.driver.sense_current_auto_range)
+        self.assertEqual(self.driver.current_compliance, 0.0)
+        self.assertEqual(self.driver.source_voltage_level, 0.0)
+        self.assertFalse(self.driver.output_enabled)
+
+    def test_current_range_rejects_invalid_values_before_driver_access(self):
+        """Nonpositive, nonfinite, and boolean range requests perform no I/O."""
+        self.connect_fake()
+        for value in (0, -1, float("inf"), float("nan"), True):
+            with self.subTest(value=value), self.assertRaises((TypeError, ValueError)):
+                self.adapter.current_range = value
+            self.assertEqual(self.driver.calls, [])
+
+    def test_current_range_requires_connection_for_read_and_write(self):
+        """Range access is hardware backed and never queues a disconnected write."""
+        with self.assertRaisesRegex(RuntimeError, "not connected"):
+            _ = self.adapter.current_range
+        with self.assertRaisesRegex(RuntimeError, "not connected"):
+            self.adapter.current_range = 0.01
+        self.assertEqual(self.driver.calls, [])
+
+    def test_current_range_propagates_native_write_failure(self):
+        """Native range programming errors propagate to the caller."""
+        self.connect_fake()
+        self.driver.range_write_error = RuntimeError("range rejected")
+        with self.assertRaisesRegex(RuntimeError, "range rejected"):
+            self.adapter.current_range = 0.02
+        self.assertEqual(
+            self.driver.calls,
+            [
+                ("sense_current_auto_range", False),
+                ("sense_current_range", 0.02),
+            ],
+        )
+
+    def test_current_range_verifies_autorange_was_disabled(self):
+        """A native driver that leaves autoranging on is reported as an error."""
+        self.connect_fake()
+        self.driver.auto_range_sticks = True
+        with self.assertRaisesRegex(RuntimeError, "autoranging remained enabled"):
+            self.adapter.current_range = 0.02
+        self.assertEqual(
+            self.driver.calls,
+            [
+                ("sense_current_auto_range", False),
+                ("sense_current_range", 0.02),
+                ("wait_complete",),
+                ("check_errors",),
+            ],
+        )
+
     def test_cleanup_zeroes_bias_then_selects_himp_and_disables(self):
         """Cleanup preserves the role contract's safe ordered shutdown."""
         self.connect_fake()
@@ -275,27 +367,44 @@ class Keithley2400ConverterTests(unittest.TestCase):
             [("remote_sense", True), ("wait_complete",), ("check_errors",)],
         )
 
-    def test_nonpositive_installation_values_are_rejected(self):
-        """Shunt resistance and current compliance must both be positive."""
-        for field, values in (
-            ("shunt_resistance", (0.0, -1.0)),
-            ("current_compliance", (0.0, -0.1)),
-        ):
-            for value in values:
-                with (
-                    self.subTest(field=field, value=value),
-                    self.assertRaises(ValueError),
-                ):
-                    Keithley2400Converter(
-                        "converter",
-                        cast(DriverResource, self.resource),
-                        shunt_resistance=value
-                        if field == "shunt_resistance"
-                        else 100.0,
-                        current_compliance=value
-                        if field == "current_compliance"
-                        else 0.01,
-                    )
+    def test_current_compliance_is_an_explicit_writable_setting(self):
+        """Compliance reads native state and writes explicitly with a barrier."""
+        self.connect_fake()
+        self.assertEqual(self.adapter.current_compliance, 0.0)
+        self.adapter.current_compliance = 0.01
+        self.assertEqual(self.adapter.current_compliance, 0.01)
+        self.assertEqual(
+            self.driver.calls,
+            [
+                ("current_compliance", 0.01),
+                ("wait_complete",),
+                ("check_errors",),
+            ],
+        )
+
+    def test_current_compliance_validates_before_driver_access(self):
+        """Invalid compliance requests do not access or change the driver."""
+        self.connect_fake()
+        for value in (0, -1, float("inf"), float("nan"), True):
+            with self.subTest(value=value), self.assertRaises((TypeError, ValueError)):
+                self.adapter.current_compliance = value
+            self.assertEqual(self.driver.calls, [])
+
+    def test_current_compliance_write_requires_connection(self):
+        """Compliance assignment never queues a disconnected value."""
+        with self.assertRaisesRegex(RuntimeError, "not connected"):
+            self.adapter.current_compliance = 0.01
+        self.assertEqual(self.driver.calls, [])
+
+    def test_nonpositive_shunt_resistance_is_rejected(self):
+        """The fixed shunt resistance must be positive."""
+        for value in (0.0, -1.0):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                Keithley2400Converter(
+                    "converter",
+                    cast(DriverResource, self.resource),
+                    shunt_resistance=value,
+                )
 
 
 class VirtualKeithley2400ResourceTests(unittest.TestCase):

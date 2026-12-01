@@ -99,3 +99,35 @@ def write_summary(path: Path, rows: list[dict[str, object]]) -> None:
         writer.writeheader()
         writer.writerows(rows)
     temporary.replace(path)
+
+
+def write_configuration(
+    directory: Path,
+    source: Path,
+    source_text: Mapping[Path, str],
+    resolved: Mapping[str, object],
+) -> None:
+    """Save original configuration sources and the fully resolved input data.
+
+    Parameters
+    ----------
+    directory : pathlib.Path
+        Existing scan directory.
+    source : pathlib.Path
+        Leaf configuration selected by the caller.
+    source_text : mapping of Path to str
+        Text snapshots captured at load time, in base-to-leaf order. Empty input
+        reads only source for manually constructed configurations.
+    resolved : mapping
+        Validated, merged TOML input before conversion to configuration models.
+    """
+    snapshots = dict(source_text) or {source: source.read_text(encoding="utf-8")}
+    originals = directory / "configuration-sources"
+    originals.mkdir()
+    for path, text in snapshots.items():
+        (originals / path.name).write_bytes(text.encode("utf-8"))
+    (directory / "configuration.toml").write_bytes(snapshots[source].encode("utf-8"))
+    (directory / "configuration.resolved.json").write_text(
+        json.dumps(json_value(resolved), indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
