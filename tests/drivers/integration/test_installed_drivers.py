@@ -9,23 +9,23 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import sys
-import unittest
 from platform import python_version
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 from pyvisa.constants import InterfaceType
 
-from tests.integration.support import EchoedChopperVisa, FakeSocket, FakeVisa
+from tests.drivers.integration.support import EchoedChopperVisa, FakeSocket, FakeVisa
 
 
-class InstalledDriverTests(unittest.TestCase):
+class InstalledDriverTests:
     """Check public driver imports, metadata, and adapter delegation."""
 
     @classmethod
-    def setUpClass(cls) -> None:
+    def setup_class(cls) -> None:
         """Load the installed public classes required by this CI job."""
         cls.sp_module = importlib.import_module("sp2150")
         cls.sr_module = importlib.import_module("sr830")
@@ -34,7 +34,9 @@ class InstalledDriverTests(unittest.TestCase):
         cls.kt_module = importlib.import_module("keithley2400")
         cls.mux_module = importlib.import_module("snaith_mux")
 
-    def test_installed_distributions_expose_native_public_classes(self) -> None:
+    def test_installed_distributions_expose_native_public_classes(
+        self, subtests
+    ) -> None:
         """Verify all hardware extras are installed and export expected APIs."""
         packages = importlib.metadata.packages_distributions()
         for package in (
@@ -45,39 +47,37 @@ class InstalledDriverTests(unittest.TestCase):
             "keithley2400",
             "snaith_mux",
         ):
-            with self.subTest(package=package):
-                self.assertTrue(
-                    packages.get(package), f"No distribution owns {package}"
-                )
+            with subtests.test(package=package):
+                assert packages.get(package), f"No distribution owns {package}"
                 for distribution_name in packages[package]:
                     requires_python = importlib.metadata.metadata(
                         distribution_name
                     ).get("Requires-Python")
                     if requires_python:
-                        self.assertTrue(
-                            Version(python_version()) in SpecifierSet(requires_python),
+                        assert Version(python_version()) in SpecifierSet(
+                            requires_python
+                        ), (
                             f"{distribution_name} does not declare support for "
                             f"Python {sys.version_info.major}.{sys.version_info.minor}: "
-                            f"{requires_python}",
+                            f"{requires_python}"
                         )
-        self.assertTrue(callable(self.sp_module.sp2150))
-        self.assertTrue(callable(self.sr_module.SR830))
-        self.assertTrue(callable(self.dp_module.DP800))
-        self.assertTrue(callable(self.mc_module.MC2000B))
-        self.assertTrue(callable(self.kt_module.keithley2400))
-        self.assertTrue(callable(self.mux_module.SnaithMux))
-        self.assertTrue(tuple(self.sr_module.settings.SampleRate))
-        self.assertEqual(
-            tuple(member.name for member in self.sr_module.settings.ReferenceTrigger),
-            ("ZERO_CROSSING", "TTL_RISING_EDGE", "TTL_FALLING_EDGE"),
-        )
-        self.assertEqual(
-            tuple(member.name for member in self.sr_module.settings.LineNotchFilter),
-            ("OFF", "LINE", "SECOND_HARMONIC", "BOTH"),
-        )
-        self.assertTrue(callable(self.sr_module.SR830.get_aux_in))
-        self.assertTrue(tuple(self.mc_module.Blade))
-        self.assertTrue(self.mux_module.PIXEL_MASKS)
+        assert callable(self.sp_module.sp2150)
+        assert callable(self.sr_module.SR830)
+        assert callable(self.dp_module.DP800)
+        assert callable(self.mc_module.MC2000B)
+        assert callable(self.kt_module.keithley2400)
+        assert callable(self.mux_module.SnaithMux)
+        assert tuple(self.sr_module.settings.SampleRate)
+        assert tuple(
+            member.name for member in self.sr_module.settings.ReferenceTrigger
+        ) == ("ZERO_CROSSING", "TTL_RISING_EDGE", "TTL_FALLING_EDGE")
+        assert tuple(
+            member.name for member in self.sr_module.settings.LineNotchFilter
+        ) == ("OFF", "LINE", "SECOND_HARMONIC", "BOTH")
+        assert callable(self.sr_module.SR830.get_aux_in)
+        assert tuple(self.mc_module.Blade)
+        assert "A" in self.mux_module.SLOTS
+        assert 8 in self.mux_module.PIXELS
 
     def test_snaith_mux_adapter_uses_native_tcp_driver(self) -> None:
         """Exercise native connection, routed writes, and cleanup over a fake socket."""
@@ -103,24 +103,27 @@ class InstalledDriverTests(unittest.TestCase):
                 },
             )
             resource.connect()
-            self.assertIsInstance(resource.native_driver, self.mux_module.SnaithMux)
-            self.assertTrue(resource.connected)
+            assert isinstance(resource.native_driver, self.mux_module.SnaithMux)
+            assert resource.connected
             adapter.initialize()
             adapter.selection = ("A", 1)
-            self.assertEqual(adapter.selection, ("A", 1))
+            assert adapter.selection == ("A", 1)
             adapter.selection = ("B", 2)
-            self.assertEqual(adapter.selection, ("B", 2))
+            assert adapter.selection == ("B", 2)
             adapter.cleanup()
 
         create_connection.assert_called_once()
-        self.assertEqual(
-            fake_socket.commands,
-            [b"s\r\n", b"sA00259\r\n", b"s\r\n", b"sB00515\r\n", b"s\r\n"],
-        )
-        self.assertFalse(fake_socket.closed)
-        self.assertTrue(resource.connected)
+        assert fake_socket.commands == [
+            b"s\r\n",
+            b"sa1\r\n",
+            b"s\r\n",
+            b"sb2\r\n",
+            b"s\r\n",
+        ]
+        assert not fake_socket.closed
+        assert resource.connected
         resource.disconnect()
-        self.assertTrue(fake_socket.closed)
+        assert fake_socket.closed
 
     def test_snaith_mux_native_error_marks_resource_disconnected(self) -> None:
         """Propagate native controller errors and avoid cleanup retries."""
@@ -143,15 +146,15 @@ class InstalledDriverTests(unittest.TestCase):
                 mapping={"A": {"1": ["A", 1]}},
             )
             resource.connect()
-            with self.assertRaises(self.mux_module.ProtocolError):
+            with pytest.raises(self.mux_module.ProtocolError):
                 adapter.selection = ("A", 1)
-            self.assertFalse(resource.connected)
-            with self.assertRaises(RuntimeError):
+            assert not resource.connected
+            with pytest.raises(RuntimeError):
                 _ = adapter.selection
             before_cleanup = list(fake_socket.commands)
             adapter.cleanup()
-            self.assertEqual(fake_socket.commands, before_cleanup)
-            self.assertTrue(fake_socket.closed)
+            assert fake_socket.commands == before_cleanup
+            assert fake_socket.closed
 
     def test_sp2150_adapter_calls_native_commands_over_fake_visa(self) -> None:
         """Exercise the real SP-2150 connect path and wavelength setter."""
@@ -164,10 +167,12 @@ class InstalledDriverTests(unittest.TestCase):
         resource.connect()
         adapter = SP2150Monochromator("mono", resource, grating_thresholds=(500,))
         adapter.wavelength = 600
-        self.assertEqual(
-            [command for kind, command in visa.commands if kind == "query"],
-            ["NO-ECHO", "2 GRATING", "1 FILTER", "600.0 GOTO"],
-        )
+        assert [command for kind, command in visa.commands if kind == "query"] == [
+            "NO-ECHO",
+            "2 GRATING",
+            "1 FILTER",
+            "600.0 GOTO",
+        ]
         resource.disconnect()
 
     def test_mc2000b_adapter_uses_native_enum_metadata_and_commands(self) -> None:
@@ -201,10 +206,10 @@ class InstalledDriverTests(unittest.TestCase):
         resource.connect()
         adapter = MC2000BChopper("chopper", resource)
         adapter.frequency = 10
-        self.assertIn(("write", "freq=10"), visa.commands)
-        with self.assertRaises(ValueError):
+        assert ("write", "freq=10") in visa.commands
+        with pytest.raises(ValueError):
             adapter.frequency = 10.5
-        self.assertNotIn(("write", "freq=10.5"), visa.commands)
+        assert ("write", "freq=10.5") not in visa.commands
         resource.disconnect()
 
     def test_rigol_adapter_uses_native_channel_protocol(self) -> None:
@@ -238,6 +243,11 @@ class InstalledDriverTests(unittest.TestCase):
                 return "0"
             if command.endswith("CURR? MAX"):
                 return "3"
+            # The driver checks each setpoint against instrument-reported bounds.
+            if command.endswith("MIN"):
+                return "0"
+            if command.endswith("MAX"):
+                return "100"
             return "0"
 
         visa = FakeVisa(response)
@@ -249,18 +259,16 @@ class InstalledDriverTests(unittest.TestCase):
         adapter.initialize()
         adapter.overvoltage_limit = 5.5
         adapter.overcurrent_limit = 0.025
-        self.assertEqual(adapter.overvoltage_limit, 5.5)
-        self.assertEqual(adapter.overcurrent_limit, 0.025)
-        self.assertLess(
-            visa.commands.index(("write", ":OUTP:OVP:VAL CH1,5.5")),
-            visa.commands.index(("write", ":OUTP:OVP CH1,ON")),
-        )
-        self.assertLess(
-            visa.commands.index(("write", ":OUTP:OCP:VAL CH1,0.025")),
-            visa.commands.index(("write", ":OUTP:OCP CH1,ON")),
-        )
+        assert adapter.overvoltage_limit == 5.5
+        assert adapter.overcurrent_limit == 0.025
+        assert visa.commands.index(
+            ("write", ":OUTP:OVP:VAL CH1,5.5")
+        ) < visa.commands.index(("write", ":OUTP:OVP CH1,ON"))
+        assert visa.commands.index(
+            ("write", ":OUTP:OCP:VAL CH1,0.025")
+        ) < visa.commands.index(("write", ":OUTP:OCP CH1,ON"))
         adapter.current = 0.25
-        self.assertIn(("write", ":SOUR1:CURR 0.25"), visa.commands)
+        assert ("write", ":SOUR1:CURR 0.25") in visa.commands
         resource.disconnect()
 
     def test_keithley_adapter_uses_native_completion_and_bias_commands(self) -> None:
@@ -306,18 +314,18 @@ class InstalledDriverTests(unittest.TestCase):
         adapter.initialize()
         adapter.current_compliance = 0.01
         adapter.current_range = 0.01
-        self.assertEqual(adapter.current_range, 0.0105)
+        assert adapter.current_range == 0.0105
         range_writes = [
             command
             for kind, command in visa.commands
             if kind == "write" and command.startswith(":SENS:CURR:RANG")
         ]
-        self.assertEqual(range_writes[0], ":SENS:CURR:RANG:AUTO OFF")
-        self.assertTrue(range_writes[1].startswith(":SENS:CURR:RANG "))
-        self.assertEqual(float(range_writes[1].split()[-1]), 0.01)
+        assert range_writes[0] == ":SENS:CURR:RANG:AUTO OFF"
+        assert range_writes[1].startswith(":SENS:CURR:RANG ")
+        assert float(range_writes[1].split()[-1]) == 0.01
         adapter.bias = 0.5
-        self.assertTrue(
-            any(command.startswith(":SOUR:VOLT:LEV ") for _, command in visa.commands)
+        assert any(
+            command.startswith(":SOUR:VOLT:LEV ") for _, command in visa.commands
         )
         resource.disconnect()
 
@@ -361,12 +369,10 @@ class InstalledDriverTests(unittest.TestCase):
         resource.connect()
         adapter.sample_rate = adapter.sample_rates[0]
         acquisition = adapter.acquire(settling_time_constants=0)
-        self.assertTrue(
-            any(command.startswith("SRAT ") for _, command in visa.commands)
-        )
-        self.assertEqual(tuple(acquisition.x), (0.125,))
-        self.assertEqual(tuple(acquisition.y), (-0.25,))
-        self.assertIsInstance(native, self.sr_module.SR830)
+        assert any(command.startswith("SRAT ") for _, command in visa.commands)
+        assert tuple(acquisition.x) == (0.125,)
+        assert tuple(acquisition.y) == (-0.25,)
+        assert isinstance(native, self.sr_module.SR830)
         resource.disconnect()
 
     def test_sr830_buffered_acquisition_uses_native_transfers(self) -> None:
@@ -393,10 +399,10 @@ class InstalledDriverTests(unittest.TestCase):
         try:
             adapter.sample_rate = 4.0
             record = adapter.acquire(0.51, settling_time_constants=0)
-            self.assertEqual(tuple(record.x), (0.125, 0.25, 0.5))
-            self.assertEqual(tuple(record.y), (-0.125, -0.25, -0.5))
-            self.assertEqual(tuple(record.time), (0.0, 0.25, 0.5))
-            self.assertIn(("write", "REST"), visa.commands)
+            assert tuple(record.x) == (0.125, 0.25, 0.5)
+            assert tuple(record.y) == (-0.125, -0.25, -0.5)
+            assert tuple(record.time) == (0.0, 0.25, 0.5)
+            assert ("write", "REST") in visa.commands
         finally:
             adapter.cleanup()
             resource.disconnect()
@@ -423,23 +429,19 @@ class InstalledDriverTests(unittest.TestCase):
             previous_timeout = visa.resource.timeout
             visa.resource.read_stb.reset_mock()
             adapter.auto_range(timeout=3.25)
-            self.assertEqual(visa.commands.count(("write", "AGAN")), 1)
-            self.assertEqual(visa.resource.read_stb.call_count, 1)
-            self.assertEqual(visa.resource.timeout, previous_timeout)
+            assert visa.commands.count(("write", "AGAN")) == 1
+            assert visa.resource.read_stb.call_count == 1
+            assert visa.resource.timeout == previous_timeout
 
             before_invalid = list(visa.commands)
-            with self.assertRaises(ValueError):
+            with pytest.raises(ValueError):
                 adapter.auto_range(timeout=0)
-            self.assertEqual(visa.commands, before_invalid)
+            assert visa.commands == before_invalid
 
             visa.resource.read_stb.return_value = 0
-            with self.assertRaises(TimeoutError):
+            with pytest.raises(TimeoutError):
                 adapter.auto_range(timeout=0.001)
-            self.assertEqual(visa.commands.count(("write", "AGAN")), 2)
-            self.assertEqual(visa.resource.timeout, previous_timeout)
+            assert visa.commands.count(("write", "AGAN")) == 2
+            assert visa.resource.timeout == previous_timeout
         finally:
             resource.disconnect()
-
-
-if __name__ == "__main__":
-    unittest.main()

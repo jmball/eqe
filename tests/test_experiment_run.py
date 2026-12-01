@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import csv
 import json
-import tempfile
-import unittest
 from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from eqe.experiment.config import Device, ScanRequest, load_experiment_config
 from eqe.experiment.run import run_experiment
 from eqe.instruments import (
+    Chopper,
     CurrentToVoltageConverter,
     DeviceSelector,
     Instruments,
@@ -319,14 +320,130 @@ class FakeDeviceSelector(DeviceSelector):
         """Initialize the fake adapter without connecting hardware."""
 
 
-class ExperimentRunnerTests(unittest.TestCase):
+class FakeChopper(Chopper):
+    """Model a chopper whose frequency range depends on the selected blade."""
+
+    MAXIMUM_HZ = {"fast": 200.0, "slow": 50.0}
+
+    def __init__(self) -> None:
+        """Start with the fast blade, a stopped motor, and no recorded writes."""
+        super().__init__("chopper", Mode.VIRTUAL)
+        self._blade = "fast"
+        self._frequency = 80.0
+        self._enabled = False
+        self.writes: list[tuple[str, object]] = []
+
+    @instrument_attribute(str)
+    def blade(self) -> str:
+        """Return the selected fake blade.
+
+        Returns
+        -------
+        str
+            Blade name, fast or slow.
+        """
+        return self._blade
+
+    @blade.setter
+    def blade(self, value: str) -> None:
+        """Record a blade change.
+
+        Parameters
+        ----------
+        value : str
+            Blade name, fast or slow.
+        """
+        self._blade = value
+        self.writes.append(("blade", value))
+
+    @instrument_attribute(float, unit="Hz", minimum=0)
+    def frequency(self) -> float:
+        """Return the fake modulation frequency.
+
+        Returns
+        -------
+        float
+            Frequency in hertz.
+        """
+        return self._frequency
+
+    @frequency.setter
+    def frequency(self, value: float) -> None:
+        """Record a frequency write, rejecting values beyond the current blade.
+
+        Parameters
+        ----------
+        value : float
+            Frequency in hertz.
+        """
+        if value > self.MAXIMUM_HZ[self._blade]:
+            raise ValueError("frequency exceeds the current blade")
+        self._frequency = value
+        self.writes.append(("frequency", value))
+
+    @instrument_attribute(bool)
+    def enabled(self) -> bool:
+        """Return whether the fake motor runs.
+
+        Returns
+        -------
+        bool
+            Motor state.
+        """
+        return self._enabled
+
+    @enabled.setter
+    def enabled(self, value: bool) -> None:
+        """Record a motor start or stop.
+
+        Parameters
+        ----------
+        value : bool
+            Whether the motor should run.
+        """
+        self._enabled = value
+        self.writes.append(("enabled", value))
+
+    def validate_frequency(
+        self, frequency: object, settings: Mapping[str, object] | None = None
+    ) -> float:
+        """Check frequency against the blade that settings will select.
+
+        Parameters
+        ----------
+        frequency : object
+            Requested frequency in hertz.
+        settings : mapping or None, optional
+            Setup settings, possibly selecting a blade.
+
+        Returns
+        -------
+        float
+            The validated frequency in hertz.
+        """
+        value = super().validate_frequency(frequency, settings)
+        blade = str((settings or {}).get("blade", self._blade))
+        if value > self.MAXIMUM_HZ[blade]:
+            raise ValueError(f"{value:g} Hz exceeds the {blade} blade")
+        return value
+
+    def initialize(self) -> None:
+        """Initialize the fake adapter without connecting hardware."""
+
+
+class ExperimentRunnerTests:
     """Exercise scan calculations, persistence, and output cleanup."""
 
-    def setUp(self) -> None:
-        """Create isolated configuration and virtual instruments for each test."""
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+    @pytest.fixture(autouse=True)
+    def prepare(self, tmp_path: Path) -> None:
+        """Create isolated configuration and virtual instruments for each test.
+
+        Parameters
+        ----------
+        tmp_path : pathlib.Path
+            Per-test directory supplied by pytest.
+        """
+        self.root = tmp_path
         self.config_path = self.root / "experiment.toml"
         self.config_path.write_text(CONFIG, encoding="utf-8")
         (self.root / "calibration.csv").write_text(
@@ -415,28 +532,28 @@ class ExperimentRunnerTests(unittest.TestCase):
             self.config,
             self.request(Device("reference_sample", 1, "A"), Device("device", 1, "B")),
         )
-        self.assertEqual(len(results), 2)
+        assert len(results) == 2
         reference, dut = results
-        self.assertEqual(reference.summary_file.name[-8:], ".ref.tsv")
-        self.assertEqual(dut.summary_file.name[-8:], ".eqe.tsv")
-        self.assertEqual(reference.rows[0]["x_v"], 3.0)
-        self.assertEqual(reference.rows[0]["y_v"], 4.0)
-        self.assertEqual(reference.rows[0]["r_v"], 5.0)
-        self.assertEqual(reference.rows[0]["gain_v_per_a"], 1000.0)
-        self.assertEqual(reference.rows[0]["current_a"], 0.005)
-        self.assertEqual(dut.rows[0]["reference_detector"], "ref_a")
-        self.assertEqual(dut.rows[0]["reference_current_a"], 0.005)
-        self.assertEqual(dut.rows[0]["reference_eqe"], 0.5)
-        self.assertEqual(dut.rows[0]["eqe"], 0.5)
+        assert reference.summary_file.name[-8:] == ".ref.tsv"
+        assert dut.summary_file.name[-8:] == ".eqe.tsv"
+        assert reference.rows[0]["x_v"] == 3.0
+        assert reference.rows[0]["y_v"] == 4.0
+        assert reference.rows[0]["r_v"] == 5.0
+        assert reference.rows[0]["gain_v_per_a"] == 1000.0
+        assert reference.rows[0]["current_a"] == 0.005
+        assert dut.rows[0]["reference_detector"] == "ref_a"
+        assert dut.rows[0]["reference_current_a"] == 0.005
+        assert dut.rows[0]["reference_eqe"] == 0.5
+        assert dut.rows[0]["eqe"] == 0.5
         copied_references = tuple((dut.directory / "references").rglob("metadata.json"))
-        self.assertEqual(len(copied_references), 1)
-        self.assertEqual(copied_references[0].parent.name, reference.directory.name)
+        assert len(copied_references) == 1
+        assert copied_references[0].parent.name == reference.directory.name
         sample_files = tuple((dut.directory / "samples").glob("*.tsv"))
-        self.assertEqual(len(sample_files), 1)
+        assert len(sample_files) == 1
         with sample_files[0].open(encoding="utf-8", newline="") as stream:
             raw = tuple(csv.DictReader(stream, delimiter="\t"))
-        self.assertEqual(len(raw), 4)
-        self.assertTrue(all(row["x_v"] == "3.0" and row["y_v"] == "4.0" for row in raw))
+        assert len(raw) == 4
+        assert all(row["x_v"] == "3.0" and row["y_v"] == "4.0" for row in raw)
 
     def test_buffer_overflow_is_rejected_before_outputs_enable(self) -> None:
         """Reject an oversized acquisition before turning bias or LED on."""
@@ -462,10 +579,10 @@ class ExperimentRunnerTests(unittest.TestCase):
             settings={"duration": 1.0},
             led_currents={"lamp": 0.01},
         )
-        with self.assertRaises((ValueError, OverflowError)):
+        with pytest.raises((ValueError, OverflowError)):
             run_experiment(self.instruments, self.config, request)
-        self.assertNotIn(("bias_enabled", True), self.converter.events)
-        self.assertNotIn(("enabled", True), self.led.events)
+        assert ("bias_enabled", True) not in self.converter.events
+        assert ("enabled", True) not in self.led.events
 
     def test_callback_failure_keeps_partial_scan_and_shuts_outputs_down(self) -> None:
         """Preserve a saved point and attempt bias, LED, and monochromator cleanup."""
@@ -486,19 +603,19 @@ class ExperimentRunnerTests(unittest.TestCase):
             led_currents={"lamp": 0.01},
         )
         self.seed_reference()
-        with self.assertRaisesRegex(RuntimeError, "callback failed"):
+        with pytest.raises(RuntimeError, match="callback failed"):
             run_experiment(
                 self.instruments, self.config, request, on_point=fail_after_saved_point
             )
-        self.assertEqual(self.converter.bias, 0.0)
-        self.assertFalse(self.converter.bias_enabled)
-        self.assertFalse(self.led.enabled)
-        self.assertEqual(self.mono.wavelength, 550.0)
-        self.assertEqual(self.lockin.ranges, 3)
+        assert self.converter.bias == 0.0
+        assert not self.converter.bias_enabled
+        assert not self.led.enabled
+        assert self.mono.wavelength == 550.0
+        assert self.lockin.ranges == 3
         partial = tuple(self.config.output_directory.rglob("*.eqe.tsv"))
-        self.assertEqual(len(partial), 1)
+        assert len(partial) == 1
         with partial[0].open(encoding="utf-8", newline="") as stream:
-            self.assertEqual(len(tuple(csv.DictReader(stream, delimiter="\t"))), 1)
+            assert len(tuple(csv.DictReader(stream, delimiter="\t"))) == 1
 
     def test_auto_settle_uses_adapter_recommendation_and_manual_zero_is_honored(
         self,
@@ -509,7 +626,7 @@ class ExperimentRunnerTests(unittest.TestCase):
             settings={"auto_settle": True, "settling_time_constants": 7},
         )
         run_experiment(self.instruments, self.config, base)
-        self.assertEqual(self.lockin.settling_requests, [None])
+        assert self.lockin.settling_requests == [None]
         self.lockin.settling_requests.clear()
         run_experiment(
             self.instruments,
@@ -519,7 +636,7 @@ class ExperimentRunnerTests(unittest.TestCase):
                 settings={"auto_settle": False, "settling_time_constants": 0},
             ),
         )
-        self.assertEqual(self.lockin.settling_requests, [])
+        assert self.lockin.settling_requests == []
 
     def test_auto_range_runs_at_each_wavelength_and_zero_duration_is_snapshot(
         self,
@@ -530,10 +647,12 @@ class ExperimentRunnerTests(unittest.TestCase):
             settings={"start_nm": 500, "stop_nm": 502, "step_nm": 1, "duration": 0},
         )
         (result,) = run_experiment(self.instruments, self.config, request)
-        self.assertEqual(self.lockin.ranges, 3)
-        self.assertEqual(self.lockin.acquisitions, 3)
-        self.assertEqual(
-            tuple(row["wavelength_nm"] for row in result.rows), (500.0, 501.0, 502.0)
+        assert self.lockin.ranges == 3
+        assert self.lockin.acquisitions == 3
+        assert tuple(row["wavelength_nm"] for row in result.rows) == (
+            500.0,
+            501.0,
+            502.0,
         )
 
     def test_outputs_are_off_before_each_device_selector_selection(self) -> None:
@@ -557,11 +676,11 @@ class ExperimentRunnerTests(unittest.TestCase):
             elif name == "enabled":
                 led_enabled = value
             elif name == "selection":
-                self.assertEqual(bias, 0.0)
-                self.assertFalse(bias_enabled)
-                self.assertFalse(led_enabled)
+                assert bias == 0.0
+                assert not bias_enabled
+                assert not led_enabled
                 selections += 1
-        self.assertEqual(selections, 2)
+        assert selections == 2
 
     def test_physical_selection_without_device_selector_fails_before_storage(
         self,
@@ -577,20 +696,100 @@ class ExperimentRunnerTests(unittest.TestCase):
             },
             {"lamp": self.led},
         )
-        with self.assertRaisesRegex(ValueError, "without a device selector"):
+        with pytest.raises(ValueError, match="no device selector is configured"):
             run_experiment(
                 instruments, self.config, self.request(Device("device", 1, "A"))
             )
-        self.assertFalse(self.config.output_directory.exists())
+        assert not self.config.output_directory.exists()
+
+    def test_missing_slot_with_device_selector_fails_before_storage(self) -> None:
+        """Require a mounting slot whenever a device selector routes devices."""
+        with pytest.raises(ValueError, match="needs a mounting slot"):
+            run_experiment(
+                self.instruments, self.config, self.request(Device("device", 1))
+            )
+        assert self.mux.events == []
+        assert not self.config.output_directory.exists()
+
+    def _chopper_setup(self) -> FakeChopper:
+        """Configure the slow blade and add a blade-dependent fake chopper.
+
+        Returns
+        -------
+        FakeChopper
+            Chopper assembled into self.instruments, initially on the fast blade.
+        """
+        self.config_path.write_text(
+            CONFIG.replace(
+                "[experiment.settings.chopper.frequency]",
+                '[experiment.settings.chopper]\nblade = "slow"\n\n'
+                "[experiment.settings.chopper.frequency]",
+            ),
+            encoding="utf-8",
+        )
+        self.config = load_experiment_config(self.config_path)
+        chopper = FakeChopper()
+        self.instruments = Instruments(
+            {
+                "lockin": self.lockin,
+                "mono": self.mono,
+                "tia": self.converter,
+                "mux": self.mux,
+                "chopper": chopper,
+            },
+            {},
+            {
+                "lock_in_amplifier": "lockin",
+                "monochromator": "mono",
+                "current_to_voltage_converter": "tia",
+                "device_selector": "mux",
+                "chopper": "chopper",
+            },
+            {"lamp": self.led},
+        )
+        return chopper
+
+    def test_chopper_frequency_checked_for_configured_blade_before_storage(
+        self,
+    ) -> None:
+        """Reject a frequency the configured blade cannot run before any writes."""
+        chopper = self._chopper_setup()
+        request = self.request(
+            Device("reference_sample", 1, "A"), led_currents={"lamp": 0.01}
+        )
+        with pytest.raises(ValueError, match="exceeds the slow blade"):
+            run_experiment(self.instruments, self.config, request)
+        assert chopper.writes == []
+        assert self.mux.events == []
+        assert ("enabled", True) not in self.led.events
+        assert not self.config.output_directory.exists()
+
+    def test_chopper_blade_is_applied_before_valid_frequency(self) -> None:
+        """Stop, select the blade, then set an allowed frequency and start."""
+        chopper = self._chopper_setup()
+        run_experiment(
+            self.instruments,
+            self.config,
+            self.request(
+                Device("reference_sample", 1, "A"),
+                settings={"chopper_frequency": 40},
+            ),
+        )
+        assert chopper.writes == [
+            ("enabled", False),
+            ("blade", "slow"),
+            ("frequency", 40),
+            ("enabled", True),
+        ]
 
     def test_missing_physical_pixel_fails_before_selection_or_storage(self) -> None:
         """Reject an incomplete physical address before creating scan data."""
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             run_experiment(
                 self.instruments, self.config, self.request(Device("device", 0, "A"))
             )
-        self.assertEqual(self.mux.events, [])
-        self.assertFalse(self.config.output_directory.exists())
+        assert self.mux.events == []
+        assert not self.config.output_directory.exists()
 
     def test_missing_reference_coverage_fails_before_output_enable(self) -> None:
         """Reject a reference without requested wavelength coverage safely."""
@@ -604,7 +803,7 @@ class ExperimentRunnerTests(unittest.TestCase):
             self.request(Device("reference_sample", 1, "A")),
         )
         self.events.clear()
-        with self.assertRaisesRegex(ValueError, "does not cover 501 nm"):
+        with pytest.raises(ValueError, match="does not cover 501 nm"):
             run_experiment(
                 self.instruments,
                 self.config,
@@ -614,8 +813,8 @@ class ExperimentRunnerTests(unittest.TestCase):
                     led_currents={"lamp": 0.01},
                 ),
             )
-        self.assertNotIn(("bias_enabled", True), self.events)
-        self.assertNotIn(("enabled", True), self.events)
+        assert ("bias_enabled", True) not in self.events
+        assert ("enabled", True) not in self.events
 
     def test_bias_write_failure_still_disables_led_and_parks_monochromator(
         self,
@@ -624,7 +823,7 @@ class ExperimentRunnerTests(unittest.TestCase):
         self.seed_reference()
         self.events.clear()
         self.converter.fail_nonzero_bias = True
-        with self.assertRaisesRegex(RuntimeError, "bias assignment failed"):
+        with pytest.raises(RuntimeError, match="bias assignment failed"):
             run_experiment(
                 self.instruments,
                 self.config,
@@ -634,11 +833,11 @@ class ExperimentRunnerTests(unittest.TestCase):
                     led_currents={"lamp": 0.01},
                 ),
             )
-        self.assertFalse(self.led.enabled)
-        self.assertFalse(self.converter.bias_enabled)
-        self.assertEqual(self.converter.bias, 0.0)
-        self.assertEqual(self.mono.wavelength, 550.0)
-        self.assertIn(("enabled", False), self.events)
+        assert not self.led.enabled
+        assert not self.converter.bias_enabled
+        assert self.converter.bias == 0.0
+        assert self.mono.wavelength == 550.0
+        assert ("enabled", False) in self.events
 
     def test_inherited_configuration_provenance_uses_load_time_snapshots(self) -> None:
         """Save resolved settings and exact source text even if inputs change later."""
@@ -655,20 +854,18 @@ class ExperimentRunnerTests(unittest.TestCase):
             self.request(Device("reference_sample", 1, "A")),
         )
         originals = result.directory / "configuration-sources"
-        self.assertEqual((originals / "base.toml").read_text(), CONFIG)
-        self.assertEqual((originals / "experiment.toml").read_text(), override)
-        self.assertEqual(
-            (result.directory / "configuration.toml").read_text(), override
-        )
+        assert (originals / "base.toml").read_text() == CONFIG
+        assert (originals / "experiment.toml").read_text() == override
+        assert (result.directory / "configuration.toml").read_text() == override
         saved = json.loads(
             (result.directory / "configuration.resolved.json").read_text()
         )
-        self.assertNotIn("extends", saved)
-        self.assertEqual(
+        assert "extends" not in saved
+        assert (
             saved["experiment"]["settings"]["current_to_voltage_converter"]["bias"][
                 "default"
-            ],
-            0.1,
+            ]
+            == 0.1
         )
 
     def test_two_devices_on_one_sample_have_distinct_scan_records(self) -> None:
@@ -685,16 +882,12 @@ class ExperimentRunnerTests(unittest.TestCase):
                     Device("sample", 2, "B"),
                 ),
             )
-        self.assertNotEqual(first.directory, second.directory)
-        self.assertTrue(reference.directory.name.endswith("_reference_sample_device_1"))
+        assert first.directory != second.directory
+        assert reference.directory.name.endswith("_reference_sample_device_1")
         for number, result in ((1, first), (2, second)):
-            self.assertTrue(result.directory.name.endswith(f"_sample_device_{number}"))
+            assert result.directory.name.endswith(f"_sample_device_{number}")
             metadata = json.loads((result.directory / "metadata.json").read_text())
-            self.assertEqual(metadata["sample_name"], "sample")
-            self.assertEqual(metadata["device_number"], number)
-            self.assertEqual(metadata["slot"], "B")
-            self.assertEqual(metadata["format_version"], 2)
-
-
-if __name__ == "__main__":
-    unittest.main()
+            assert metadata["sample_name"] == "sample"
+            assert metadata["device_number"] == number
+            assert metadata["slot"] == "B"
+            assert metadata["format_version"] == 2

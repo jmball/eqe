@@ -1,13 +1,13 @@
 """Hardware-free tests for concrete adapter dispatch and assembly."""
 
-import sys
+import importlib
 import tomllib
-import unittest
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 from typing import cast
-from unittest.mock import Mock, patch
+from unittest.mock import patch
+
+import pytest
 
 from eqe.instruments.adapters import dp800, keithley2400, mc2000b, sp2150, sr830
 from eqe.instruments.adapters.common import DriverResource
@@ -38,29 +38,16 @@ from eqe.instruments.roles import (
     Monochromator,
 )
 from tests.support.configuration import hardware_config
-from tests.support.mc2000b import mock_native_package
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
-class AdapterDispatchTests(unittest.TestCase):
+class AdapterDispatchTests:
     """Check selected role assembly, resource sharing, and deferred dependencies."""
 
-    def setUp(self):
+    def setup_method(self):
         """Create the repository-owned hardware installation fixture."""
         self.config = hardware_config()
-        metadata_driver = SimpleNamespace(buffer_capacity=97, harmonic_limits=(1, 123))
-        self.sr830_driver_patches = {}
-        for name in ("_create_driver", "_create_virtual_driver"):
-            patcher = patch.object(sr830, name, return_value=metadata_driver)
-            patcher.start()
-            self.sr830_driver_patches[name] = patcher
-            self.addCleanup(patcher.stop)
-        settings_patcher = patch.object(
-            mc2000b, "_settings", return_value=mock_native_package()
-        )
-        settings_patcher.start()
-        self.addCleanup(settings_patcher.stop)
 
     def build(self, config=None, *, leds=("bias_light",)):
         """Assemble the configured singular roles and selected LED outputs."""
@@ -85,9 +72,7 @@ class AdapterDispatchTests(unittest.TestCase):
 
     def test_fixture_assembles_roles_without_connecting_drivers(self):
         """Construction selects adapters and reads only SR830 native capabilities."""
-        sr830_driver = SimpleNamespace(buffer_capacity=97, harmonic_limits=(1, 123))
         with (
-            patch.object(sr830, "_create_driver", return_value=sr830_driver),
             patch.object(sp2150, "_create_driver", side_effect=AssertionError),
             patch.object(dp800, "_create_driver", side_effect=AssertionError),
             patch.object(keithley2400, "_create_driver", side_effect=AssertionError),
@@ -95,21 +80,27 @@ class AdapterDispatchTests(unittest.TestCase):
         ):
             instruments = self.build()
 
-        self.assertEqual(
-            set(instruments.resources),
-            {"monochromator", "lock_in", "led_supply", "bias_source", "chopper"},
-        )
-        self.assertEqual(
-            set(instruments.adapters),
-            {"monochromator", "lock_in", "bias_light", "converter", "chopper"},
-        )
-        self.assertIsInstance(instruments.monochromator, Monochromator)
-        self.assertIsInstance(instruments.lock_in_amplifier, LockInAmplifier)
-        self.assertIsInstance(
+        assert set(instruments.resources) == {
+            "monochromator",
+            "lock_in",
+            "led_supply",
+            "bias_source",
+            "chopper",
+        }
+        assert set(instruments.adapters) == {
+            "monochromator",
+            "lock_in",
+            "bias_light",
+            "converter",
+            "chopper",
+        }
+        assert isinstance(instruments.monochromator, Monochromator)
+        assert isinstance(instruments.lock_in_amplifier, LockInAmplifier)
+        assert isinstance(
             instruments.current_to_voltage_converter, CurrentToVoltageConverter
         )
-        self.assertIsInstance(instruments.chopper, Chopper)
-        self.assertIsInstance(instruments.led_drivers["bias_light"], LEDDriver)
+        assert isinstance(instruments.chopper, Chopper)
+        assert isinstance(instruments.led_drivers["bias_light"], LEDDriver)
         for name, expected in {
             "monochromator": SP2150Resource,
             "lock_in": SR830Resource,
@@ -117,20 +108,20 @@ class AdapterDispatchTests(unittest.TestCase):
             "bias_source": Keithley2400Resource,
             "chopper": MC2000BResource,
         }.items():
-            self.assertIs(type(instruments.resources[name]), expected)
-            self.assertIsInstance(instruments.resources[name], DriverResource)
-            self.assertFalse(instruments.resources[name].connected)
-        self.assertEqual(instruments.led_drivers["bias_light"]._channel, 1)
-        self.assertIs(
-            instruments.adapters["bias_light"]._resource,
-            instruments.resources["led_supply"],
+            assert type(instruments.resources[name]) is expected
+            assert isinstance(instruments.resources[name], DriverResource)
+            assert not instruments.resources[name].connected
+        assert instruments.led_drivers["bias_light"]._channel == 1
+        assert (
+            instruments.adapters["bias_light"]._resource
+            is instruments.resources["led_supply"]
         )
 
     def test_sr830_dependency_error_is_contextual_during_adapter_construction(
         self,
     ):
         """SR830 native metadata dependency failure retains installation guidance."""
-        with self.assertRaisesRegex(ImportError, r"SR830Resource.*eqe\[hardware\]"):
+        with pytest.raises(ImportError, match=r"SR830Resource.*eqe\[hardware\]"):
             with patch.object(
                 sr830,
                 "_create_driver",
@@ -171,10 +162,10 @@ class AdapterDispatchTests(unittest.TestCase):
             }
         )
         assembled = build_instruments(config, led_driver_names=("red", "blue"))
-        self.assertEqual(set(assembled.resources), {"supply"})
-        self.assertIs(
-            cast(DP800LEDDriver, assembled.led_drivers["red"])._resource,
-            cast(DP800LEDDriver, assembled.led_drivers["blue"])._resource,
+        assert set(assembled.resources) == {"supply"}
+        assert (
+            cast(DP800LEDDriver, assembled.led_drivers["red"])._resource
+            is cast(DP800LEDDriver, assembled.led_drivers["blue"])._resource
         )
         duplicate = parse_config(
             {
@@ -200,7 +191,7 @@ class AdapterDispatchTests(unittest.TestCase):
                 },
             }
         )
-        with self.assertRaisesRegex(ValueError, "duplicate LED channel"):
+        with pytest.raises(ValueError, match="duplicate LED channel"):
             build_instruments(duplicate, led_driver_names=("red", "blue"))
 
     def test_resource_reset_selection_and_configured_record_limit(self):
@@ -216,29 +207,30 @@ class AdapterDispatchTests(unittest.TestCase):
             },
         )
         assembled = self.build(config)
-        self.assertEqual(assembled.lock_in_amplifier.max_record_samples, 100)
-        self.assertEqual(
-            set(assembled.reset_resources),
-            {"lock_in", "bias_source", "led_supply"},
-        )
-        self.assertFalse(assembled.resources["lock_in"].connected)
+        assert assembled.lock_in_amplifier.max_record_samples == 100
+        assert set(assembled.reset_resources) == {
+            "lock_in",
+            "bias_source",
+            "led_supply",
+        }
+        assert not assembled.resources["lock_in"].connected
         invalid = self.replace_instrument(
             "lock_in", properties={"max_record_samples": -1}
         )
-        with self.assertRaisesRegex(ValueError, "max_record_samples"):
+        with pytest.raises(ValueError, match="max_record_samples"):
             self.build(invalid)
 
     def test_missing_resources_roles_selections_and_properties_fail_clearly(self):
         """Assembly rejects unresolved references, unknown selections, and invalid values."""
         missing = self.replace_instrument("lock_in", resource="absent")
-        with self.assertRaisesRegex(ValueError, "unknown resource"):
+        with pytest.raises(ValueError, match="unknown resource"):
             self.build(missing, leds=())
-        with self.assertRaisesRegex(ValueError, "Unknown selected instrument"):
+        with pytest.raises(ValueError, match="Unknown selected instrument"):
             build_instruments(self.config, led_driver_names=("absent",))
-        with self.assertRaisesRegex(ValueError, "configured resource driver"):
+        with pytest.raises(ValueError, match="configured resource driver"):
             self.build(self.replace_instrument("converter", resource="led_supply"))
         bad_led = self.replace_instrument("bias_light", properties={"channel": "one"})
-        with self.assertRaisesRegex(TypeError, "channel"):
+        with pytest.raises(TypeError, match="channel"):
             self.build(bad_led)
 
     def test_virtual_dispatch_requires_virtual_mode_and_virtual_resource(self):
@@ -262,9 +254,9 @@ class AdapterDispatchTests(unittest.TestCase):
         )
         assembled = build_instruments(config)
         assert assembled.lock_in_amplifier is not None
-        self.assertEqual(assembled.lock_in_amplifier.mode.value, "virtual")
-        self.assertTrue(assembled.contains_simulation)
-        with self.assertRaisesRegex(ValueError, "requires mode 'virtual'"):
+        assert assembled.lock_in_amplifier.mode.value == "virtual"
+        assert assembled.contains_simulation
+        with pytest.raises(ValueError, match="requires mode 'virtual'"):
             build_instruments(
                 parse_config(
                     {
@@ -285,86 +277,56 @@ class AdapterDispatchTests(unittest.TestCase):
                 )
             )
 
-    def test_resources_import_native_classes_and_delegate_connection(self):
-        """Role-selected resources import drivers and forward connection options."""
-        cases = (
-            ("srs_sr830", "sr830", "SR830", create_lock_in_amplifier, {}),
-            ("acton_sp2150", "sp2150", "sp2150", create_monochromator, {}),
-            ("rigol_dp800", "dp800", "DP800", create_led_driver, {"channel": 1}),
-            (
-                "thorlabs_mc2000b",
-                "thorlabs_mc2000b",
-                "MC2000B",
-                create_chopper,
-                {},
-            ),
+    @pytest.mark.parametrize(
+        ("identifier", "native_class", "factory", "properties"),
+        [
+            ("srs_sr830", "sr830.SR830", create_lock_in_amplifier, {}),
+            ("acton_sp2150", "sp2150.sp2150", create_monochromator, {}),
+            ("rigol_dp800", "dp800.DP800", create_led_driver, {"channel": 1}),
+            ("thorlabs_mc2000b", "thorlabs_mc2000b.MC2000B", create_chopper, {}),
             (
                 "keithley_2400",
-                "keithley2400",
-                "keithley2400",
+                "keithley2400.keithley2400",
                 create_current_to_voltage_converter,
                 {"shunt_resistance": 1000},
             ),
             (
                 "virtual_sr830",
-                "virtual_sr830",
-                "VirtualSR830",
+                "virtual_sr830.VirtualSR830",
                 create_lock_in_amplifier,
                 {},
             ),
-            ("virtual_sp2150", "virtual_sp2150", "sp2150", create_monochromator, {}),
-            (
-                "virtual_dp800",
-                "virtual_dp800",
-                "DP800",
-                create_led_driver,
-                {"channel": 1},
-            ),
+            ("virtual_sp2150", "virtual_sp2150.sp2150", create_monochromator, {}),
+            ("virtual_dp800", "virtual_dp800.DP800", create_led_driver, {"channel": 1}),
+        ],
+    )
+    def test_resources_use_native_classes_and_delegate_connection(
+        self, identifier, native_class, factory, properties
+    ):
+        """Resources construct the installed driver class and forward options."""
+        mode = Mode.VIRTUAL if identifier.startswith("virtual_") else Mode.HARDWARE
+        instrument = InstrumentConfig(identifier, mode, properties, "device")
+        resource_config = ResourceConfig(
+            identifier,
+            {"resource_name": "fake", "connect_options": {"timeout": 1500}},
         )
-        for identifier, module, symbol, factory, properties in cases:
-            with self.subTest(driver=identifier):
-                native = Mock()
-                constructor = Mock(return_value=native)
-                mode = (
-                    Mode.VIRTUAL if identifier.startswith("virtual_") else Mode.HARDWARE
-                )
-                instrument = InstrumentConfig(identifier, mode, properties, "device")
-                resource_config = ResourceConfig(
-                    identifier,
-                    {
-                        "resource_name": "fake",
-                        "connect_options": {"timeout": 1500},
-                    },
-                )
-                resources = {}
-                native.buffer_capacity = 97
-                native.harmonic_limits = (1, 123)
-                fake_module = (
-                    mock_native_package()
-                    if identifier == "thorlabs_mc2000b"
-                    else SimpleNamespace()
-                )
-                setattr(fake_module, symbol, constructor)
-                with patch.dict(sys.modules, {module: fake_module}):
-                    sr830_creator = {
-                        "srs_sr830": "_create_driver",
-                        "virtual_sr830": "_create_virtual_driver",
-                    }.get(identifier)
-                    if sr830_creator:
-                        self.sr830_driver_patches[sr830_creator].stop()
-                    factory("device", instrument, resource_config, resources=resources)
-                    if sr830_creator:
-                        self.sr830_driver_patches[sr830_creator].start()
-                    resource = resources["device"]
-                    if sr830_creator:
-                        constructor.assert_called_once_with()
-                    else:
-                        constructor.assert_not_called()
-                    resource.connect()
-                    self.assertEqual(constructor.call_count, 1)
-                    native.connect.assert_called_once_with("fake", timeout=1500)
-                    resource.disconnect()
-                    native.disconnect.assert_called_once_with()
+        resources = {}
+        factory("device", instrument, resource_config, resources=resources)
+        resource = resources["device"]
+        module_name, class_name = native_class.rsplit(".", 1)
+        expected = getattr(importlib.import_module(module_name), class_name)
+        # Only the SR830 adapter reads native metadata during construction.
+        assert (resource._driver is not None) == identifier.endswith("sr830")
+        native = resource.native_driver
+        assert isinstance(native, expected)
+        with (
+            patch.object(native, "connect") as connect,
+            patch.object(native, "disconnect") as disconnect,
+        ):
+            resource.connect()
+            connect.assert_called_once_with("fake", timeout=1500)
+            resource.disconnect()
+            disconnect.assert_called_once_with()
 
     def test_optional_hardware_dependencies_remain_github_extras(self):
         """Packaging keeps the six optional native drivers as remote dependencies."""
@@ -372,12 +334,8 @@ class AdapterDispatchTests(unittest.TestCase):
             dependencies = tomllib.load(file)["project"]["optional-dependencies"][
                 "hardware"
             ]
-        self.assertEqual(len(dependencies), 6)
+        assert len(dependencies) == 6
         for dependency in dependencies:
-            self.assertIn(" @ git+https://github.com/", dependency)
-            self.assertNotIn("file:", dependency)
-            self.assertNotIn("/workspaces/projects", dependency)
-
-
-if __name__ == "__main__":
-    unittest.main()
+            assert " @ git+https://github.com/" in dependency
+            assert "file:" not in dependency
+            assert "/workspaces/projects" not in dependency

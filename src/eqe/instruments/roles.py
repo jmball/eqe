@@ -5,11 +5,13 @@ See docs/instruments.md for the attribute names, units, and command semantics.
 """
 
 from abc import abstractmethod
+from collections.abc import Mapping
 from dataclasses import replace
 from enum import Enum
 from math import ceil, isfinite
 from numbers import Real
 from time import time
+from typing import cast
 
 from .acquisition import LockInAcquisition
 from .attributes import instrument_attribute
@@ -724,6 +726,48 @@ class Chopper(Instrument):
 
     frequency: float
     enabled: bool
+
+    def validate_frequency(
+        self, frequency: object, settings: Mapping[str, object] | None = None
+    ) -> float:
+        """Check a frequency against the limits that apply after setup settings.
+
+        Experiments call this before enabling outputs, while setup settings such
+        as a blade have not yet been written. The default implementation assumes
+        settings do not change frequency limits and checks the published frequency
+        metadata. Adapters whose limits depend on a setting override it. Nothing
+        is written; a read-only frequency is read for comparison.
+
+        Parameters
+        ----------
+        frequency : object
+            Requested modulation frequency in hertz.
+        settings : mapping or None, optional
+            Setup settings that will be written before frequency, by property name.
+            Default None means the current settings remain in force.
+
+        Returns
+        -------
+        float
+            The validated frequency in hertz.
+
+        Raises
+        ------
+        ValueError
+            If frequency is unsupported, outside the applicable limits, or differs
+            from a fixed read-only frequency.
+        TypeError
+            If frequency is not a real number.
+        """
+        info = self.attributes.get("frequency")
+        if info is None:
+            raise ValueError(f"{self.name} does not expose frequency")
+        info.validate(frequency)
+        if not info.writable and self.frequency != frequency:
+            raise ValueError(
+                f"{self.name}.frequency is fixed and differs from {frequency}"
+            )
+        return float(cast(float, frequency))
 
     def cleanup(self) -> None:
         """Preserve chopper motion for alignment; stopping is an explicit action."""

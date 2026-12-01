@@ -3,9 +3,10 @@
 import json
 import math
 import tempfile
-import unittest
 from pathlib import Path
 from typing import Any, cast
+
+import pytest
 
 from eqe.instruments import LockInAcquisition, LockInAmplifier
 from tests.support.lockin import FakeLockInAmplifier
@@ -92,49 +93,47 @@ class SynchronousLockInAmplifier(FakeLockInAmplifier):
         return result
 
 
-class SettlingTests(unittest.TestCase):
+class SettlingTests:
     """Exercise the same preparation path for snapshots and timed records."""
 
-    def test_defaults_overrides_and_zero_for_both_acquisition_modes(self):
+    def test_defaults_overrides_and_zero_for_both_acquisition_modes(self, subtests):
         """Settle before reading, with zero skipping the hook entirely."""
         for duration in (None, 0.01):
             for override in (None, 2.5, 0):
-                with self.subTest(duration=duration, override=override):
+                with subtests.test(duration=duration, override=override):
                     lockin = SynchronousLockInAmplifier()
                     result = lockin.acquire(duration, settling_time_constants=override)
                     if override == 0:
-                        self.assertEqual(lockin.events, [("read", len(result.x))])
-                        self.assertEqual(lockin.settling_requests, [])
+                        assert lockin.events == [("read", len(result.x))]
+                        assert lockin.settling_requests == []
                     else:
-                        self.assertEqual(
-                            lockin.events,
-                            [("settle", override, False), ("read", len(result.x))],
-                        )
-                        self.assertEqual(lockin.settling_requests, [override])
-                    self.assertEqual(
-                        result.settings["settling_time_constants"], override
-                    )
+                        assert lockin.events == [
+                            ("settle", override, False),
+                            ("read", len(result.x)),
+                        ]
+                        assert lockin.settling_requests == [override]
+                    assert result.settings["settling_time_constants"] == override
 
-    def test_invalid_override_or_capacity_does_not_wait_or_read(self):
+    def test_invalid_override_or_capacity_does_not_wait_or_read(self, subtests):
         """Reject invalid requests before hardware preparation or sample collection."""
         lockin = SynchronousLockInAmplifier()
         for value in (-1, math.inf, math.nan):
-            with self.subTest(value=value), self.assertRaises(ValueError):
+            with subtests.test(value=value), pytest.raises(ValueError):
                 lockin.acquire(settling_time_constants=value)
         for value in (False, True, "2"):
-            with self.subTest(value=value), self.assertRaises(TypeError):
+            with subtests.test(value=value), pytest.raises(TypeError):
                 lockin.acquire(settling_time_constants=cast(Any, value))
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             lockin.acquire(300000)
-        self.assertEqual(lockin.events, [])
+        assert lockin.events == []
 
     def test_failed_settling_never_starts_acquisition(self):
         """Propagate settling failure before reading any samples."""
         lockin = SynchronousLockInAmplifier()
         lockin.fail_settling = True
-        with self.assertRaisesRegex(RuntimeError, "settling failed"):
+        with pytest.raises(RuntimeError, match="settling failed"):
             lockin.acquire(0.01)
-        self.assertEqual(lockin.acquisitions, 0)
+        assert lockin.acquisitions == 0
 
     def test_enabled_and_active_states_are_recorded_without_automatic_writes(self):
         """Keep enabled-but-inactive state distinct and preserve it in saved data."""
@@ -142,23 +141,23 @@ class SettlingTests(unittest.TestCase):
         lockin.synchronous_filter_enabled = True
         lockin.events.clear()
         record = lockin.acquire(0.01)
-        self.assertEqual(record.settings["synchronous_filter_enabled"], True)
-        self.assertEqual(record.settings["synchronous_filter_active"], False)
-        self.assertEqual(lockin.events[0], ("settle", None, False))
-        self.assertFalse(any(event[0] == "configure" for event in lockin.events))
+        assert record.settings["synchronous_filter_enabled"] is True
+        assert record.settings["synchronous_filter_active"] is False
+        assert lockin.events[0] == ("settle", None, False)
+        assert not any(event[0] == "configure" for event in lockin.events)
         lockin.eligible = True
         active_record = lockin.acquire(0.01)
-        self.assertTrue(active_record.settings["synchronous_filter_active"])
-        self.assertEqual(lockin.events[-2], ("settle", None, True))
+        assert active_record.settings["synchronous_filter_active"]
+        assert lockin.events[-2] == ("settle", None, True)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "point.json"
             record.save(path)
             saved = json.loads(path.read_text())["settings"]
-            self.assertTrue(saved["synchronous_filter_enabled"])
-            self.assertFalse(saved["synchronous_filter_active"])
-        with self.assertRaisesRegex(AttributeError, "read-only"):
+            assert saved["synchronous_filter_enabled"]
+            assert not saved["synchronous_filter_active"]
+        with pytest.raises(AttributeError, match="read-only"):
             lockin.synchronous_filter_active = True
-        with self.assertRaises(TypeError):
+        with pytest.raises(TypeError):
             setattr(lockin, "synchronous_filter_enabled", 1)
 
     def test_activity_change_invalidates_the_record(self):
@@ -166,21 +165,21 @@ class SettlingTests(unittest.TestCase):
         lockin = SynchronousLockInAmplifier()
         lockin.synchronous_filter_enabled = True
         lockin.change_activity = True
-        with self.assertRaisesRegex(RuntimeError, "state changed"):
+        with pytest.raises(RuntimeError, match="state changed"):
             lockin.acquire(0.01)
 
     def test_unsupported_properties_are_not_fabricated(self):
         """Leave absent synchronous controls out of metadata and saved settings."""
         lockin = FakeLockInAmplifier()
         record = lockin.acquire()
-        self.assertNotIn("synchronous_filter_active", lockin.attributes)
-        self.assertNotIn("synchronous_filter_active", record.settings)
-        self.assertNotIn("synchronous_filter_enabled", record.settings)
+        assert "synchronous_filter_active" not in lockin.attributes
+        assert "synchronous_filter_active" not in record.settings
+        assert "synchronous_filter_enabled" not in record.settings
 
     def test_enablement_requires_a_readable_active_state(self):
         """Reject incomplete adapter support before settling or recording."""
         lockin = SynchronousLockInAmplifier()
         lockin.omit_attribute("synchronous_filter_active")
-        with self.assertRaisesRegex(RuntimeError, "requires readable active state"):
+        with pytest.raises(RuntimeError, match="requires readable active state"):
             lockin.acquire()
-        self.assertEqual(lockin.events, [])
+        assert lockin.events == []

@@ -64,15 +64,19 @@ The `device_selector` role supports both hardware and virtual modes. The resourc
 contains connection settings and, for virtual resources, the supported slot
 inventory. Configure each instrument's `properties.mapping` from mounting slots
 A through Z and positive one-based device numbers to physical slots and pixels.
-Sample names identify specimens and are independent of this mapping; the adapter validates
-mapped pixels against the driver's public `PIXEL_MASKS`.
+Sample names identify specimens and are independent of this mapping. The adapter
+validates physical routes against the driver's public `SLOTS` (A through H) and
+`PIXELS` (1 through 8; pixel 0 deselects a slot) and selects with the
+controller's pixel-number command.
 
 The experiment configurations select the device_selector role and include an
 illustrative mapping from mounting slot and device number to native mux slot and
 pixel. Replace the placeholder hostname with the instrument address. A sample
 name identifies the physical specimen; device_number identifies a numbered unit
-on that specimen; optional slot identifies the specimen's mounting location.
-The CLI form is `--device SAMPLE_NAME:DEVICE_NUMBER[:SLOT]`.
+on that specimen; slot identifies the specimen's mounting location. With a
+device selector the slot is required, so the CLI form is
+`--device SAMPLE_NAME:DEVICE_NUMBER:SLOT`; directly wired devices omit it. See
+[the experiment guide](eqe-experiment.md#samples-devices-and-slots).
 
 ## Virtual resources
 
@@ -283,21 +287,20 @@ and selected native operations are checked in the Python 3.13 integration job.
 No incompatible requirement was found in these six drivers or the runtime
 dependencies installed for them.
 
-Integration tests exercise public native driver classes through EQE adapters
-with recording VISA and TCP transports defined in tests/integration/. Unit fakes and
-reusable resource-contract assertions live in tests/support/. No tests, fixtures,
-or testing infrastructure are imported from driver distributions. Protocol tests
-use this repository's recording transports. Additional CLI integration tests run
-the all-virtual configuration as an application, using the public virtual drivers
-as runtime instruments, and verify the generated reference and DUT records.
+Adapter tests in `tests/drivers/` run each adapter against its installed driver,
+normally the driver's own virtual instrument, so driver rules are not restated
+in this repository. Tests record what an adapter asks the driver to do with
+`tests/support/drivers.py`, which still runs the real driver code. Protocol
+tests in `tests/drivers/integration/` drive the hardware driver classes over
+this repository's recording VISA and TCP transports, and CLI tests run the
+all-virtual configuration as an application. No tests, fixtures, or testing
+infrastructure are imported from driver distributions.
 
-Run the installed-driver checks from the repository root:
+Run them with the rest of the suite:
 
 ```sh
-uv pip install -e '.[dev,hardware,postprocessing]'
-uv pip check
-uv run --no-sync ty check
-uv run --no-sync python -m unittest discover -s tests/integration
+uv sync --all-extras
+uv run pytest tests/drivers
 ```
 
 ### SR830 setup and auxiliary inputs
@@ -363,8 +366,8 @@ Snaith socket timeout in seconds.
 The physical Snaith resource has no slots construction property: installed boards
 are determined by the controller. Inventory querying can probe/reinitialize mux
 hardware, so the adapter does not do it automatically. The virtual resource's
-slots property constructs that simulated inventory, explicitly ["A"] in the
-example; its native default is also ["A"]. A resource represents one controller
+slots property constructs that simulated inventory, ["A", "B"] in the virtual
+example; its native default is ["A"]. A resource represents one controller
 connection and can expose multiple physical slots. Several controllers would
 have separate resources. Logical sample/device selections remain an adapter
 mapping and need not match those physical slot letters.

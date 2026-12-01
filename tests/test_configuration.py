@@ -1,13 +1,14 @@
 """Tests for TOML configuration inheritance."""
 
 import tempfile
-import unittest
 from pathlib import Path
+
+import pytest
 
 from eqe.configuration import load_toml
 
 
-class LoadTomlTests(unittest.TestCase):
+class LoadTomlTests:
     """Check inheritance merging and source snapshot behavior."""
 
     def test_merges_multiple_levels_and_captures_independent_snapshots(self):
@@ -28,38 +29,33 @@ class LoadTomlTests(unittest.TestCase):
             )
 
             loaded = load_toml(leaf)
-            self.assertEqual(
-                loaded.data,
-                {
-                    "settings": {
-                        "keep": "base",
-                        "replace": 2.5,
-                        "items": [],
-                        "empty": [1],
-                        "nested": {"value": True},
-                    }
-                },
-            )
-            self.assertEqual(
-                loaded.sources, (base.resolve(), middle.resolve(), leaf.resolve())
-            )
-            self.assertEqual(loaded.source_text[base.resolve()], base.read_text())
+            assert loaded.data == {
+                "settings": {
+                    "keep": "base",
+                    "replace": 2.5,
+                    "items": [],
+                    "empty": [1],
+                    "nested": {"value": True},
+                }
+            }
+            assert loaded.sources == (base.resolve(), middle.resolve(), leaf.resolve())
+            assert loaded.source_text[base.resolve()] == base.read_text()
             base.write_text("changed = true\n")
-            self.assertIn('keep = "base"', loaded.source_text[base.resolve()])
+            assert 'keep = "base"' in loaded.source_text[base.resolve()]
             loaded.data["settings"]["nested"]["value"] = False
-            self.assertTrue(load_toml(leaf).data["settings"]["nested"]["value"])
+            assert load_toml(leaf).data["settings"]["nested"]["value"]
 
     def test_plain_toml_preserves_all_keys(self):
         """Return ordinary TOML data unchanged when there is no extends key."""
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "plain.toml"
             path.write_text('extends = ""\n')
-            with self.assertRaises(TypeError):
+            with pytest.raises(TypeError):
                 load_toml(path)
             path.write_text('ordinary = "value"\n')
-            self.assertEqual(load_toml(path).data, {"ordinary": "value"})
+            assert load_toml(path).data == {"ordinary": "value"}
 
-    def test_rejects_incompatible_types_and_bool_integer_conflict(self):
+    def test_rejects_incompatible_types_and_bool_integer_conflict(self, subtests):
         """Reject incompatible table, list, scalar, and boolean/numeric overrides."""
         cases = (
             ("x = 1", "x = true", "x"),
@@ -68,16 +64,16 @@ class LoadTomlTests(unittest.TestCase):
         )
         for base_text, leaf_text, key in cases:
             with (
-                self.subTest(base=base_text, leaf=leaf_text),
+                subtests.test(base=base_text, leaf=leaf_text),
                 tempfile.TemporaryDirectory() as directory,
             ):
                 root = Path(directory)
                 (root / "base.toml").write_text(base_text)
                 (root / "leaf.toml").write_text(f'extends = "base.toml"\n{leaf_text}\n')
-                with self.assertRaisesRegex(TypeError, key):
+                with pytest.raises(TypeError, match=key):
                     load_toml(root / "leaf.toml")
 
-    def test_rejects_invalid_extends_and_missing_base(self):
+    def test_rejects_invalid_extends_and_missing_base(self, subtests):
         """Reject list, empty, absolute, and cross-directory inheritance paths."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -90,18 +86,15 @@ class LoadTomlTests(unittest.TestCase):
             ):
                 leaf.write_text(value)
                 with (
-                    self.subTest(value=value),
-                    self.assertRaises((TypeError, ValueError)),
+                    subtests.test(value=value),
+                    pytest.raises((TypeError, ValueError)),
                 ):
                     load_toml(leaf)
             leaf.write_text('extends = "missing.toml"\n')
-            with self.assertRaisesRegex(OSError, "missing.toml") as caught:
+            with pytest.raises(OSError, match="missing.toml") as caught:
                 load_toml(leaf)
-            self.assertTrue(
-                any(
-                    "while reading TOML source" in note
-                    for note in caught.exception.__notes__
-                )
+            assert any(
+                "while reading TOML source" in note for note in caught.value.__notes__
             )
 
     def test_rejects_cycles_with_chain(self):
@@ -110,7 +103,7 @@ class LoadTomlTests(unittest.TestCase):
             root = Path(directory)
             (root / "a.toml").write_text('extends = "b.toml"\n')
             (root / "b.toml").write_text('extends = "a.toml"\n')
-            with self.assertRaisesRegex(ValueError, "a.toml.*b.toml.*a.toml"):
+            with pytest.raises(ValueError, match="a.toml.*b.toml.*a.toml"):
                 load_toml(root / "a.toml")
 
     def test_source_text_preserves_line_endings(self):
@@ -120,10 +113,4 @@ class LoadTomlTests(unittest.TestCase):
             original = b'value = "example"\r\n'
             path.write_bytes(original)
             loaded = load_toml(path)
-            self.assertEqual(
-                loaded.source_text[path.resolve()].encode("utf-8"), original
-            )
-
-
-if __name__ == "__main__":
-    unittest.main()
+            assert loaded.source_text[path.resolve()].encode("utf-8") == original

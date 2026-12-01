@@ -40,9 +40,15 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   `src/eqe/configuration.py`. Tables merge recursively; arrays/scalars replace.
   Chains have one parent per layer, stay in one directory, and reject cycles or
   incompatible types. Save exact source snapshots and resolved JSON for each scan.
-- `tests/` uses standard-library unittest and repo-owned fake instruments,
-  resources, transports, and configuration fixtures. Avoid borrowing standalone
-  unit fixtures from examples; CLI integration tests deliberately exercise them.
+- `tests/` uses pytest. Tests that need the native drivers live in
+  `tests/drivers/`; everything else in `tests/` must pass without them.
+  Adapter tests use the drivers' own code, normally their virtual instruments,
+  and never restate driver rules in repo fakes. `tests/support/drivers.py`
+  records driver writes and calls while still running the real driver code.
+  Repo-owned fakes stand in for hardware transports and for role instruments in
+  experiment tests, not for driver libraries. Avoid borrowing standalone unit
+  fixtures from examples; CLI tests in `tests/drivers/integration/` deliberately
+  exercise them.
 - `ref/` is an ignored cache of SR830, SR860, and MFLI manuals and extracted text.
   Read those local copies before downloading manuals again. Source URLs, revisions,
   and hashes are listed in `docs/reference-manuals.md`.
@@ -142,59 +148,59 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 
 ## Setup and validation
 
-For development, create a local environment and install the package:
+Use uv for Python, environments, and dependencies. `.python-version` pins the
+interpreter and `uv.lock` pins every dependency, including each native driver at
+a commit. Create or update the development environment with:
 
 ```sh
-uv venv --python 3.13
-uv pip install -e '.[dev,hardware,postprocessing]'
+uv sync --all-extras
 ```
 
-Run project commands through uv. The checks use --no-sync after the explicit
-installation above so the selected dependency extras are preserved.
+Run project commands with `uv run`. Change dependencies through `pyproject.toml`
+and `uv lock`, and commit `uv.lock` with them; do not use pip or `uv pip`.
+Move drivers to newer commits with `uv lock --upgrade-package <name>`.
 
 For documentation-only changes, review the diff and run `git diff --check`.
-For native type checking and installed-driver integration, install
-`.[dev,hardware,postprocessing]`. These dependencies provide drivers only; all fakes, transports,
-and assertions belong to this repo. Never import a driver repository's tests,
-fixtures, or testing utilities. Production virtual driver implementations remain
-runtime adapter choices, not sources of test fixtures.
+Never import a driver repository's tests, fixtures, or testing utilities; use
+the installed driver packages themselves, including their virtual instruments.
 
 For Python or tooling changes, run the required checks (also enforced by `.github/workflows/quality.yml`):
 
 ```sh
-uv run --no-sync ruff check .
-uv run --no-sync ruff format --check .
-uv run --no-sync ty check
-uv run --no-sync python -m unittest discover -s tests
+uv run ruff check .
+uv run ruff format --check .
+uv run ty check
+uv run pytest
 ```
 
-Apply formatting with `uv run --no-sync ruff format .`. Do not disable diagnostics
+Apply formatting with `uv run ruff format .`. Do not disable diagnostics
 globally to pass checks; keep any justified suppressions narrow.
 
 When dependencies are installed, check package import with:
 
 ```sh
-uv run --no-sync python -c 'import eqe; print(eqe.__version__)'
+uv run python -c 'import eqe; print(eqe.__version__)'
 ```
 
 Add focused hardware-free regression tests for substantive behavior changes.
 Numerical changes should use known input/output cases; instrument changes should
-check fake-device calls, gain limits, wavelength transitions, handler behavior,
+check driver calls, gain limits, wavelength transitions, handler behavior,
 and output cleanup as relevant. Report checks actually run and any limitations.
 Syntax or import checks do not establish instrument or numerical correctness.
 For changes to assembly or examples, also run the hardware-free CLI help:
-`uv run --no-sync python examples/experiment_cli.py --help`. For numerical
-post-processing changes, run `uv run --no-sync python examples/integrated_jsc.py`.
-CI runs quality checks, unittest, CLI help, and the post-processing example on
-Python 3.13. The separate SDK job runs ty,
-`python -m pip check`, and `python -m unittest discover -s tests/integration`
-against installed native driver packages, using this repo's fake transports.
-Unit tests must also pass in an environment without those driver packages.
+`uv run python examples/experiment_cli.py --help`. For numerical
+post-processing changes, run `uv run python examples/integrated_jsc.py`.
+CI runs the quality checks, all tests, CLI help, and the post-processing example
+with every extra installed. A second job installs no drivers, imports the
+library, and runs `uv run pytest --ignore=tests/drivers`, so library code must
+not import drivers at module level and non-driver tests must not need them.
+Documented `experiment_cli.py` commands in shell blocks of README.md and docs/
+run as tests against the virtual configuration.
 
 ## Hardware and existing limitations
 
 - Do not run measurement or alignment commands against real hardware without
-  explicit authorization. Use the virtual configuration and repo-owned fakes for
+  explicit authorization. Use the virtual configuration and virtual drivers for
   routine validation. The CLI's --help does not connect to hardware.
 - Preserve cleanup on failure: disable LEDs, zero/open bias, return the
   monochromator to its alignment wavelength, and disconnect shared resources.

@@ -1,7 +1,8 @@
 """Behavioral checks for role helpers and output cleanup contracts."""
 
-import unittest
 from dataclasses import replace
+
+import pytest
 
 from eqe.instruments import (
     Chopper,
@@ -151,10 +152,10 @@ class TestChopper(Chopper):
         pass
 
 
-class RoleTests(unittest.TestCase):
+class RoleTests:
     """Checks role helpers and output cleanup contracts."""
 
-    def test_lockin_defines_real_optional_properties(self):
+    def test_lockin_defines_real_optional_properties(self, subtests):
         """Keep role declarations discoverable on classes but unsupported on instances."""
         expected = {
             "input_mode": (InputMode, None),
@@ -167,21 +168,21 @@ class RoleTests(unittest.TestCase):
         }
         lockin = FakeLockInAmplifier()
         for name, (dtype, unit) in expected.items():
-            with self.subTest(name=name):
+            with subtests.test(name=name):
                 declaration = vars(LockInAmplifier)[name]
-                self.assertIsInstance(declaration, InstrumentAttribute)
-                self.assertIs(declaration.info.dtype, dtype)
-                self.assertEqual(declaration.info.unit, unit)
-                self.assertNotIn(name, LockInAmplifier.__abstractmethods__)
-        self.assertIs(lockin.attributes["low_pass_filter"].dtype, RCFilter)
-        self.assertTrue(lockin.attributes["low_pass_filter"].writable)
+                assert isinstance(declaration, InstrumentAttribute)
+                assert declaration.info.dtype is dtype
+                assert declaration.info.unit == unit
+                assert name not in LockInAmplifier.__abstractmethods__
+        assert lockin.attributes["low_pass_filter"].dtype is RCFilter
+        assert lockin.attributes["low_pass_filter"].writable
         for name in expected:
-            with self.subTest(unsupported=name):
-                self.assertNotIn(name, lockin.attributes)
-                self.assertFalse(hasattr(lockin, name))
-                with self.assertRaisesRegex(AttributeError, "unsupported"):
+            with subtests.test(unsupported=name):
+                assert name not in lockin.attributes
+                assert not hasattr(lockin, name)
+                with pytest.raises(AttributeError, match="unsupported"):
                     setattr(lockin, name, 1)
-        self.assertIn("low_pass_filter", LockInAmplifier.__abstractmethods__)
+        assert "low_pass_filter" in LockInAmplifier.__abstractmethods__
 
     def test_inherited_optional_property_can_have_a_fixed_value(self):
         """Implement a read-only capability without duplicating role metadata."""
@@ -201,9 +202,9 @@ class RoleTests(unittest.TestCase):
                 return 1
 
         lockin = FundamentalLockInAmplifier()
-        self.assertTrue(lockin.attributes["harmonic"].readable)
-        self.assertFalse(lockin.attributes["harmonic"].writable)
-        with self.assertRaisesRegex(AttributeError, "read-only"):
+        assert lockin.attributes["harmonic"].readable
+        assert not lockin.attributes["harmonic"].writable
+        with pytest.raises(AttributeError, match="read-only"):
             lockin.harmonic = 2
 
     def test_lockin_configuration_uses_optional_property_metadata(self):
@@ -287,48 +288,48 @@ class RoleTests(unittest.TestCase):
 
         lockin = ConfiguredLockInAmplifier()
         # Construction does not write settings or initiate ranging/acquisition.
-        self.assertIs(lockin.input_coupling, Coupling.DC)
-        self.assertEqual(lockin.harmonic, 1)
+        assert lockin.input_coupling is Coupling.DC
+        assert lockin.harmonic == 1
         lockin.input_coupling = Coupling.AC
         lockin.input_grounding = InputGrounding.FLOATING
         lockin.harmonic = 2
-        with self.assertRaises(ValueError):
+        with pytest.raises(ValueError):
             lockin.harmonic = 4
-        self.assertEqual(lockin.harmonic, 2)
-        with self.assertRaisesRegex(AttributeError, "unsupported"):
+        assert lockin.harmonic == 2
+        with pytest.raises(AttributeError, match="unsupported"):
             lockin.reference_source = ReferenceSource.EXTERNAL
-        self.assertEqual(lockin.ranges, 0)
-        self.assertEqual(lockin.acquisitions, 0)
+        assert lockin.ranges == 0
+        assert lockin.acquisitions == 0
 
-    def test_lockin_ranging_is_an_explicit_one_time_command(self):
+    def test_lockin_ranging_is_an_explicit_one_time_command(self, subtests):
         """Use ranging without common sensitivity, input-range, or reserve settings."""
         lockin = FakeLockInAmplifier()
         before = lockin.acquire()
         lockin.auto_range()
-        self.assertEqual(lockin.ranges, 1)
-        self.assertEqual(lockin.acquisitions, 1)
-        self.assertEqual(lockin.settling_requests, [None])
-        self.assertEqual(lockin.acquire().x, before.x)
-        self.assertEqual(lockin.ranges, 1)
+        assert lockin.ranges == 1
+        assert lockin.acquisitions == 1
+        assert lockin.settling_requests == [None]
+        assert lockin.acquire().x == before.x
+        assert lockin.ranges == 1
         for name in ("sensitivity", "input_range", "reserve_mode"):
-            with self.subTest(name=name):
-                self.assertNotIn(name, LockInAmplifier.__annotations__)
-                self.assertNotIn(name, lockin.attributes)
-                self.assertFalse(hasattr(lockin, name))
+            with subtests.test(name=name):
+                assert name not in LockInAmplifier.__annotations__
+                assert name not in lockin.attributes
+                assert not hasattr(lockin, name)
 
-    def test_concrete_lockin_validates_whole_filter_writes(self):
+    def test_concrete_lockin_validates_whole_filter_writes(self, subtests):
         """Validate hardware choices when assigning replaced or new configurations."""
         lockin = FakeLockInAmplifier()
         retained = lockin.low_pass_filter
         lockin.low_pass_filter = replace(retained, time_constant=0.3)
-        self.assertEqual(retained, RCFilter(0.1, 4))
+        assert retained == RCFilter(0.1, 4)
         lockin.low_pass_filter = replace(lockin.low_pass_filter, order=2)
-        self.assertEqual(lockin.low_pass_filter, RCFilter(0.3, 2))
+        assert lockin.low_pass_filter == RCFilter(0.3, 2)
         for value in (RCFilter(0.2, 2), RCFilter(0.3, 5)):
-            with self.subTest(value=value), self.assertRaises(ValueError):
+            with subtests.test(value=value), pytest.raises(ValueError):
                 lockin.low_pass_filter = value
-        self.assertEqual(lockin.low_pass_filter, RCFilter(0.3, 2))
-        self.assertEqual(lockin.acquisitions, 0)
+        assert lockin.low_pass_filter == RCFilter(0.3, 2)
+        assert lockin.acquisitions == 0
 
     def test_adapter_implements_settling_without_a_recommendation_property(self):
         """Allow an adapter to own settling without exposing a default multiplier."""
@@ -336,52 +337,50 @@ class RoleTests(unittest.TestCase):
         lockin.acquire()
         lockin.acquire(settling_time_constants=2)
         lockin.acquire(settling_time_constants=0)
-        self.assertEqual(lockin.settling_requests, [None, 2])
-        self.assertFalse(hasattr(lockin, "wait_to_settle"))
-        self.assertFalse(hasattr(lockin, "recommended_settling_time_constants"))
-        self.assertEqual(lockin.acquisitions, 3)
-        self.assertEqual(lockin.ranges, 0)
+        assert lockin.settling_requests == [None, 2]
+        assert not hasattr(lockin, "wait_to_settle")
+        assert not hasattr(lockin, "recommended_settling_time_constants")
+        assert lockin.acquisitions == 3
+        assert lockin.ranges == 0
 
     def test_acquisition_is_one_independent_reading(self):
         """Return one reading without triggering autorange or extra acquisition."""
         lockin = FakeLockInAmplifier()
         reading = lockin.acquire()
-        self.assertEqual(reading.magnitude, 5.0)
-        self.assertEqual(lockin.acquisitions, 1)
-        self.assertEqual(lockin.ranges, 0)
-        self.assertEqual(reading.auxiliary, {})
+        assert reading.magnitude == 5.0
+        assert lockin.acquisitions == 1
+        assert lockin.ranges == 0
+        assert reading.auxiliary == {}
 
-    def test_wavelength_thresholds_preserve_boundary_behavior(self):
+    def test_wavelength_thresholds_preserve_boundary_behavior(self, subtests):
         """Map wavelengths at and between thresholds and reject invalid thresholds."""
         thresholds = (370.0, 640.0)
-        self.assertEqual(wavelength_position(0, thresholds), 1)
-        self.assertEqual(wavelength_position(370, thresholds), 1)
-        self.assertEqual(wavelength_position(371, thresholds), 2)
-        self.assertEqual(wavelength_position(700, thresholds), 3)
+        assert wavelength_position(0, thresholds) == 1
+        assert wavelength_position(370, thresholds) == 1
+        assert wavelength_position(371, thresholds) == 2
+        assert wavelength_position(700, thresholds) == 3
         for invalid in ((370.0, 370.0), (640.0, 370.0), (float("nan"),)):
-            with self.subTest(thresholds=invalid), self.assertRaises(ValueError):
+            with subtests.test(thresholds=invalid), pytest.raises(ValueError):
                 wavelength_position(500, invalid)
 
     def test_open_circuit_is_separate_from_zero_bias(self):
         """Keep open-circuit state distinct from setting bias to zero."""
         converter = TestConverter()
         converter.bias_enabled = False
-        self.assertEqual(converter.bias, 0.5)
+        assert converter.bias == 0.5
         converter.cleanup()
-        self.assertEqual(
-            converter.events[-2:], [("bias", 0.0), ("bias_enabled", False)]
-        )
+        assert converter.events[-2:] == [("bias", 0.0), ("bias_enabled", False)]
         converter.cleanup()
-        self.assertEqual(converter.bias, 0.0)
-        self.assertFalse(converter.bias_enabled)
+        assert converter.bias == 0.0
+        assert not converter.bias_enabled
 
     def test_cleanup_attempts_open_even_if_zero_bias_fails(self):
         """Attempt to open the bias circuit even when zeroing bias fails."""
         converter = TestConverter()
         converter.fail_zero = True
-        with self.assertRaises(ExceptionGroup):
+        with pytest.raises(ExceptionGroup):
             converter.cleanup()
-        self.assertFalse(converter.bias_enabled)
+        assert not converter.bias_enabled
 
     def test_cleanup_skips_absent_controls_and_disables_led(self):
         """Skip absent CurrentToVoltageConverter controls and disable LED output during cleanup."""
@@ -389,13 +388,9 @@ class RoleTests(unittest.TestCase):
         passive.initialize()
         passive.cleanup()
         passive.cleanup()
-        self.assertNotIn("bias_enabled", passive.attributes)
+        assert "bias_enabled" not in passive.attributes
         led = TestLED()
         led.cleanup()
         led.cleanup()
-        self.assertFalse(led.enabled)
+        assert not led.enabled
         TestChopper().cleanup()
-
-
-if __name__ == "__main__":
-    unittest.main()

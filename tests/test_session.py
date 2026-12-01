@@ -1,6 +1,6 @@
 """Hardware-free tests for shared instrument session lifecycle."""
 
-import unittest
+import pytest
 
 from eqe.instruments.assembly import Instruments
 from eqe.instruments.attributes import instrument_attribute
@@ -138,7 +138,7 @@ def make_instruments(adapters=(), resources=(), reset_resources=()) -> Instrumen
     )
 
 
-class InstrumentSessionTests(unittest.TestCase):
+class InstrumentSessionTests:
     """Checks shared resource session startup and cleanup behavior."""
 
     def test_discovered_constraints_are_checked_only_on_explicit_assignment(self):
@@ -183,36 +183,38 @@ class InstrumentSessionTests(unittest.TestCase):
 
         adapter = DiscoveringInstrument("a", resource, events)
         instruments = make_instruments([("a", adapter)], [("r", resource)])
-        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+        with pytest.raises(RuntimeError, match="disconnected"):
             adapter.sensitivity = 0.5
         with InstrumentSession(instruments):
-            self.assertEqual(events, ["connect:r", "initialize:a"])
-            with self.assertRaisesRegex(ValueError, "<= 1.0"):
+            assert events == ["connect:r", "initialize:a"]
+            with pytest.raises(ValueError, match="<= 1.0"):
                 adapter.sensitivity = 2.0
-            self.assertNotIn("write", events)
+            assert "write" not in events
             adapter.sensitivity = 0.5
-            self.assertEqual(events[-1], "write")
-        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+            assert events[-1] == "write"
+        with pytest.raises(RuntimeError, match="disconnected"):
             adapter.sensitivity = 0.5
-        self.assertEqual(
-            events, ["connect:r", "initialize:a", "write", "cleanup:a", "disconnect:r"]
-        )
+        assert events == [
+            "connect:r",
+            "initialize:a",
+            "write",
+            "cleanup:a",
+            "disconnect:r",
+        ]
 
     def test_resource_reset_is_explicit_and_preserves_connection(self):
         """Never reset during session lifecycle; reset only on an explicit call."""
         events: list[str] = []
         resource = FakeResource("shared", events)
-        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+        with pytest.raises(RuntimeError, match="disconnected"):
             resource.reset()
         with InstrumentSession(make_instruments(resources=[("r", resource)])):
-            self.assertEqual(events, ["connect:shared"])
+            assert events == ["connect:shared"]
             resource.reset()
-            self.assertTrue(resource.connected)
-            self.assertEqual(events, ["connect:shared", "reset:shared"])
-        self.assertEqual(
-            events, ["connect:shared", "reset:shared", "disconnect:shared"]
-        )
-        with self.assertRaisesRegex(RuntimeError, "disconnected"):
+            assert resource.connected
+            assert events == ["connect:shared", "reset:shared"]
+        assert events == ["connect:shared", "reset:shared", "disconnect:shared"]
+        with pytest.raises(RuntimeError, match="disconnected"):
             resource.reset()
 
     def test_requested_resource_reset_happens_after_all_connects_before_initialize(
@@ -234,16 +236,13 @@ class InstrumentSessionTests(unittest.TestCase):
 
         session.connect()
 
-        self.assertEqual(
-            events,
-            [
-                "connect:first",
-                "connect:shared",
-                "reset:shared",
-                "initialize:first_adapter",
-                "initialize:second_adapter",
-            ],
-        )
+        assert events == [
+            "connect:first",
+            "connect:shared",
+            "reset:shared",
+            "initialize:first_adapter",
+            "initialize:second_adapter",
+        ]
         session.close()
 
     def test_omitted_reset_policy_skips_reset(self):
@@ -253,7 +252,7 @@ class InstrumentSessionTests(unittest.TestCase):
         adapter = FakeInstrument("a", resource, events)
 
         with InstrumentSession(make_instruments([("a", adapter)], [("r", resource)])):
-            self.assertEqual(events, ["connect:r", "initialize:a"])
+            assert events == ["connect:r", "initialize:a"]
 
     def test_requested_reset_failure_disconnects_all_resources_without_init(self):
         """Disconnect all attempted resources after reset fails, without adapter init."""
@@ -278,19 +277,16 @@ class InstrumentSessionTests(unittest.TestCase):
                 reset_resources=("failing",),
             )
         )
-        with self.assertRaises(OSError) as caught:
+        with pytest.raises(OSError) as caught:
             session.connect()
-        self.assertIs(caught.exception, failure)
-        self.assertEqual(
-            events,
-            [
-                "connect:first",
-                "connect:failing",
-                "reset:failing",
-                "disconnect:failing",
-                "disconnect:first",
-            ],
-        )
+        assert caught.value is failure
+        assert events == [
+            "connect:first",
+            "connect:failing",
+            "reset:failing",
+            "disconnect:failing",
+            "disconnect:first",
+        ]
 
     def test_unsupported_reset_is_not_a_silent_noop(self):
         """Keep existing resources constructible while explicitly rejecting reset."""
@@ -304,8 +300,8 @@ class InstrumentSessionTests(unittest.TestCase):
             def disconnect(self) -> None:
                 """Provide a no-I/O disconnection for the unsupported-reset test."""
 
-        with self.assertRaisesRegex(
-            NotImplementedError, "does not support instrument reset"
+        with pytest.raises(
+            NotImplementedError, match="does not support instrument reset"
         ):
             UnsupportedResource().reset()
 
@@ -329,18 +325,15 @@ class InstrumentSessionTests(unittest.TestCase):
             )
         )
 
-        with self.assertRaisesRegex(NotImplementedError, "does not support"):
+        with pytest.raises(NotImplementedError, match="does not support"):
             session.connect()
 
-        self.assertEqual(
-            events,
-            [
-                "connect:first",
-                "connect:unsupported",
-                "disconnect:unsupported",
-                "disconnect:first",
-            ],
-        )
+        assert events == [
+            "connect:first",
+            "connect:unsupported",
+            "disconnect:unsupported",
+            "disconnect:first",
+        ]
 
     def test_startup_failure_preserves_primary_and_all_cleanup_failures(self):
         """Preserve startup and cleanup failures together, then make close idempotent."""
@@ -355,13 +348,11 @@ class InstrumentSessionTests(unittest.TestCase):
         session = InstrumentSession(
             make_instruments([("a", adapter)], [("r", resource)])
         )
-        with self.assertRaises(ExceptionGroup) as caught:
+        with pytest.raises(ExceptionGroup) as caught:
             session.connect()
-        self.assertEqual(caught.exception.exceptions, (primary, cleanup, disconnect))
+        assert caught.value.exceptions == (primary, cleanup, disconnect)
         session.close()
-        self.assertEqual(
-            events, ["connect:r", "initialize:a", "cleanup:a", "disconnect:r"]
-        )
+        assert events == ["connect:r", "initialize:a", "cleanup:a", "disconnect:r"]
 
     def test_shared_resource_connected_once_and_cleanup_precedes_reverse_disconnect(
         self,
@@ -380,17 +371,14 @@ class InstrumentSessionTests(unittest.TestCase):
         session.connect()
         session.close()
 
-        self.assertEqual(
-            events,
-            [
-                "connect:shared",
-                "initialize:first",
-                "initialize:second",
-                "cleanup:second",
-                "cleanup:first",
-                "disconnect:shared",
-            ],
-        )
+        assert events == [
+            "connect:shared",
+            "initialize:first",
+            "initialize:second",
+            "cleanup:second",
+            "cleanup:first",
+            "disconnect:shared",
+        ]
 
     def test_close_is_idempotent_and_connect_after_close_is_rejected(self):
         """Make close idempotent and reject reconnecting a closed session."""
@@ -400,9 +388,9 @@ class InstrumentSessionTests(unittest.TestCase):
         session.connect()
         session.close()
         session.close()
-        with self.assertRaisesRegex(RuntimeError, "cannot be reconnected"):
+        with pytest.raises(RuntimeError, match="cannot be reconnected"):
             session.connect()
-        self.assertEqual(events, ["connect:r", "disconnect:r"])
+        assert events == ["connect:r", "disconnect:r"]
 
     def test_repeat_connect_is_noop(self):
         """Make repeated connect calls a no-op, including requested resets."""
@@ -416,7 +404,7 @@ class InstrumentSessionTests(unittest.TestCase):
         )
         session.connect()
         session.connect()
-        self.assertEqual(events, ["connect:r", "reset:r", "initialize:a"])
+        assert events == ["connect:r", "reset:r", "initialize:a"]
 
     def test_failed_resource_connect_still_disconnects_partial_resource(self):
         """Disconnect a resource even when its connection attempt fails."""
@@ -424,10 +412,10 @@ class InstrumentSessionTests(unittest.TestCase):
         error = RuntimeError("connect failed")
         resource = FakeResource("r", events, connect_error=error)
         session = InstrumentSession(make_instruments(resources=[("r", resource)]))
-        with self.assertRaises(RuntimeError) as caught:
+        with pytest.raises(RuntimeError) as caught:
             session.connect()
-        self.assertIs(caught.exception, error)
-        self.assertEqual(events, ["connect:r", "disconnect:r"])
+        assert caught.value is error
+        assert events == ["connect:r", "disconnect:r"]
 
     def test_failed_adapter_initialize_is_cleaned_and_resource_disconnected(self):
         """Clean up a failed adapter initialization and disconnect its resource."""
@@ -438,13 +426,10 @@ class InstrumentSessionTests(unittest.TestCase):
         session = InstrumentSession(
             make_instruments([("a", adapter)], [("r", resource)])
         )
-        with self.assertRaises(RuntimeError) as caught:
+        with pytest.raises(RuntimeError) as caught:
             session.connect()
-        self.assertIs(caught.exception, error)
-        self.assertEqual(
-            events,
-            ["connect:r", "initialize:a", "cleanup:a", "disconnect:r"],
-        )
+        assert caught.value is error
+        assert events == ["connect:r", "initialize:a", "cleanup:a", "disconnect:r"]
 
     def test_cleanup_and_disconnect_errors_do_not_stop_remaining_cleanup(self):
         """Continue all cleanup after adapter and resource failures."""
@@ -457,22 +442,19 @@ class InstrumentSessionTests(unittest.TestCase):
             make_instruments([("a1", a1), ("a2", a2)], [("r1", r1), ("r2", r2)])
         )
         session.connect()
-        with self.assertRaises(ExceptionGroup) as caught:
+        with pytest.raises(ExceptionGroup) as caught:
             session.close()
-        self.assertEqual(len(caught.exception.exceptions), 4)
-        self.assertEqual(
-            events,
-            [
-                "connect:r1",
-                "connect:r2",
-                "initialize:a1",
-                "initialize:a2",
-                "cleanup:a2",
-                "cleanup:a1",
-                "disconnect:r2",
-                "disconnect:r1",
-            ],
-        )
+        assert len(caught.value.exceptions) == 4
+        assert events == [
+            "connect:r1",
+            "connect:r2",
+            "initialize:a1",
+            "initialize:a2",
+            "cleanup:a2",
+            "cleanup:a1",
+            "disconnect:r2",
+            "disconnect:r1",
+        ]
 
     def test_context_preserves_body_and_cleanup_errors_together(self):
         """Preserve both context body and cleanup errors."""
@@ -485,11 +467,11 @@ class InstrumentSessionTests(unittest.TestCase):
             make_instruments([("a", adapter)], [("r", resource)])
         )
         body_error = ValueError("body")
-        with self.assertRaises(BaseExceptionGroup) as caught:
+        with pytest.raises(BaseExceptionGroup) as caught:
             with session:
                 raise body_error
-        self.assertIs(caught.exception.exceptions[0], body_error)
-        self.assertEqual(len(caught.exception.exceptions), 2)
+        assert caught.value.exceptions[0] is body_error
+        assert len(caught.value.exceptions) == 2
 
     def test_successful_context_connects_and_cleans_up(self):
         """Connect and clean up in a context without resetting resources."""
@@ -500,12 +482,5 @@ class InstrumentSessionTests(unittest.TestCase):
             make_instruments([("a", adapter)], [("r", resource)])
         )
         with session as active:
-            self.assertIs(active, session)
-        self.assertEqual(
-            events,
-            ["connect:r", "initialize:a", "cleanup:a", "disconnect:r"],
-        )
-
-
-if __name__ == "__main__":
-    unittest.main()
+            assert active is session
+        assert events == ["connect:r", "initialize:a", "cleanup:a", "disconnect:r"]

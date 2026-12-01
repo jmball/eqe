@@ -181,6 +181,35 @@ class Device:
         """
         return f"{self.sample_name}_device_{self.device_number}"
 
+    def check_slot(self, has_device_selector: bool) -> None:
+        """Require a mounting slot exactly when a device selector routes devices.
+
+        A device selector maps (slot, device_number) to a physical connection, so
+        it needs the slot. Without a selector the device is wired directly and a
+        slot would be ignored, so one is rejected rather than silently dropped.
+
+        Parameters
+        ----------
+        has_device_selector : bool
+            Whether a device_selector role routes this measurement.
+
+        Raises
+        ------
+        ValueError
+            If the slot is missing with a selector, or supplied without one.
+        """
+        sample = f"{self.sample_name}:{self.device_number}"
+        if has_device_selector and self.slot is None:
+            raise ValueError(
+                f"device {sample} needs a mounting slot (SAMPLE_NAME:"
+                "DEVICE_NUMBER:SLOT) because a device selector is configured"
+            )
+        if not has_device_selector and self.slot is not None:
+            raise ValueError(
+                f"device {sample}:{self.slot} has a slot, but no device selector "
+                "is configured; directly wired devices take no slot"
+            )
+
 
 @dataclass(frozen=True)
 class ScanRequest:

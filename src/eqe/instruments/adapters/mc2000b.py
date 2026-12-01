@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
 from ..attributes import instrument_attribute
@@ -207,6 +208,51 @@ class MC2000BChopper(Chopper):
         """
         self._driver().frequency = value
 
+    def validate_frequency(
+        self, frequency: object, settings: Mapping[str, object] | None = None
+    ) -> float:
+        """Check a frequency with the native rules of the blade that will be used.
+
+        The native Blade.validate_frequency supplies the whole-hertz rule and the
+        blade's documented range, so this adapter does not repeat them. The blade
+        is the one named in settings, or else the currently selected blade, which
+        is read from the controller. Nothing is written.
+
+        Parameters
+        ----------
+        frequency : object
+            Requested internal reference frequency in hertz.
+        settings : mapping or None, optional
+            Setup settings that will be written before frequency. Only blade,
+            given as a native Blade member name, affects the check.
+
+        Returns
+        -------
+        float
+            The validated frequency in hertz.
+
+        Raises
+        ------
+        ValueError
+            If frequency is negative or non-finite, the blade name is unknown, or
+            the native check rejects it (fractional hertz or outside the range).
+            A blade without a documented range applies no range check.
+        TypeError
+            If frequency is not a real number or blade is not a string.
+        """
+        # Apply this attribute's type contract and declared minimum, but not the
+        # current blade's published range, which may not be the blade used.
+        replace(self.attributes["frequency"], minimum=0, maximum=None).validate(
+            frequency
+        )
+        blade_name = None if settings is None else settings.get("blade")
+        blade = (
+            self._driver().blade
+            if blade_name is None
+            else _enum_member(_settings().Blade, blade_name, "blade")
+        )
+        return float(blade.validate_frequency(cast(float, frequency)))
+
     @instrument_attribute(bool, optional=True)
     def enabled(self) -> bool:
         """Read whether the chopper motor is enabled.
@@ -272,15 +318,16 @@ def _settings() -> Any:
     return thorlabs_mc2000b
 
 
-def _enum_member(enum_type: Any, name: str, field: str) -> Any:
+def _enum_member(enum_type: Any, name: object, field: str) -> Any:
     """Resolve a string using a native enum's name or semantic value.
 
     Parameters
     ----------
     enum_type : type
         Public native blade or reference mode enum.
-    name : str
-        Blade member name or semantic reference mode value.
+    name : object
+        Blade member name or semantic reference mode value; non-strings raise
+        TypeError.
     field : str
         Property name used to qualify errors.
 

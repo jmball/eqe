@@ -19,7 +19,8 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["ruff==0.17.3", "ty==0.0.92", "packaging==26.3"]
+# Native instrument drivers. uv.lock pins each to a commit; run
+# `uv lock --upgrade-package <name>` to move a driver to its latest commit.
 hardware = [
     "acton_sp2150 @ git+https://github.com/jmball/acton_sp2150.git",
     "srs_sr830 @ git+https://github.com/jmball/srs_sr830.git",
@@ -29,6 +30,10 @@ hardware = [
     "snaith-mux @ git+https://github.com/jmball/snaith_mux.git",
 ]
 postprocessing = ["numpy", "scipy"]
+
+[dependency-groups]
+# Installed by every `uv sync`. Versions are pinned here and locked in uv.lock.
+dev = ["ruff==0.17.3", "ty==0.0.92", "packaging==26.3", "pytest==9.2.0"]
 
 [project.urls]
 Homepage = "https://github.com/jmball/eqe"
@@ -43,6 +48,13 @@ line-length = 88
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_classes = ["*Tests"]
+# Tests import repo-owned helpers (tests.support) and examples by package path.
+pythonpath = ["."]
+addopts = ["--strict-markers", "--strict-config"]
 
 [tool.ty.environment]
 python-version = "3.13"

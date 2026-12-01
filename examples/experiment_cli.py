@@ -54,6 +54,45 @@ def device_argument(text: str) -> Device:
     )
 
 
+def device_option(has_device_selector: bool) -> Callable[[str], Device]:
+    """Create a --device converter that applies the configured slot rule.
+
+    Parameters
+    ----------
+    has_device_selector : bool
+        Whether the configuration routes devices through a device selector.
+        Slots are then required; otherwise they are rejected.
+
+    Returns
+    -------
+    callable
+        Converter raising argparse.ArgumentTypeError for malformed devices or a
+        slot that does not match the configured wiring.
+    """
+
+    def convert(text: str) -> Device:
+        """Parse one device and check its slot against the configuration.
+
+        Parameters
+        ----------
+        text : str
+            Command-line device value.
+
+        Returns
+        -------
+        Device
+            Parsed device whose slot matches the configured wiring.
+        """
+        device = device_argument(text)
+        try:
+            device.check_slot(has_device_selector)
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(str(error)) from error
+        return device
+
+    return convert
+
+
 def numeric_argument(
     setting: Setting, *, integer: bool = False
 ) -> Callable[[str], float | int]:
@@ -146,13 +185,28 @@ def parser(config: ExperimentConfig) -> argparse.ArgumentParser:
         "scan",
         help="Scan numbered devices on named samples, including reference devices",
     )
+    has_device_selector = "device_selector" in config.system.roles
     scan.add_argument(
         "--device",
         dest="devices",
         action="append",
         required=True,
-        type=device_argument,
-        metavar="SAMPLE_NAME:DEVICE_NUMBER[:SLOT]",
+        type=device_option(has_device_selector),
+        metavar=(
+            "SAMPLE_NAME:DEVICE_NUMBER:SLOT"
+            if has_device_selector
+            else "SAMPLE_NAME:DEVICE_NUMBER"
+        ),
+        help=(
+            "Device to scan, in order; repeat for more devices. This configuration "
+            + (
+                "routes devices through a device selector, so SLOT (A..Z, the "
+                "mounting slot) is required."
+                if has_device_selector
+                else "has no device selector, so devices are wired directly and "
+                "take no slot."
+            )
+        ),
     )
     scan.add_argument("--experiment-folder", default=None)
     for name, setting in config.limits.items():
@@ -289,7 +343,10 @@ def main() -> None:
         request = ScanRequest(
             tuple(devices), args.experiment_folder or timestamp(), settings, currents
         )
-        resolve_request(config, request)
+        try:
+            resolve_request(config, request)
+        except (TypeError, ValueError) as error:
+            argument_parser.error(str(error))
         instruments = build_instruments(
             config.system, led_driver_names=config.led_drivers
         )
@@ -340,6 +397,8 @@ def main() -> None:
                     if info is None:
                         raise ValueError(f"Chopper does not expose {name}")
                     info.validate(value)
+                # Check the frequency against the configured blade before writing.
+                chopper.validate_frequency(frequency, config.chopper_settings)
                 if config.chopper_settings:
                     chopper.enabled = False
                     for name, value in config.chopper_settings.items():
@@ -348,16 +407,8 @@ def main() -> None:
                             setattr(chopper, name, value)
                         elif getattr(chopper, name) != value:
                             raise ValueError(f"Chopper {name} is fixed and differs")
-                info = chopper.attributes.get("frequency")
-                if info is None:
-                    raise ValueError("Chopper does not expose frequency")
-                info.validate(frequency)
-                if info.writable:
+                if chopper.attributes["frequency"].writable:
                     chopper.frequency = frequency
-                elif chopper.frequency != frequency:
-                    raise ValueError(
-                        "Requested frequency differs from fixed chopper frequency"
-                    )
             chopper.enabled = args.action == "start"
         else:
             mono = instruments.monochromator

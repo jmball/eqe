@@ -110,16 +110,26 @@ resource = "chopper"
 mode = "hardware"
 resource = "device_selector"
 [instruments.device_selector.properties.mapping]
-# Logical selectors can map to different physical slots/pixels as installed.
+# Maps mounting slot -> device number -> native [slot, pixel]. Native slots are
+# A..H and pixels 1..8. Logical slots can map to different physical slots/pixels
+# as installed. With a device selector,
+# every scanned device must name its mounting slot (sample:2:B); there is no
+# default slot. Remove this instrument for directly wired devices, which then
+# take no slot.
 A = { 1 = ["A", 1], 2 = ["A", 2], 3 = ["A", 3] }
 B = { 1 = ["B", 1], 2 = ["B", 2], 3 = ["B", 3] }
 
 # Example only: replace both illustrative calibration files before measurement.
-# Paths are relative to this file.
+# Paths are relative to this file. Results go under output_directory; the newest
+# reference scan for each detector is found anywhere under
+# reference_measurement_directory.
 [experiment]
 output_directory = "measurements"
 reference_measurement_directory = "measurements"
 
+# Each detector is the physical device (sample_name, device_number) that holds
+# it, plus its calibration CSV (wavelength_nm and fractional eqe columns).
+# Scanning that device records a reference; other devices are EQE measurements.
 [experiment.reference_detectors.ref_si]
 sample_name = "reference_sample"
 device_number = 1
@@ -129,6 +139,8 @@ sample_name = "reference_sample"
 device_number = 2
 calibration_file = "reference-ge.csv"
 
+# Inclusive ranges assigning a detector. One interval covering the whole scan is
+# used throughout; otherwise each point uses the first matching interval.
 [[experiment.intervals]]
 start_nm = 300.0
 stop_nm = 1100.0
@@ -161,6 +173,7 @@ synchronous_filter_enabled = false
 # Custom mode supports longer time constants and settles at each range candidate.
 
 [experiment.settings.lock_in_amplifier.time_constant]
+# Seconds. Only these SR830 values are supported, not values between them.
 default = 0.01
 choices = [
     0.00001, 0.00003, 0.0001, 0.0003,
@@ -183,6 +196,8 @@ default = 0.02
 minimum = 0.0
 # At zero, acquire one sample pair; positive durations request complete records.
 # Alternative one-shot acquisition: default = 0.0.
+# The whole 16383-pair SR830 buffer at 0.0625 samples/s. Each scan also needs
+# duration * sample_rate <= buffer capacity; the rate is never changed for you.
 maximum = 262128.0
 
 [experiment.settings.lock_in_amplifier.auto_settle]
@@ -237,6 +252,8 @@ reference_input_mode = "internal_outer"
 reference_output_mode = "inner"
 
 [experiment.settings.chopper.frequency]
+# Hz. These limits apply first; scans and chopper start also check the value
+# against the configured blade's range before writing anything.
 default = 137.0
 minimum = 20.0
 maximum = 1000.0
@@ -272,4 +289,5 @@ maximum = 0.02
 # Keep each maximum within that channel's installed supply and LED rating.
 # Sample names describe specimens; numbered devices and mounting slots are
 # separate. The examples place reference_sample (devices 1 and 2) on slot A,
-# and DUT samples on slot B. Update the mapping to match installed hardware.
+# and DUT samples on slot B, e.g. --device reference_sample:1:A --device cell:2:B.
+# Update the mapping to match installed hardware.

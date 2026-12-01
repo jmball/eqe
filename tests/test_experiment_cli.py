@@ -2,23 +2,29 @@
 
 import contextlib
 import io
-import tempfile
-import unittest
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from examples.experiment_cli import device_argument, main, parse_arguments
 
 
-class ExperimentCLITests(unittest.TestCase):
+class ExperimentCLITests:
     """Exercise two-stage parsing against a different installation file."""
 
-    def setUp(self) -> None:
-        """Create an installation with distinctive defaults, limits, and LED name."""
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.path = Path(self.temporary.name) / "custom.toml"
+    @pytest.fixture(autouse=True)
+    def prepare(self, tmp_path: Path) -> None:
+        """Create an installation with distinctive defaults, limits, and LED name.
+
+        Parameters
+        ----------
+        tmp_path : pathlib.Path
+            Per-test directory supplied by pytest.
+        """
+        self.path = tmp_path / "custom.toml"
         text = Path("examples/experiment.toml").read_text(encoding="utf-8")
         text = text.replace("bias_light", "probe")
         text = text.replace("maximum = 1.0\n", "maximum = 0.2\n")
@@ -34,23 +40,23 @@ class ExperimentCLITests(unittest.TestCase):
             output = io.StringIO()
             with (
                 contextlib.redirect_stdout(output),
-                self.assertRaises(SystemExit) as caught,
+                pytest.raises(SystemExit) as caught,
             ):
                 parse_arguments(arguments)
-            self.assertEqual(caught.exception.code, 0)
-            self.assertIn("--led-probe-current", output.getvalue())
-            self.assertNotIn("--led-bias_light-current", output.getvalue())
-            self.assertIn("maximum: 0.2", output.getvalue())
-            self.assertIn("default: 173.0", output.getvalue())
+            assert caught.value.code == 0
+            assert "--led-probe-current" in output.getvalue()
+            assert "--led-bias_light-current" not in output.getvalue()
+            assert "maximum: 0.2" in output.getvalue()
+            assert "default: 173.0" in output.getvalue()
 
     def test_global_help_accepts_configuration_override(self) -> None:
         """Top-level help loads the selected installation without requiring a command."""
         with (
             contextlib.redirect_stdout(io.StringIO()),
-            self.assertRaises(SystemExit) as caught,
+            pytest.raises(SystemExit) as caught,
         ):
             parse_arguments(["--config", str(self.path), "--help"])
-        self.assertEqual(caught.exception.code, 0)
+        assert caught.value.code == 0
 
     def test_scan_values_preserve_override_provenance(self) -> None:
         """Configured settings supply defaults without appearing as caller overrides."""
@@ -67,11 +73,11 @@ class ExperimentCLITests(unittest.TestCase):
                 "0.01",
             ]
         )
-        self.assertEqual(config.source, self.path)
-        self.assertEqual(args.bias, 0.1)
-        self.assertEqual(vars(args)["led_current:probe"], 0.01)
-        self.assertNotIn("duration", vars(args))
-        self.assertNotIn("auto_settle", vars(args))
+        assert config.source == self.path
+        assert args.bias == 0.1
+        assert vars(args)["led_current:probe"] == 0.01
+        assert "duration" not in vars(args)
+        assert "auto_settle" not in vars(args)
 
     def test_limits_choices_and_integer_settings_are_enforced(self) -> None:
         """Invalid configured numbers are rejected during parsing without connections."""
@@ -83,7 +89,7 @@ class ExperimentCLITests(unittest.TestCase):
         ):
             with (
                 contextlib.redirect_stderr(io.StringIO()),
-                self.assertRaises(SystemExit) as caught,
+                pytest.raises(SystemExit) as caught,
             ):
                 parse_arguments(
                     [
@@ -96,12 +102,12 @@ class ExperimentCLITests(unittest.TestCase):
                         value,
                     ]
                 )
-            self.assertEqual(caught.exception.code, 2)
+            assert caught.value.code == 2
 
     def test_chopper_uses_selected_frequency_default(self) -> None:
         """Alignment command defaults are loaded from the overridden installation."""
         args, _ = parse_arguments(["--config", str(self.path), "chopper", "start"])
-        self.assertEqual(args.frequency, 173)
+        assert args.frequency == 173
 
     def test_alignment_excludes_declared_led_roles(self) -> None:
         """An alignment command assembles only its role despite configured LEDs."""
@@ -118,8 +124,8 @@ class ExperimentCLITests(unittest.TestCase):
             }
             main()
         selected = build.call_args.args[0]
-        self.assertEqual(selected.roles, {"chopper": "chopper"})
-        self.assertEqual(selected.led_driver_names, ())
+        assert selected.roles == {"chopper": "chopper"}
+        assert selected.led_driver_names == ()
 
     def test_chopper_start_applies_setup_before_frequency_and_enable(self) -> None:
         """Apply caller settings with the motor stopped before starting alignment."""
@@ -138,6 +144,28 @@ class ExperimentCLITests(unittest.TestCase):
                     "frequency",
                 )
             }
+
+            def validate_frequency(
+                self,
+                frequency: object,
+                settings: Mapping[str, object] | None = None,
+            ) -> object:
+                """Record the pre-write frequency check.
+
+                Parameters
+                ----------
+                frequency : object
+                    Requested frequency in hertz.
+                settings : mapping or None, optional
+                    Setup settings the check must account for.
+
+                Returns
+                -------
+                object
+                    The unchanged frequency.
+                """
+                events.append(("validate_frequency", (frequency, dict(settings or {}))))
+                return frequency
 
             def __setattr__(self, name: str, value: object) -> None:
                 """Record a requested property assignment.
@@ -162,27 +190,97 @@ class ExperimentCLITests(unittest.TestCase):
         ):
             build.return_value.chopper = RecordingChopper()
             main()
-        self.assertEqual(
-            events,
-            [
-                ("enabled", False),
-                ("blade", "MC1F10HP"),
-                ("reference_input_mode", "internal_outer"),
-                ("reference_output_mode", "inner"),
-                ("frequency", 173.0),
-                ("enabled", True),
-            ],
-        )
+        assert events == [
+            (
+                "validate_frequency",
+                (
+                    173.0,
+                    {
+                        "blade": "MC1F10HP",
+                        "reference_input_mode": "internal_outer",
+                        "reference_output_mode": "inner",
+                    },
+                ),
+            ),
+            ("enabled", False),
+            ("blade", "MC1F10HP"),
+            ("reference_input_mode", "internal_outer"),
+            ("reference_output_mode", "inner"),
+            ("frequency", 173.0),
+            ("enabled", True),
+        ]
 
-    def test_device_argument_uses_name_and_one_based_number(self) -> None:
+    def _parse_scan_device(self, path: Path, device: str) -> tuple[int, str]:
+        """Parse one scan --device value and capture the exit status and stderr.
+
+        Parameters
+        ----------
+        path : pathlib.Path
+            Configuration file to parse against.
+        device : str
+            Command-line --device value.
+
+        Returns
+        -------
+        tuple of int and str
+            Exit status (0 when parsing succeeds) and captured error output.
+        """
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            try:
+                parse_arguments(["--config", str(path), "scan", "--device", device])
+            except SystemExit as caught:
+                return int(caught.code or 0), errors.getvalue()
+        return 0, errors.getvalue()
+
+    def test_device_selector_requires_slot(self) -> None:
+        """A configured selector makes SLOT required in parsing and help."""
+        status, errors = self._parse_scan_device(self.path, "cell:1")
+        assert status == 2
+        assert "needs a mounting slot" in errors
+        assert self._parse_scan_device(self.path, "cell:1:B")[0] == 0
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), pytest.raises(SystemExit):
+            parse_arguments(["--config", str(self.path), "scan", "--help"])
+        assert "SAMPLE_NAME:DEVICE_NUMBER:SLOT" in output.getvalue()
+        help_text = " ".join(output.getvalue().split())
+        assert "SLOT (A..Z, the mounting slot) is required" in help_text
+
+    def test_direct_wiring_rejects_slot(self) -> None:
+        """Without a selector, devices take no slot in parsing and help."""
+        lines = self.path.read_text(encoding="utf-8").splitlines(keepends=True)
+        kept = []
+        skipping = False
+        for line in lines:
+            if line.startswith("["):
+                skipping = line.startswith(
+                    ("[resources.device_selector", "[instruments.device_selector")
+                )
+            if not skipping:
+                kept.append(line)
+        direct = self.path.with_name("direct.toml")
+        direct.write_text("".join(kept), encoding="utf-8")
+        status, errors = self._parse_scan_device(direct, "cell:1:B")
+        assert status == 2
+        assert "no device selector is configured" in errors
+        assert self._parse_scan_device(direct, "cell:1")[0] == 0
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), pytest.raises(SystemExit):
+            parse_arguments(["--config", str(direct), "scan", "--help"])
+        assert "DEVICE_NUMBER:SLOT" not in output.getvalue()
+        assert "take no slot" in " ".join(output.getvalue().split())
+
+    def test_device_argument_uses_name_and_one_based_number(self, subtests) -> None:
         """Accept named devices with optional slots; reject invalid coordinates."""
         import argparse
 
         device = device_argument("cell_1:2:A")
-        self.assertEqual(
-            (device.sample_name, device.slot, device.device_number), ("cell_1", "A", 2)
+        assert (device.sample_name, device.slot, device.device_number) == (
+            "cell_1",
+            "A",
+            2,
         )
-        self.assertIsNone(device_argument("cell_1:2").slot)
+        assert device_argument("cell_1:2").slot is None
         for value in (
             "cell:left",
             "cell:0",
@@ -192,7 +290,7 @@ class ExperimentCLITests(unittest.TestCase):
             "cell:1:no:extra",
         ):
             with (
-                self.subTest(value=value),
-                self.assertRaises(argparse.ArgumentTypeError),
+                subtests.test(value=value),
+                pytest.raises(argparse.ArgumentTypeError),
             ):
                 device_argument(value)

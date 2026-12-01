@@ -34,9 +34,9 @@ resource_name = "virtual-keithley-2400"
 driver = "virtual_snaith_mux"
 [resources.device_selector.properties]
 host = "virtual-device_selector"
-# Simulated controller inventory, independent of the mounting-slot/device mapping.
-# Both sample-mounting slots are present in this virtual setup; selection defaults
-# to slot A when no slot is supplied directly.
+# Simulated controller inventory (native default ["A"]), independent of the
+# mounting-slot/device mapping. Both slots used by the inherited mapping exist.
+# Because a device selector is configured, every --device needs its slot.
 slots = ["A", "B"]
 
 # Keep each mode explicit so this file remains a safe hardware-free example.

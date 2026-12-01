@@ -32,11 +32,12 @@ Install from the repository using pip:
 python -m pip install .
 ```
 
-For development, use a virtual environment and an editable installation:
+For development, use [uv](https://docs.astral.sh/uv/). It installs the Python
+version pinned in `.python-version` and the exact dependency versions in
+`uv.lock`, including each native driver at a locked commit:
 
 ```sh
-uv venv --python 3.13
-uv pip install -e '.[dev,hardware,postprocessing]'
+uv sync --all-extras
 ```
 
 Install the optional drivers for the concrete hardware adapters with
@@ -47,7 +48,9 @@ The package has no runtime dependencies. NumPy and SciPy are available through
 the optional `postprocessing` extra for numerical post-processing examples.
 
 Packaging is configured entirely in `pyproject.toml`. Installation and use
-require Python 3.13 or newer.
+require Python 3.13 or newer. To move the drivers to their latest commits, run
+`uv lock --upgrade-package <driver>` (or `uv lock --upgrade` for everything) and
+commit the updated `uv.lock`.
 
 To build a source distribution and wheel:
 
@@ -57,41 +60,34 @@ uv build
 
 ## Code quality
 
-Use ty for type checking and Ruff for linting and formatting. Run them through
-uv; --no-sync uses the environment prepared by uv pip install above. Run these checks
-before committing Python changes; CI runs the same checks on pushes and pull requests:
+Use ty for type checking, Ruff for linting and formatting, and pytest for tests.
+Run these checks before committing Python changes; CI runs the same checks on
+pushes and pull requests:
 
 ```sh
-uv run --no-sync ruff check .
-uv run --no-sync ruff format --check .
-uv run --no-sync ty check
-uv run --no-sync python -m unittest discover -s tests
+uv run ruff check .
+uv run ruff format --check .
+uv run ty check
+uv run pytest
 ```
 
-A unit-test environment can install `.[dev,postprocessing]` without native
-drivers. The full development environment above supports native type checking
-and installed-driver integration:
+Tests under `tests/drivers/` exercise the adapters and the CLI through the
+installed native drivers, using each driver's own virtual instrument rather
+than copies of driver behavior. The rest of `tests/` needs no drivers. CI also
+checks that the library works without them:
 
 ```sh
-uv pip install -e '.[dev,hardware,postprocessing]'
-uv run --no-sync ty check
-uv run --no-sync python -m unittest discover -s tests/integration
+uv sync --extra postprocessing
+uv run pytest --ignore=tests/drivers
 ```
 
-CI runs two Python 3.13 jobs: unit tests without driver packages, and native-driver
-integration with those packages installed. All test fixtures, fake transports,
-and contract assertions live in this repository under `tests/support/` and
-`tests/integration/`; no driver repository's test infrastructure is imported.
-
-Apply formatting with `uv run --no-sync ruff format .`. Tool versions and configuration
-are maintained in `pyproject.toml`. Ruff checks the library and examples, and
-ty checks the library and examples.
+Apply formatting with `uv run ruff format .`. Tool versions and configuration
+are maintained in `pyproject.toml`.
 
 The hardware-free post-processing example can be run with:
 
 ```sh
-uv pip install -e '.[postprocessing]'
-uv run --no-sync python examples/integrated_jsc.py
+uv run python examples/integrated_jsc.py
 ```
 
 It integrates fractional EQE with spectral irradiance in W/m²/nm using Simpson

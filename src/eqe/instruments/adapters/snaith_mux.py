@@ -16,27 +16,27 @@ if TYPE_CHECKING:
     from virtual_snaith_mux import SnaithMux as VirtualSnaithMux
 
 
-def _pixel_masks() -> Mapping[int, int]:
-    """Read the established pixel mapping from the installed native driver.
+def _native_routes() -> tuple[tuple[str, ...], range]:
+    """Read the controller's addressable slots and pixels from the native driver.
 
     Returns
     -------
-    mapping of int to int
-        Pixel numbers and relay masks, available without a hardware connection.
+    tuple
+        Native slot letters (A..H) and pixel numbers, where pixel 0 deselects a
+        slot. Available without a hardware connection.
     """
-    from snaith_mux import PIXEL_MASKS
+    from snaith_mux import PIXELS, SLOTS
 
-    return PIXEL_MASKS
+    return tuple(SLOTS), PIXELS
 
 
 class SnaithMuxResource(Resource):
     """Own one native Snaith TCP connection without applying relay settings.
 
     Native communication failures close the connection. connected reflects that
-    state rather than retaining an independent connection flag. The native reset
-    sends a command and closes TCP without confirming completion, so this resource
-    retains the unsupported Resource.reset() behavior. It never reconnects or
-    resets automatically.
+    state rather than retaining an independent connection flag. The firmware has
+    no reset command, so this resource retains the unsupported Resource.reset()
+    behavior. It never reconnects automatically.
 
     Parameters
     ----------
@@ -139,7 +139,7 @@ class SnaithMuxResource(Resource):
         self._native.connect(self._host, port=self._port, timeout=self._timeout)
 
     def disconnect(self) -> None:
-        """Close TCP only; the native driver tolerates repeated calls."""
+        """End the session and close TCP without deselecting; repeats are safe."""
         self._native.disconnect()
 
 
@@ -157,8 +157,9 @@ class VirtualSnaithMuxResource(SnaithMuxResource):
     max_response_bytes : int, optional
         Native response-size setting; default 2048.
     slots : sequence of str, optional
-        Installed virtual slot letters, default ("A",). Native validation checks
-        uniqueness and syntax. This is not a model of physical relay behavior.
+        Installed virtual slot letters A..H, default ("A",). Native validation
+        checks uniqueness and syntax. Selecting a pixel in an absent slot fails as
+        on the controller. This is not a model of physical relay behavior.
     """
 
     driver_id = "virtual_snaith_mux"
@@ -203,7 +204,7 @@ class SnaithMuxDeviceSelector(DeviceSelector):
     Each assignment acknowledges all-off before commanding its mapped pixel.
     Returning means both commands were acknowledged; the driver provides no
     contact readback or proof of physical settling. The selection getter reverse
-    maps the driver's last acknowledged physical command. Unknown,
+    maps the driver's last acknowledged (slot, pixel) command. Unknown,
     all-off, or unmapped state raises instead of returning a stale value.
     No presence probe is made because native presence probing can alter state.
 
@@ -223,7 +224,8 @@ class SnaithMuxDeviceSelector(DeviceSelector):
         Logical uppercase slot keys and one-based relative device numbers to
         physical mux slot/pixel pairs. A logical slot key names a location where
         a specimen is mounted; it is independent of the specimen's name. Device
-        keys may be integers or decimal strings. Each physical pixel is one-based.
+        keys may be integers or decimal strings. Physical slots and pixels must
+        be addressable by the native driver (slots A..H, pixels 1..8).
     """
 
     def __init__(
@@ -301,7 +303,7 @@ class SnaithMuxDeviceSelector(DeviceSelector):
         ValueError
             If indexes or physical targets conflict or are unsupported.
         """
-        native_pixels = _pixel_masks()
+        native_slots, native_pixels = _native_routes()
         source: Mapping[object, object]
         if isinstance(mapping, Mapping):
             source = mapping
@@ -331,14 +333,13 @@ class SnaithMuxDeviceSelector(DeviceSelector):
                 if not isinstance(raw_target, (tuple, list)) or len(raw_target) != 2:
                     raise TypeError("mapping target must be a (slot, pixel) pair")
                 slot, pixel = raw_target
-                if (
-                    not isinstance(slot, str)
-                    or len(slot) != 1
-                    or not "A" <= slot <= "Z"
-                ):
-                    raise ValueError("mapping target slot must be uppercase A..Z")
+                if not isinstance(slot, str) or slot not in native_slots:
+                    raise ValueError(
+                        "mapping target slot must be one of " + ", ".join(native_slots)
+                    )
                 if isinstance(pixel, bool) or not isinstance(pixel, int):
                     raise TypeError("mapping target pixel must be an integer")
+                # Native pixel 0 deselects a slot, so it is not a device route.
                 if pixel < 1 or pixel not in native_pixels:
                     raise ValueError(
                         "mapping target pixel is unsupported by the Snaith mux"
@@ -382,18 +383,16 @@ class SnaithMuxDeviceSelector(DeviceSelector):
         Raises
         ------
         RuntimeError
-            If disconnected, unknown, all-off, or the relay mask has no pixel mapping.
+            If disconnected, unknown, all-off, or the commanded pixel has no
+            logical mapping.
         """
         commanded = self.resource.driver.commanded_selection
         if commanded is None:
             raise RuntimeError("No physical DUT selection is known")
-        slot, mask = commanded
-        reverse_masks = {
-            mask_value: pixel for pixel, mask_value in _pixel_masks().items()
-        }
-        if slot is None or not mask or mask not in reverse_masks:
+        slot, pixel = commanded
+        if slot is None or pixel == 0:
             raise RuntimeError("No physical DUT selection is known")
-        physical = (slot, reverse_masks[mask])
+        physical = (slot, pixel)
         try:
             return self._reverse_mapping[physical]
         except KeyError as exc:

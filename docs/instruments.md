@@ -593,15 +593,14 @@ Adapters still own installation threshold configuration, motion, and waiting.
 Run hardware-free tests and all quality tools:
 
 ```sh
-uv run --no-sync python -m unittest discover -s tests
-uv run --no-sync ruff check .
-uv run --no-sync ruff format --check .
-uv run --no-sync ty check
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+uv run ty check
 ```
 
-CI checks Python 3.13. A unit job without native driver packages runs the virtual CLI example;
-a second job installs the native drivers and runs type checking and integration
-tests with repo-owned fake transports. Tests cover descriptor
+See the README's code quality section for the test layout and the job that
+checks the library without native drivers. Tests cover descriptor
 validation and metadata, config errors, factories/modes, resource and channel
 ownership, assignment validation, disconnected-write rejection, settling, and lifecycle failures.
 

@@ -3,10 +3,11 @@
 import json
 import os
 import tempfile
-import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
+
+import pytest
 
 from eqe.experiment.config import ExperimentConfig
 from eqe.experiment.reference import (
@@ -17,22 +18,22 @@ from eqe.experiment.reference import (
 )
 
 
-class ReferenceTests(unittest.TestCase):
+class ReferenceTests:
     """Exercise interpolation and recorded reference discovery."""
 
     def test_curve_interpolates_and_accepts_singleton(self) -> None:
         """Interpolation is linear and singleton scans cover only their point."""
-        self.assertEqual(Curve((1.0, 3.0), (2.0, 6.0))(2.0), 4.0)
-        self.assertEqual(Curve((4.0,), (9.0,))(4.0), 9.0)
-        with self.assertRaises(ValueError):
+        assert Curve((1.0, 3.0), (2.0, 6.0))(2.0) == 4.0
+        assert Curve((4.0,), (9.0,))(4.0) == 9.0
+        with pytest.raises(ValueError):
             Curve((4.0,), (9.0,))(4.1)
         x = [1.0, 3.0]
         y = [2.0, 6.0]
         curve = Curve(cast(tuple[float, ...], x), cast(tuple[float, ...], y))
         x[0] = 0.0
         y[0] = -2.0
-        self.assertEqual(curve.x, (1.0, 3.0))
-        self.assertEqual(curve.y, (2.0, 6.0))
+        assert curve.x == (1.0, 3.0)
+        assert curve.y == (2.0, 6.0)
 
     def test_assignment_full_span_and_inclusive_overlap(self) -> None:
         """A full-span interval wins; otherwise configured order resolves overlaps."""
@@ -41,15 +42,12 @@ class ReferenceTests(unittest.TestCase):
             SimpleNamespace(start_nm=1100.0, stop_nm=1500.0, reference_detector="B"),
         )
         config = cast(ExperimentConfig, SimpleNamespace(intervals=intervals))
-        self.assertEqual(
-            reference_detector_assignments(config, (300.0, 1100.0)), ("A", "A")
-        )
-        self.assertEqual(
-            reference_detector_assignments(config, (1100.0, 1500.0)), ("B", "B")
-        )
-        self.assertEqual(
-            reference_detector_assignments(config, (300.0, 1100.0, 1500.0)),
-            ("A", "A", "B"),
+        assert reference_detector_assignments(config, (300.0, 1100.0)) == ("A", "A")
+        assert reference_detector_assignments(config, (1100.0, 1500.0)) == ("B", "B")
+        assert reference_detector_assignments(config, (300.0, 1100.0, 1500.0)) == (
+            "A",
+            "A",
+            "B",
         )
 
     def test_calibration_csv_allows_eqe_above_one(self) -> None:
@@ -57,7 +55,7 @@ class ReferenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "detector_eqe.csv"
             path.write_text("wavelength_nm,eqe\n400,1.2\n500,0.8\n", encoding="utf-8")
-            self.assertEqual(load_reference_detector_eqe(path)(450.0), 1.0)
+            assert load_reference_detector_eqe(path)(450.0) == 1.0
 
     def test_newest_incomplete_reference_is_selected_without_fallback(self) -> None:
         """Newest metadata time wins even when the scan is marked incomplete."""
@@ -69,7 +67,7 @@ class ReferenceTests(unittest.TestCase):
             newest = root / "new"
             self._write_scan(newest, "2026-02-01T00:00:00+00:00", 0.0, complete=False)
             config = self._config(root)
-            with self.assertRaisesRegex(ValueError, "positive current"):
+            with pytest.raises(ValueError, match="positive current"):
                 select_references(config, (450.0,))
 
     def test_selection_uses_started_at_and_ignores_copied_references(self) -> None:
@@ -93,8 +91,8 @@ class ReferenceTests(unittest.TestCase):
             self._write_scan(copied, "2099-01-01T00:00:00+00:00", 0.0, complete=False)
             config = self._config(root)
             result = select_references(config, (450.0,))
-            self.assertEqual(result["A"].directory, newer)
-            self.assertEqual(result["A"].current(450.0), 4.0)
+            assert result["A"].directory == newer
+            assert result["A"].current(450.0) == 4.0
 
     def test_runtime_folder_may_be_named_references(self) -> None:
         """Discover original scans in a caller's references experiment folder."""
@@ -103,7 +101,7 @@ class ReferenceTests(unittest.TestCase):
             scan = root / "references" / "scan"
             self._write_scan(scan, "2026-02-01T00:00:00+00:00", 2.0, complete=True)
             selected = select_references(self._config(root), (450.0,))
-            self.assertEqual(selected["A"].directory, scan)
+            assert selected["A"].directory == scan
 
     def test_reference_detector_id_maps_to_sample_device_identity(self) -> None:
         """Select scans by configured sample/device identity rather than detector ID."""
@@ -145,7 +143,7 @@ class ReferenceTests(unittest.TestCase):
                 device_number=2,
             )
             selected = select_references(config, (450.0,))
-            self.assertEqual(selected["ref_si"].directory, scan)
+            assert selected["ref_si"].directory == scan
 
     def test_current_and_eqe_are_interpolated_separately(self) -> None:
         """Current and calibration curves independently interpolate to target wavelength."""
@@ -160,8 +158,8 @@ class ReferenceTests(unittest.TestCase):
                 "wavelength_nm,eqe\n400,0.2\n500,0.8\n", encoding="utf-8"
             )
             selected = select_references(self._config(root), (450.0,))["A"]
-            self.assertEqual(selected.current(450.0), 3.0)
-            self.assertEqual(selected.reference_detector_eqe(450.0), 0.5)
+            assert selected.current(450.0) == 3.0
+            assert selected.reference_detector_eqe(450.0) == 0.5
 
     def test_invalid_latest_metadata_fails_clearly(self) -> None:
         """Malformed newest reference metadata does not trigger fallback."""
@@ -176,7 +174,7 @@ class ReferenceTests(unittest.TestCase):
                 json.dumps({"kind": "reference", "sample_name": "reference_sample"}),
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(ValueError, "malformed reference metadata"):
+            with pytest.raises(ValueError, match="malformed reference metadata"):
                 select_references(self._config(root), (450.0,))
 
     @staticmethod
@@ -257,7 +255,3 @@ class ReferenceTests(unittest.TestCase):
         (directory / "detector_eqe.csv").write_text(
             "wavelength_nm,eqe\n450,0.5\n", encoding="utf-8"
         )
-
-
-if __name__ == "__main__":
-    unittest.main()

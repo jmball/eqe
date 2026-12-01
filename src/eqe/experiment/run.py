@@ -212,8 +212,10 @@ def _validate_hardware(
     if chopper is not None:
         for name, value in config.chopper_settings.items():
             _setting(chopper, name, value)
-        if "blade" not in config.chopper_settings:
-            _setting(chopper, "frequency", settings["chopper_frequency"])
+        # Limits can depend on setup settings (such as a blade) not yet written.
+        chopper.validate_frequency(
+            settings["chopper_frequency"], config.chopper_settings
+        )
 
 
 def _scan(
@@ -496,14 +498,11 @@ def run_experiment(
         resolved.led_currents,
         resolved.wavelengths,
     )
-    if instruments.device_selector is None and any(
-        device.slot is not None for device in resolved.devices
-    ):
-        raise ValueError("A selection was requested without a device selector")
+    for device in resolved.devices:
+        device.check_slot(instruments.device_selector is not None)
     if instruments.device_selector is not None:
         for device in resolved.devices:
-            if device.slot is None:
-                raise ValueError("A mounting slot is required with a device selector")
+            assert device.slot is not None
             instruments.device_selector.validate_selection(
                 (device.slot, device.device_number)
             )

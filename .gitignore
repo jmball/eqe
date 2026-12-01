@@ -5,7 +5,6 @@ __pycache__/
 venv/
 env/
 .env
-.python-version
 
 # Package builds
 build/
