@@ -32,7 +32,7 @@ A = [1, 2]
 B = [1, 2]
 
 [experiment]
-output_directory = "out"
+output_directories = ["out"]
 
 [experiment.settings.current_to_voltage_converter.bias]
 default = 0
@@ -77,9 +77,9 @@ default = 100
         resolved = resolve_request(
             config, ScanRequest((Device("device", 1, "A"),), "alice", "batch-1")
         )
-        assert resolved.experiment_directory == (
-            self.root / "out" / "alice" / "batch-1"
-        )
+        assert resolved.experiment_path == Path("alice", "batch-1")
+        assert config.output_directories == (self.root / "out",)
+        assert config.write_timeout == 10.0
         assert resolved.wavelengths == (300.0, 300.3, 300.6, 300.9)
         assert resolved.settings["bias"] == 0
         assert config.device_slots == {"A": (1, 2), "B": (1, 2)}
@@ -161,7 +161,41 @@ default = 100
             resolved = resolve_request(
                 config, ScanRequest((Device(name, 1, "A"),), name, name)
             )
-            assert resolved.experiment_directory.parts[-2:] == (name, name)
+            assert resolved.experiment_path.parts == (name, name)
+
+    def test_output_directories_are_ordered_and_distinct(self, subtests) -> None:
+        """Resolve ordered locations and reject empty, repeated, or nested ones."""
+        base = self.path.read_text(encoding="utf-8")
+        self.path.write_text(
+            base.replace(
+                'output_directories = ["out"]',
+                'output_directories = ["share", "local"]\nwrite_timeout = 2.5',
+            ),
+            encoding="utf-8",
+        )
+        config = load_experiment_config(self.path)
+        assert config.output_directories == (self.root / "share", self.root / "local")
+        assert config.write_timeout == 2.5
+        for value, error in (
+            ("[]", TypeError),
+            ('"out"', TypeError),
+            ('["out", "out"]', ValueError),
+            ('["out", "out/inner"]', ValueError),
+            ('["out/inner", "out"]', ValueError),
+        ):
+            with subtests.test(value=value), pytest.raises(error):
+                self.path.write_text(base.replace('["out"]', value), encoding="utf-8")
+                load_experiment_config(self.path)
+        for timeout in ("0", "-1", "true"):
+            with subtests.test(timeout=timeout), pytest.raises((TypeError, ValueError)):
+                self.path.write_text(
+                    base.replace(
+                        'output_directories = ["out"]',
+                        f'output_directories = ["out"]\nwrite_timeout = {timeout}',
+                    ),
+                    encoding="utf-8",
+                )
+                load_experiment_config(self.path)
 
     def test_requires_a_device_selector_mapping(self) -> None:
         """Reject experiment configurations without a device selector."""
@@ -190,8 +224,8 @@ default = 100
     def test_parses_canonical_reference_detector_configuration(self) -> None:
         """Parse detector identity, calibration, and interval assignments."""
         content = self.path.read_text(encoding="utf-8").replace(
-            'output_directory = "out"\n',
-            'output_directory = "out"\n'
+            'output_directories = ["out"]\n',
+            'output_directories = ["out"]\n'
             "[experiment.reference_detectors.Si]\n"
             'sample_name = "reference_sample"\n'
             "device_number = 1\n"
@@ -214,8 +248,8 @@ default = 100
         """Require the canonical calibration collection and interval field names."""
         base = self.path.read_text(encoding="utf-8")
         legacy = base.replace(
-            'output_directory = "out"\n',
-            'output_directory = "out"\n'
+            'output_directories = ["out"]\n',
+            'output_directories = ["out"]\n'
             "[experiment.references.Si]\n"
             'calibration_file = "si.csv"\n',
         )
@@ -224,8 +258,8 @@ default = 100
             load_experiment_config(self.path)
 
         interval = base.replace(
-            'output_directory = "out"\n',
-            'output_directory = "out"\n'
+            'output_directories = ["out"]\n',
+            'output_directories = ["out"]\n'
             "[experiment.reference_detectors.Si]\n"
             'sample_name = "reference_sample"\n'
             "device_number = 1\n"

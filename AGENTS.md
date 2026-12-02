@@ -129,8 +129,12 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   resource-free `direct` driver (a no-op selector).
 - Sample names, user names, and experiment IDs are path components validated by
   `validate_name` ([A-Za-z0-9._-], 1-64 characters, not starting with ".").
-  Scans are saved under output_directory/USER_NAME/EXPERIMENT_ID, and EQE scans
-  use only completed reference scans from that same experiment directory.
+  Scans are mirrored to LOCATION/USER_NAME/EXPERIMENT_ID at every reachable
+  experiment.output_directories entry (primary first), and EQE scans use only
+  completed reference scans from that same experiment directory. Storage runs in
+  background threads with experiment.write_timeout so a stalled share never
+  blocks measurement or cleanup; each unavailable location warns once per scan,
+  and a scan fails only when no location can save it. There is no auto-sync.
 - The Keithley current range must stay fixed: autoranging near a range
   boundary disturbs the lock-in reading. The adapter turns autoranging off and
   compliance range synchronization on in initialize() and verifies both.

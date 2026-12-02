@@ -59,13 +59,18 @@ class VirtualCLITests:
         for resource in self.config.system.resources.values():
             assert resource.driver.startswith("virtual_")
 
-    def _run(self, *arguments: str) -> None:
+    def _run(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         """Execute the real example entry point without mocks or live resources.
 
         Parameters
         ----------
         *arguments : str
             Subcommand and arguments after the configuration override.
+
+        Returns
+        -------
+        subprocess.CompletedProcess
+            The successful process with captured text output.
         """
         result = subprocess.run(
             [
@@ -82,6 +87,7 @@ class VirtualCLITests:
             check=False,
         )
         assert result.returncode == 0, result.stdout + result.stderr
+        return result
 
     def _check_scan(self, duration: float) -> None:
         """Check raw records and transparent EQE calculation for two sample scans.
@@ -113,7 +119,7 @@ class VirtualCLITests:
                 "--led-bias_light_3-current",
                 "0.015",
             )
-        parent = self.config.output_directory / "operator" / "smoke"
+        parent = self.config.output_directories[0] / "operator" / "smoke"
         reference = next(parent.glob("*_ref_si_device_1"))
         dut = next(parent.glob("*_sample_device_1"))
         expected_count = max(1, math.ceil(duration * 128))
@@ -210,12 +216,46 @@ class VirtualCLITests:
         """The same CLI configuration supports duration-zero one-shot acquisition."""
         self._check_scan(0)
 
+    def test_unavailable_save_location_warns_once_and_saves_elsewhere(self) -> None:
+        """A missing primary location gives one CLI warning; the copy is local."""
+        text = self.config_path.read_text(encoding="utf-8")
+        self.config_path.write_text(
+            text.replace(
+                'output_directories = ["virtual-measurements"]',
+                'output_directories = ["share", "local"]',
+            ),
+            encoding="utf-8",
+        )
+        (self.directory / "share").write_text("unmounted share")
+        result = self._run(
+            "scan",
+            "--user-name",
+            "operator",
+            "--experiment-id",
+            "fallback",
+            "--device",
+            "ref_si:1:A",
+            "--duration",
+            "0",
+        )
+        warnings = [
+            line for line in result.stderr.splitlines() if line.startswith("warning:")
+        ]
+        assert len(warnings) == 1
+        assert "share" in warnings[0]
+        (metadata,) = (self.directory / "local").rglob("metadata.json")
+        saved = json.loads(metadata.read_text())
+        assert saved["status"] == "complete"
+        assert list(saved["unavailable_save_locations"]) == [
+            str(self.directory / "share")
+        ]
+
     def test_alignment_commands(self) -> None:
         """Separate alignment commands connect only the requested virtual roles."""
         self._run("chopper", "start", "--frequency", "173")
         self._run("monochromator", "--wavelength", "550")
         self._run("chopper", "stop")
-        assert not self.config.output_directory.exists()
+        assert not self.config.output_directories[0].exists()
 
     def test_silicon_and_germanium_reference_boundary(self) -> None:
         """The configured Si and Ge references calibrate their wavelength ranges."""
@@ -265,7 +305,7 @@ class VirtualCLITests:
             "0",
         )
 
-        parent = self.config.output_directory / "operator" / "si-ge"
+        parent = self.config.output_directories[0] / "operator" / "si-ge"
         dut = next(parent.glob("*_boundary_sample_device_3"))
         reference_samples = {
             json.loads((path / "metadata.json").read_text())["sample_name"]

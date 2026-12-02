@@ -47,7 +47,7 @@ A configuration file has three parts:
     reference wiring, the fitted chopper blade, or an LED's voltage and
     protection limits. They are written after connecting, in the order listed,
     for scans and for the alignment commands.
-- `experiment`: the procedure: the output directory, reference detectors,
+- `experiment`: the procedure: save locations, reference detectors,
   wavelength intervals, and `experiment.settings`.
 
 `experiment.settings` holds only runtime settings, grouped by role. Each is a
@@ -143,7 +143,8 @@ against the virtual configuration, so it stays valid.
 
 `--device` takes `SAMPLE_NAME:DEVICE_NUMBER:SLOT`; `scan --help` lists the
 configured slots and devices. `--user-name` and `--experiment-id` are required
-and choose the output folder `OUTPUT/USER_NAME/EXPERIMENT_ID/`. Each runtime
+and choose the folder `LOCATION/USER_NAME/EXPERIMENT_ID/` at every save
+location. Save-location warnings are printed to standard error. Each runtime
 setting has an option such as `--start-nm`, and each LED has
 `--led-NAME-current` (`--led NAME:CURRENT_A` also works). Omitted options use
 the configuration defaults. Only options you pass are recorded as overrides. Use
@@ -228,7 +229,8 @@ Before each DUT scan:
   interval.
 - **Reference choice:** for each required detector, the newest completed
   reference scan in the same experiment directory
-  (`OUTPUT/USER_NAME/EXPERIMENT_ID/`) is used, by start time. References from
+  (`USER_NAME/EXPERIMENT_ID/` at any reachable save location) is used, by start
+  time. Copies of one scan at several locations count as one scan. References from
   other experiments or users are never used, so measure references for each
   experiment. Scans whose status is not `complete` (interrupted, or left
   `running` by a crashed process) are ignored. There is no fallback to older
@@ -250,10 +252,41 @@ X and Y are averaged before deriving R and phase. No dark correction or
 uncertainty calculation is applied. `examples/integrated_jsc.py` shows how to
 compute short-circuit current density from saved EQE.
 
+## Save locations
+
+`experiment.output_directories` lists one or more save locations, primary
+first, for example a backed-up network share followed by a local disk. Every
+scan is mirrored to each location that works; a scan fails only when no
+location can save it.
+
+- **Before each scan**, before any output is enabled, every location is probed
+  in parallel: the experiment directory is created, a probe file is written and
+  removed, and completed references there are listed. A location that fails or
+  does not answer within `experiment.write_timeout` (default 10 s) is left out of
+  that whole scan. If none answers, the scan fails.
+- **During a scan**, each location has its own background writer, so a stalled
+  share delays neither measurement nor cleanup. A point counts as saved once one
+  location confirms it, and only then is `on_point` called. A location whose
+  write fails, or does not finish within `write_timeout`, is dropped for the
+  rest of the scan and may keep a partial copy with status `running`. If the
+  last location fails, the scan stops and cleans up.
+- **Warnings** are issued at most once per location per scan, whether the
+  location failed the probe or failed mid-scan. They name the scan folder that
+  is missing or incomplete there, go to the `eqe.experiment.run` logger and the
+  `on_warning` callback, and are printed by the CLI. Each scan's metadata lists
+  the configured locations and those that did not receive it.
+- **Nothing is synchronized automatically.** Copy scans saved while a location
+  was unavailable to it by hand.
+- A location with a filesystem operation still blocked from an earlier scan is
+  skipped until that operation finishes, because Python cannot interrupt it.
+
+`ScanResult.copies` maps each location that holds a complete copy to its scan
+folder; `ScanResult.directory` is the first of them in configured order.
+
 ## Saved data
 
-Each scan creates a new folder,
-`OUTPUT/USER_NAME/EXPERIMENT_ID/TIMESTAMP_SAMPLE_device_N/`, containing:
+Each scan creates a new folder at every save location,
+`LOCATION/USER_NAME/EXPERIMENT_ID/TIMESTAMP_SAMPLE_device_N/`, containing:
 
 - `TIMESTAMP_SAMPLE_device_N.ref.tsv` or `.eqe.tsv`: wavelength, mean X/Y, raw
   R, phase in degrees, gain, and current. DUT files also have the detector name,
@@ -261,8 +294,8 @@ Each scan creates a new folder,
 - `samples/`: one `time_s`/`x_v`/`y_v` TSV per wavelength.
 - `metadata.json` (format version 3): the user name and experiment ID, resolved
   and requested settings, instrument modes, the device and slot, references,
-  per-point acquisition settings, timestamps, and status (`running`,
-  `complete`, or `interrupted`) or error.
+  per-point acquisition settings, timestamps, the configured and unavailable
+  save locations, and status (`running`, `complete`, or `interrupted`) or error.
 - `configuration.toml` (the leaf file), `configuration-sources/` (every source
   file in the inheritance chain), and `configuration.resolved.json`.
 - `references/`: complete copies of the selected reference scans (DUT scans).
@@ -270,4 +303,5 @@ Each scan creates a new folder,
 
 Sample files are written first. Metadata and the summary are then replaced
 atomically after each point. This protects completed points from ordinary
-interruptions, but not from storage hardware failure.
+interruptions, and mirroring to a second location protects against one
+location failing.

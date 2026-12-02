@@ -7,6 +7,7 @@ same experiment settings. Review installation settings before measurement;
 """
 
 import argparse
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from math import isfinite
@@ -205,7 +206,10 @@ def parser(config: ExperimentConfig) -> argparse.ArgumentParser:
         "--user-name",
         required=True,
         type=name_argument("user_name"),
-        help="Operator name; scans are saved under OUTPUT/USER_NAME/EXPERIMENT_ID",
+        help=(
+            "Operator name; scans are mirrored to LOCATION/USER_NAME/EXPERIMENT_ID "
+            "at every reachable output directory"
+        ),
     )
     scan.add_argument(
         "--experiment-id",
@@ -326,6 +330,17 @@ def report_point(
     print(f"{directory.name}: {row}; samples={samples_file.name}")
 
 
+def report_warning(message: str) -> None:
+    """Print a save-location warning to standard error.
+
+    Parameters
+    ----------
+    message : str
+        Warning issued at most once per save location per scan.
+    """
+    print(f"warning: {message}", file=sys.stderr)
+
+
 def main() -> None:
     """Parse caller settings, connect selected instruments, and run one command."""
     args, config = parse_arguments()
@@ -366,7 +381,11 @@ def main() -> None:
         )
         with InstrumentSession(instruments):
             results = run_experiment(
-                instruments, config, request, on_point=report_point
+                instruments,
+                config,
+                request,
+                on_point=report_point,
+                on_warning=report_warning,
             )
         for result in results:
             print(result.summary_file)

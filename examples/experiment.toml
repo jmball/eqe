@@ -173,11 +173,20 @@ resource = "device_selector"
 A = { 1 = ["A", 1], 2 = ["A", 2], 3 = ["A", 3], 4 = ["A", 4], 5 = ["A", 5], 6 = ["A", 6] }
 
 # Example only: replace both illustrative calibration files before measurement.
-# Paths are relative to this file. Each scan is saved beneath
-# output_directory/USER_NAME/EXPERIMENT_ID. An EQE scan uses the newest completed
-# reference scan for each detector from that same experiment directory.
+# Paths are relative to this file. Every scan is mirrored beneath
+# LOCATION/USER_NAME/EXPERIMENT_ID at each reachable output directory; a scan
+# fails only when no location can save it, and each unavailable location gives
+# one warning per scan. List the primary location (such as a backed-up network
+# share, e.g. "//fileserver/eqe" or "/mnt/eqe") first and a local disk second.
+# Nothing is synchronized automatically: copy scans saved while a location was
+# unavailable by hand. Entries must be distinct and not nested. An EQE scan uses
+# the newest completed reference scan for each detector from the same
+# USER_NAME/EXPERIMENT_ID directory at any reachable location.
 [experiment]
-output_directory = "measurements"
+output_directories = ["measurements"]
+# Seconds a location may take to answer a probe, read, or write before it is
+# dropped for the rest of the scan. Default 10; may be omitted to use it.
+write_timeout = 10.0
 
 # Each detector is the physical device (sample_name, device_number) that holds
 # it, plus its calibration CSV (wavelength_nm and fractional eqe columns).

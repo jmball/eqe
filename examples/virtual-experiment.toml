@@ -64,4 +64,4 @@ mode = "virtual"
 mode = "virtual"
 
 [experiment]
-output_directory = "virtual-measurements"
+output_directories = ["virtual-measurements"]

@@ -39,7 +39,7 @@ A = [1, 2]
 B = [1, 2]
 
 [experiment]
-output_directory = "out"
+output_directories = ["out"]
 
 [experiment.settings.current_to_voltage_converter.bias]
 default = 0
@@ -623,7 +623,7 @@ class ExperimentRunnerTests:
         assert not self.led.enabled
         assert self.mono.wavelength == 550.0
         assert self.lockin.ranges == 3
-        partial = tuple(self.config.output_directory.rglob("*.eqe.tsv"))
+        partial = tuple(self.config.output_directories[0].rglob("*.eqe.tsv"))
         assert len(partial) == 1
         with partial[0].open(encoding="utf-8", newline="") as stream:
             assert len(tuple(csv.DictReader(stream, delimiter="\t"))) == 1
@@ -711,7 +711,172 @@ class ExperimentRunnerTests:
             run_experiment(
                 instruments, self.config, self.request(Device("device", 1, "A"))
             )
-        assert not self.config.output_directory.exists()
+        assert not self.config.output_directories[0].exists()
+
+    def use_locations(self, *names: str, write_timeout: float = 5.0) -> None:
+        """Reload the configuration with several save locations.
+
+        Parameters
+        ----------
+        *names : str
+            Location directories relative to the test root, primary first.
+        write_timeout : float, optional
+            Seconds allowed per location operation.
+        """
+        listed = ", ".join(f'"{name}"' for name in names)
+        self.config_path.write_text(
+            CONFIG.replace(
+                'output_directories = ["out"]',
+                f"output_directories = [{listed}]\nwrite_timeout = {write_timeout}",
+            ),
+            encoding="utf-8",
+        )
+        self.config = load_experiment_config(self.config_path)
+
+    def scan(
+        self, device: Device, warnings: list[str] | None = None, stop_nm: int = 501
+    ):
+        """Run one device scan from 500 nm, collecting warnings.
+
+        Parameters
+        ----------
+        device : Device
+            Device to scan.
+        warnings : list of str or None, optional
+            Receives storage warnings.
+        stop_nm : int, optional
+            Last wavelength in nm.
+
+        Returns
+        -------
+        ScanResult
+            The single scan result.
+        """
+        (result,) = run_experiment(
+            self.instruments,
+            self.config,
+            self.request(
+                device, settings={"start_nm": 500, "stop_nm": stop_nm, "step_nm": 1}
+            ),
+            on_warning=None if warnings is None else warnings.append,
+        )
+        return result
+
+    def test_scans_are_mirrored_to_every_location(self) -> None:
+        """Reference and DUT scans, with archived references, exist everywhere."""
+        self.use_locations("share", "local")
+        reference = self.scan(Device("reference_sample", 1, "A"))
+        dut = self.scan(Device("device", 1, "B"))
+        roots = (self.root / "share", self.root / "local")
+        for result in (reference, dut):
+            assert tuple(result.copies) == roots
+            assert result.directory == result.copies[roots[0]]
+            relative = {
+                path.relative_to(result.copies[roots[0]])
+                for path in result.copies[roots[0]].rglob("*")
+            }
+            assert relative == {
+                path.relative_to(result.copies[roots[1]])
+                for path in result.copies[roots[1]].rglob("*")
+            }
+            metadata = json.loads((result.directory / "metadata.json").read_text())
+            assert metadata["save_locations"] == [str(root) for root in roots]
+            assert metadata["unavailable_save_locations"] == {}
+            assert metadata["status"] == "complete"
+        for root in roots:
+            archived = dut.copies[root] / "references" / reference.directory.name
+            assert (archived / "metadata.json").is_file()
+            assert (archived / reference.summary_file.name).is_file()
+
+    def test_unreachable_primary_saves_locally_with_one_warning(self) -> None:
+        """A probe failure warns once and records the missing location."""
+        self.use_locations("share", "local")
+        (self.root / "share").write_text("unmounted")
+        warnings: list[str] = []
+        result = self.scan(Device("reference_sample", 1, "A"), warnings, stop_nm=502)
+        assert len(warnings) == 1 and str(self.root / "share") in warnings[0]
+        assert tuple(result.copies) == (self.root / "local",)
+        metadata = json.loads((result.directory / "metadata.json").read_text())
+        assert list(metadata["unavailable_save_locations"]) == [
+            str(self.root / "share")
+        ]
+
+    def test_location_failing_mid_scan_warns_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Later failed saves to a dropped location are not attempted or warned."""
+        from eqe.experiment import storage
+
+        self.use_locations("share", "local")
+        share = self.root / "share"
+        original = storage._write_files
+        calls = {"share": 0}
+
+        def write(directory: Path, files: Mapping[str, bytes], *, exclusive: bool):
+            """Fail share writes after scan creation.
+
+            Parameters
+            ----------
+            directory : pathlib.Path
+                Scan directory at one location.
+            files : mapping
+                Relative paths and contents.
+            exclusive : bool
+                Whether existing files are refused.
+            """
+            if directory.is_relative_to(share):
+                calls["share"] += 1
+                if calls["share"] > 1:
+                    raise OSError("share disconnected")
+            original(directory, files, exclusive=exclusive)
+
+        monkeypatch.setattr(storage, "_write_files", write)
+        warnings: list[str] = []
+        result = self.scan(Device("reference_sample", 1, "A"), warnings, stop_nm=502)
+        assert len(result.rows) == 3
+        assert len(warnings) == 1 and "share disconnected" in warnings[0]
+        assert tuple(result.copies) == (self.root / "local",)
+        partial = json.loads(
+            (share / result.directory.relative_to(self.root / "local"))
+            .joinpath("metadata.json")
+            .read_text()
+        )
+        assert partial["status"] == "running"
+
+    def test_no_reachable_location_fails_before_outputs(self) -> None:
+        """Without any save location the scan never touches the instruments."""
+        from eqe.experiment.storage import StorageError
+
+        self.use_locations("share", "local")
+        for name in ("share", "local"):
+            (self.root / name).write_text("unmounted")
+        warnings: list[str] = []
+        with pytest.raises(StorageError, match="No save location is reachable"):
+            self.scan(Device("reference_sample", 1, "A"), warnings)
+        assert len(warnings) == 2
+        assert self.events == []
+        assert self.mono.positions == []
+
+    def test_reference_saved_only_locally_is_used_and_archived_everywhere(
+        self,
+    ) -> None:
+        """A reference missing from the share is still found for the DUT."""
+        self.use_locations("share", "local")
+        share = self.root / "share"
+        share.write_text("unmounted")
+        reference = self.scan(Device("reference_sample", 1, "A"), [])
+        share.unlink()
+        warnings: list[str] = []
+        dut = self.scan(Device("device", 1, "B"), warnings)
+        assert warnings == []
+        assert tuple(dut.copies) == (share, self.root / "local")
+        assert dut.rows[0]["eqe"] == 0.5
+        assert (
+            dut.copies[share]
+            / "references"
+            / reference.directory.name
+            / "metadata.json"
+        ).is_file()
 
     def test_dut_uses_only_references_from_its_experiment(self) -> None:
         """A reference measured for one experiment is not used by another."""
@@ -778,7 +943,7 @@ class ExperimentRunnerTests:
                 self.instruments, self.config, self.request(Device("device", 3, "A"))
             )
         assert self.mux.events == []
-        assert not self.config.output_directory.exists()
+        assert not self.config.output_directories[0].exists()
 
     def _chopper_setup(self) -> FakeChopper:
         """Configure the slow blade and add a blade-dependent fake chopper.
@@ -832,7 +997,7 @@ class ExperimentRunnerTests:
         assert chopper.writes == []
         assert self.mux.events == []
         assert ("enabled", True) not in self.led.events
-        assert not self.config.output_directory.exists()
+        assert not self.config.output_directories[0].exists()
 
     def test_chopper_blade_is_applied_before_valid_frequency(self) -> None:
         """Stop, select the blade, then set an allowed frequency and start."""
@@ -865,7 +1030,7 @@ class ExperimentRunnerTests:
             run_experiment(
                 self.instruments, config, self.request(Device("device", 1, "A"))
             )
-        assert not config.output_directory.exists()
+        assert not config.output_directories[0].exists()
         assert self.led.events == []
 
     def test_lit_led_requires_a_configured_voltage_limit(self) -> None:
@@ -877,7 +1042,7 @@ class ExperimentRunnerTests:
         request = self.request(Device("device", 1, "A"), led_currents={"lamp": 0.01})
         with pytest.raises(ValueError, match="instruments.lamp.settings"):
             run_experiment(self.instruments, config, request)
-        assert not config.output_directory.exists()
+        assert not config.output_directories[0].exists()
 
     def test_missing_physical_pixel_fails_before_selection_or_storage(self) -> None:
         """Reject an incomplete physical address before creating scan data."""
@@ -886,7 +1051,7 @@ class ExperimentRunnerTests:
                 self.instruments, self.config, self.request(Device("device", 0, "A"))
             )
         assert self.mux.events == []
-        assert not self.config.output_directory.exists()
+        assert not self.config.output_directories[0].exists()
 
     def test_missing_reference_coverage_fails_before_output_enable(self) -> None:
         """Reject a reference without requested wavelength coverage safely."""

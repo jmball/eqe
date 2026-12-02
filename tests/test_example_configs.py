@@ -36,8 +36,8 @@ class ExampleConfigurationTests:
             assert instrument == virtual_instrument
         experiment = dict(hardware["experiment"])
         virtual_experiment = dict(virtual["experiment"])
-        assert experiment.pop("output_directory") != virtual_experiment.pop(
-            "output_directory"
+        assert experiment.pop("output_directories") != virtual_experiment.pop(
+            "output_directories"
         )
         assert experiment == virtual_experiment
 

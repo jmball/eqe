@@ -101,10 +101,11 @@ class ExperimentConfig:
         Instrument resources, instruments, and role selections.
     source : pathlib.Path
         Resolved source TOML file path.
-    output_directory : pathlib.Path
-        Resolved parent directory for all saved data. Scans are saved beneath
-        output_directory/USER_NAME/EXPERIMENT_ID, and EQE scans use reference
-        scans only from their own experiment directory.
+    output_directories : tuple of pathlib.Path
+        Resolved save locations in priority order; the first is the primary.
+        Every scan is mirrored beneath ROOT/USER_NAME/EXPERIMENT_ID at each
+        reachable location, and EQE scans use reference scans only from their
+        own experiment directory at those locations.
     reference_detectors : Mapping[str, ReferenceDetector]
         Named detector calibration files.
     intervals : tuple of ReferenceInterval
@@ -117,6 +118,9 @@ class ExperimentConfig:
     device_slots : Mapping[str, tuple of int]
         Mounting-slot keys and the device numbers available in each, from the
         required device selector's mapping, in configured slot order.
+    write_timeout : float, optional
+        Seconds to wait for a save location to answer a probe, read, or write
+        before it is dropped for the rest of the scan; default 10.
     resolved_configuration : Mapping[str, object], optional
         Snapshot of the merged TOML data used for this run.
     configuration_text : Mapping[Path, str], optional
@@ -131,12 +135,13 @@ class ExperimentConfig:
 
     system: SystemConfig
     source: Path
-    output_directory: Path
+    output_directories: tuple[Path, ...]
     reference_detectors: Mapping[str, ReferenceDetector]
     intervals: tuple[ReferenceInterval, ...]
     limits: Mapping[str, Setting]
     led_drivers: Mapping[str, LEDDriverSettings]
     device_slots: Mapping[str, tuple[int, ...]]
+    write_timeout: float = 10.0
     resolved_configuration: Mapping[str, object] = field(default_factory=dict)
     configuration_text: Mapping[Path, str] = field(default_factory=dict)
 
@@ -210,8 +215,8 @@ class ScanRequest:
     devices : tuple of Device
         Devices in scan order.
     user_name : str
-        Operator name. Recorded in metadata and used as the first output path
-        component beneath the configured output directory.
+        Operator name. Recorded in metadata and used as the first path
+        component beneath each configured save location.
     experiment_id : str
         Experiment identifier beneath the user's directory. EQE scans use only
         reference scans saved in the same user/experiment directory.
@@ -236,9 +241,10 @@ class ResolvedRequest:
     ----------
     devices : tuple of Device
         Validated ordered devices.
-    experiment_directory : pathlib.Path
-        Resolved output_directory/USER_NAME/EXPERIMENT_ID path. Each scan is
-        saved in its own subdirectory, and references are found only here.
+    experiment_path : pathlib.Path
+        Relative USER_NAME/EXPERIMENT_ID path beneath every save location. Each
+        scan is saved in its own subdirectory, and references are found only
+        here.
     settings : Mapping[str, float, int, or bool]
         Resolved runtime setting values.
     led_currents : Mapping[str, float]
@@ -248,7 +254,7 @@ class ResolvedRequest:
     """
 
     devices: tuple[Device, ...]
-    experiment_directory: Path
+    experiment_path: Path
     settings: Mapping[str, float | int | bool | None]
     led_currents: Mapping[str, float]
     wavelengths: tuple[float, ...]
@@ -496,6 +502,43 @@ def _validate_value(setting: Setting, value: object, name: str) -> float | int |
     return normalized
 
 
+def _output_directories(base: Path, value: object) -> tuple[Path, ...]:
+    """Resolve the ordered save locations.
+
+    Parameters
+    ----------
+    base : pathlib.Path
+        Directory of the leaf TOML file, for relative paths.
+    value : object
+        Nonempty array of path strings, primary location first.
+
+    Returns
+    -------
+    tuple of pathlib.Path
+        Absolute, normalized locations in configured order.
+
+    Raises
+    ------
+    TypeError
+        If value is not an array of strings.
+    ValueError
+        If the array is empty, or a location repeats or contains another.
+        Nested locations would make reference lookup find one scan twice.
+    """
+    name = "experiment.output_directories"
+    if not isinstance(value, list) or not value:
+        raise TypeError(f"{name} must be a nonempty array of path strings")
+    roots = tuple(_path(base, item, name) for item in value)
+    for index, root in enumerate(roots):
+        for other in roots[index + 1 :]:
+            if root == other or root in other.parents or other in root.parents:
+                raise ValueError(
+                    f"{name} entries must be distinct and not nested: "
+                    f"{root} and {other}"
+                )
+    return roots
+
+
 def _device_slots(system: SystemConfig) -> Mapping[str, tuple[int, ...]]:
     """Read available mounting slots and device numbers from the selector mapping.
 
@@ -578,7 +621,8 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
     system_data = {key: value for key, value in root.items() if key != "experiment"}
     system = parse_config(system_data)
     allowed = {
-        "output_directory",
+        "output_directories",
+        "write_timeout",
         "reference_detectors",
         "intervals",
         "settings",
@@ -587,9 +631,12 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         raise ValueError(
             f"unknown experiment fields: {', '.join(sorted(exp.keys() - allowed))}"
         )
-    output = _path(
-        source.parent, exp.get("output_directory"), "experiment.output_directory"
-    )
+    output = _output_directories(source.parent, exp.get("output_directories"))
+    write_timeout = 10.0
+    if "write_timeout" in exp:
+        write_timeout = _finite(exp["write_timeout"], "experiment.write_timeout")
+        if write_timeout <= 0:
+            raise ValueError("experiment.write_timeout must be positive")
     device_slots = _device_slots(system)
     reference_detectors: dict[str, ReferenceDetector] = {}
     for name, value in _table(
@@ -763,6 +810,7 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         MappingProxyType(limits),
         MappingProxyType(led_drivers),
         device_slots,
+        write_timeout,
         MappingProxyType(deepcopy(loaded.data)),
         MappingProxyType(dict(loaded.source_text)),
     )
@@ -832,7 +880,7 @@ def resolve_request(config: ExperimentConfig, request: ScanRequest) -> ResolvedR
     user_name = validate_name(request.user_name, "user_name")
     experiment_id = validate_name(request.experiment_id, "experiment_id")
     # Validated names contain no separators and cannot be "." or "..".
-    resolved = config.output_directory / user_name / experiment_id
+    resolved = Path(user_name, experiment_id)
     values: dict[str, float | int | bool | None] = {}
     overrides = dict(request.settings)
     if overrides.keys() - config.limits.keys():
