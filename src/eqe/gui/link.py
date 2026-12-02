@@ -166,8 +166,13 @@ class BackendLink:
         elif kind == "run":
             state["run"] = data
         elif kind == "point":
-            if state.get("run") is not None:
-                state["run"]["rows"].append(data["row"])
+            run = state.get("run")
+            if run is not None:
+                run["rows"].append(data["row"])
+                directory = data.get("directory")
+                directories = run.setdefault("directories", [])
+                if directory and directory not in directories:
+                    directories.append(directory)
         elif kind == "warning":
             if state.get("operation") is not None:
                 state["operation"]["warnings"].append(data["message"])

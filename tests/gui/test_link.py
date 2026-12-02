@@ -76,7 +76,10 @@ class LinkTests:
                 },
             ),
             ("run", {"operation_id": "op", "rows": [], "result": None}),
-            ("point", {"index": 0, "row": {"wavelength_nm": 500.0}}),
+            (
+                "point",
+                {"index": 0, "row": {"wavelength_nm": 500.0}, "directory": "/d/scan"},
+            ),
             ("warning", {"message": "share unavailable"}),
             (
                 "outcome",
@@ -95,6 +98,7 @@ class LinkTests:
         state = link.state
         assert state is not None
         assert state["run"]["rows"] == [{"wavelength_nm": 500.0}]
+        assert state["run"]["directories"] == ["/d/scan"]
         assert state["run"]["result"] == "completed"
         assert state["operation"]["warnings"] == ["share unavailable"]
         assert state["alert"]["id"] == "a"

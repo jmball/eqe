@@ -504,7 +504,13 @@ class Controller:
                 self._run["directories"].append(str(directory))
             self._publish(
                 "point",
-                {"index": len(self._run["rows"]) - 1, "row": entry},
+                {
+                    "index": len(self._run["rows"]) - 1,
+                    "row": entry,
+                    # Clients that were connected when the run started learn
+                    # where it is saved only from these events.
+                    "directory": str(directory),
+                },
             )
 
     def _warning(self, message: str) -> None:

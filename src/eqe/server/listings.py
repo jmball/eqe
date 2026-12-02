@@ -119,7 +119,8 @@ def reference_status(
     -------
     dict
         kind: "reference" or "eqe"; references: for an EQE scan, one entry per
-        needed detector with detector, available, folder, and started_at;
+        needed detector with detector, available (a completed reference
+        exists), usable (it also covers the scan), folder, and started_at;
         errors: problems that would stop the scan; unreachable: location to
         reason.
     """
@@ -146,6 +147,7 @@ def reference_status(
         entry: dict[str, Any] = {
             "detector": detector,
             "available": False,
+            "usable": False,
             "folder": None,
             "started_at": None,
         }
@@ -162,8 +164,8 @@ def reference_status(
         )
         if candidate is None:
             errors.append(
-                f"no completed {detector} reference scan in "
-                f"{experiment_path.as_posix()}; measure the reference first"
+                f"No {detector} reference has been measured in "
+                f"{experiment_path.as_posix()} yet. Measure it first."
             )
         else:
             problem = _coverage_problem(
@@ -173,6 +175,7 @@ def reference_status(
                 errors.append(problem)
             entry.update(
                 available=True,
+                usable=problem is None,
                 folder=candidate.folder,
                 started_at=candidate.started.isoformat(),
             )
@@ -244,21 +247,37 @@ def _coverage_problem(
         if isinstance(outcome, BaseException):
             continue
         directory = root / experiment_path / candidate.folder
+        detector = candidate.detector
         try:
             reference = load_reference_scan(candidate, directory, outcome)
-            assignments = reference_detector_assignments(config, wavelengths)
-            for wavelength, name in zip(wavelengths, assignments):
-                if name != candidate.detector:
-                    continue
-                if (
-                    reference.current(wavelength) <= 0
-                    or reference.reference_detector_eqe(wavelength) <= 0
-                ):
-                    raise ValueError(
-                        f"reference {name!r} requires positive current and EQE "
-                        f"at {wavelength:g} nm"
-                    )
         except ValueError as error:
-            return f"reference {candidate.detector!r}: {error}"
+            return f"The {detector} reference cannot be read: {error}"
+        needed = [
+            wavelength
+            for wavelength, name in zip(
+                wavelengths, reference_detector_assignments(config, wavelengths)
+            )
+            if name == detector
+        ]
+        # Both the measured current and the detector calibration must cover it.
+        low = max(reference.current.x[0], reference.reference_detector_eqe.x[0])
+        high = min(reference.current.x[-1], reference.reference_detector_eqe.x[-1])
+        outside = [wavelength for wavelength in needed if not low <= wavelength <= high]
+        if outside:
+            return (
+                f"The {detector} reference covers {low:g}–{high:g} nm, but this "
+                f"scan needs it from {min(needed):g} to {max(needed):g} nm. "
+                f"Measure a new {detector} reference over this range, or shorten "
+                "the scan."
+            )
+        for wavelength in needed:
+            if (
+                reference.current(wavelength) <= 0
+                or reference.reference_detector_eqe(wavelength) <= 0
+            ):
+                return (
+                    f"The {detector} reference has no signal at {wavelength:g} nm; "
+                    "measure it again."
+                )
         return None
-    return f"reference {candidate.detector!r} could not be read from any location"
+    return f"The {candidate.detector} reference could not be read from any location"

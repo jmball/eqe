@@ -307,7 +307,7 @@ class ApiTests:
         dut = client.post("/scan/check", json=form("cell", 2)).json()
         assert dut["ok"] is False and dut["kind"] == "eqe"
         assert dut["references"][0]["available"] is False
-        assert "measure the reference first" in dut["errors"]["request"][0]
+        assert "Measure it first" in dut["errors"]["request"][0]
         reference = client.post("/scan/check", json=form()).json()
         assert reference["ok"] is True and reference["kind"] == "reference"
         assert reference["points"] == 3
