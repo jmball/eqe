@@ -96,6 +96,9 @@ Sequence numbers increase by one per event. To miss nothing, connect to
 `/events` first, then read `GET /state`, and ignore events whose sequence is not
 greater than the snapshot's. Reconnecting clients do the same.
 
+Before relying on the server with real instruments, work through the
+[hardware acceptance checklist](hardware-acceptance.md).
+
 Saving follows the experiment's [save-location rules](eqe-experiment.md#save-locations):
 stalled network shares never block the server, and folder listings and
 reference checks report unreachable locations instead of waiting.

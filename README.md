@@ -29,7 +29,9 @@ extra) runs scans and utilities for graphical clients and scripts over HTTP and
 a WebSocket, one operation at a time, with a cooperative stop.
 The [experiment-control GUI](docs/gui.md) (`eqe-gui`, the `gui` extra) is a
 NiceGUI page for that server, generated from its description of the configured
-settings, with live current and EQE plots.
+settings, with live current and EQE plots. Check a real installation with the
+[hardware acceptance checklist](docs/hardware-acceptance.md) before relying on
+them.
 
 ## Installation
 
@@ -99,3 +101,7 @@ uv run python examples/integrated_jsc.py
 
 It integrates fractional EQE with spectral irradiance in W/m²/nm using Simpson
 integration and elementary charge, returning current density in mA/cm².
+
+To see how the GUI renders, `tools/gui_screenshot.py --demo` serves the virtual
+setup, runs scans, and saves a screenshot from headless Chromium; see
+[the GUI guide](docs/gui.md#checking-the-page-visually).

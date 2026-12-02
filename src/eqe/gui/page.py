@@ -228,7 +228,7 @@ class ScanPanel:
             ui.label("Device").classes("text-lg font-medium")
             for slot, numbers in config["devices"]["slots"].items():
                 with ui.row().classes("w-full items-center no-wrap"):
-                    ui.label(f"Slot {slot}").classes("w-14")
+                    ui.label(f"Slot {slot}").classes("whitespace-nowrap")
                     sample = (
                         ui.select(
                             list(self.references),
@@ -450,9 +450,13 @@ class ScanPanel:
                 }
             )
             return
+        # Say what to do instead of the server's generic messages.
         if problem is not None:
-            # Say what to do instead of the server's generic message.
             result["errors"]["devices"] = [problem]
+        if not body["user_name"]:
+            result["errors"]["user_name"] = ["Enter a user name"]
+        if not body["experiment_id"]:
+            result["errors"]["experiment_id"] = ["Enter an experiment ID"]
         self.show(result)
 
     def show(self, result: dict[str, Any]) -> None:

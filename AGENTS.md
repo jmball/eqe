@@ -34,6 +34,13 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   builds every input from GET /config and leaves validation to the server.
   `tests/gui/` drives the page with NiceGUI's simulated user and a fake
   backend. See `docs/gui.md`.
+- `tools/gui_screenshot.py` renders the GUI in headless Chromium over the
+  DevTools protocol and saves a PNG (optionally evaluating JavaScript). With
+  `--demo` it serves the virtual setup on free ports and runs scans first; it
+  never touches hardware. After visual GUI changes, run it and look at the
+  result: the simulated-user tests cannot see layout or styling.
+- `docs/hardware-acceptance.md` is the operator checklist for the server and
+  GUI on real instruments; keep it in step with their behaviour.
 - `examples/experiment_cli.py` and `examples/experiment.toml` demonstrate real hardware
   scans and utility (alignment) actions. Do not run measurement/utility commands
   without authorization; `--help` is hardware-free. Reference-detector CSV values in the
@@ -239,10 +246,15 @@ Syntax or import checks do not establish instrument or numerical correctness.
 For changes to assembly or examples, also run the hardware-free CLI help:
 `uv run python examples/experiment_cli.py --help`. For numerical
 post-processing changes, run `uv run python examples/integrated_jsc.py`.
-CI runs the quality checks, all tests, CLI help, and the post-processing example
-with every extra installed. A second job installs no drivers, imports the
-library, and runs `uv run pytest --ignore=tests/drivers`, so library code must
-not import drivers at module level and non-driver tests must not need them.
+For server or GUI changes, also run `uv run eqe-server --help` and
+`uv run eqe-gui --help`; for visual GUI changes, run
+`uv run python tools/gui_screenshot.py --demo` and inspect the PNG.
+CI runs the quality checks, all tests, the CLI, server, and GUI help, and the
+post-processing example with every extra installed. A second job installs the
+postprocessing, server, and gui extras but no drivers, imports the library and
+server, and runs `uv run pytest --ignore=tests/drivers`, so library, server, and
+GUI code must not import drivers at module level and non-driver tests must not
+need them.
 Documented `experiment_cli.py` commands in shell blocks of README.md and docs/
 run as tests against the virtual configuration.
 

@@ -12,6 +12,10 @@ settings, and each field is explained by the comment next to it:
 - [examples/experiment_cli.py](../examples/experiment_cli.py): the command-line
   program. Its `--help` lists the options, defaults, and limits of the selected
   configuration without connecting to hardware.
+- The [experiment-control server](server.md) and [GUI](gui.md): the same
+  scans and utilities from a browser, with live plots and a Stop button,
+  for several viewers at once. Check a new installation with the
+  [hardware acceptance checklist](hardware-acceptance.md).
 
 Concrete adapter behavior, such as SR830 auto-ranging, is described in
 [concrete-adapters.md](concrete-adapters.md). Measurement trade-offs, such as

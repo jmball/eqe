@@ -192,6 +192,7 @@ async def test_server_dependencies_apply_before_a_device_is_chosen() -> None:
         assert scan_checks(backend)[-1]["device"] is None
         assert not one(user, "lock_in_amplifier.settling_time_constants").enabled
         await user.should_see("Choose a sample")
+        await user.should_see("Enter a user name; Enter an experiment ID")
         assert not one(user, "start").enabled
 
 

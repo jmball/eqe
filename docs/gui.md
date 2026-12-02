@@ -56,3 +56,40 @@ any machine, share one connection to the server and see the same state.
 Controls are disabled while an operation runs. The GUI decides nothing itself:
 labels, units, limits, field dependencies, and validation all come from the
 server, so new settings appear without GUI changes.
+
+Before relying on the GUI with real instruments, work through the
+[hardware acceptance checklist](hardware-acceptance.md).
+
+## Checking the page visually
+
+Automated tests drive the page with NiceGUI's simulated user, which checks
+behaviour but not how the page looks in a browser. `tools/gui_screenshot.py`
+renders it in headless Chromium (or Chrome) and saves a full-page PNG. With
+`--demo` it needs nothing running and never touches hardware: it serves the
+virtual configuration from a temporary folder on free ports, runs a reference
+scan and an EQE scan, takes the screenshot, and stops everything:
+
+```sh
+uv run python tools/gui_screenshot.py --demo --output gui.png
+```
+
+To capture a GUI that is already running, pass its address instead:
+
+```sh
+uv run python tools/gui_screenshot.py --url http://127.0.0.1:8080 --output gui.png
+```
+
+`--eval EXPRESSION` evaluates JavaScript in the page after loading and prints
+the result, which is useful for checking states that are hard to judge from a
+picture, for example:
+
+```sh
+uv run python tools/gui_screenshot.py --demo --no-scans --eval "document.title"
+```
+
+`--wait` sets how long to wait for live updates (6 s by default),
+`--width`/`--height` the viewport, `--viewport-only` skips the full-page
+capture, and `--browser` names the browser executable. The browser sandbox is
+off by default because it often fails in containers and the page is local;
+`--sandbox` keeps it. If the demo fails, the services' log path is printed.
+A test runs the demo whenever a Chromium-based browser is installed.
