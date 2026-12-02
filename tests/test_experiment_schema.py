@@ -165,6 +165,7 @@ class SchemaTests:
                 "lock_in_amplifier.duration": 262128.0,
                 "nonexistent.field": 1,
             },
+            record_capacity=16383,
         )
         assert result["ok"] is False and result["points"] is None
         fields = result["fields"]
@@ -177,6 +178,23 @@ class SchemaTests:
         assert errors["devices"] and errors["user_name"] and errors["experiment_id"]
         assert any("start_nm <= stop_nm" in item for item in errors["request"])
         assert any("nonexistent.field" in item for item in errors["request"])
+
+    def test_record_length_is_checked_only_with_a_capacity(self, config) -> None:
+        """Without a capacity from an adapter, record length is not guessed."""
+        long_record = {"lock_in_amplifier.duration": 1000.0}
+        unchecked = form(config, **{"lock_in_amplifier__duration": 1000.0})
+        assert unchecked["ok"] is True
+        checked = check_form(
+            config,
+            devices=[Device("cell", 1, "A")],
+            user_name="alice",
+            experiment_id="run-1",
+            values=long_record,
+            record_capacity=1000,
+        )
+        errors = checked["fields"]["lock_in_amplifier.duration"]["errors"]
+        assert "1000-pair record limit" in errors[0]
+        assert "maximum duration is 7.8125 s" in errors[0]
 
     def test_check_request_collects_errors_in_order(self, config) -> None:
         """resolve_request's first error is the first collected one."""

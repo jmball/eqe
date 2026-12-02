@@ -167,6 +167,7 @@ def check_form(
     user_name: str,
     experiment_id: str,
     values: Mapping[str, object],
+    record_capacity: int | None = None,
 ) -> dict[str, Any]:
     """Validate scan form values without instrument or file access.
 
@@ -181,6 +182,9 @@ def check_form(
     values : mapping
         Changed values keyed by setting path; omitted settings use defaults.
         Only these are recorded as overrides when the scan runs.
+    record_capacity : int or None, optional
+        Lock-in record limit in X/Y pairs, normally a constructed adapter's
+        buffer_capacity; None skips the record-length check.
 
     Returns
     -------
@@ -198,7 +202,7 @@ def check_form(
         experiment_id=experiment_id,
         values=values,
     )
-    check = check_request(config, request)
+    check = check_request(config, request, record_capacity=record_capacity)
     paths = _setting_paths(config)
     keys = {key: path for path, key in paths.items()}
     fields: dict[str, dict[str, Any]] = {

@@ -192,7 +192,12 @@ is keyed by its setting's request key (such as `start_nm`), `led_currents.NAME`,
 `devices`, `user_name`, `experiment_id`, or `request` for problems involving
 several fields. It also lists settings that the other values make inactive,
 such as `settling_time_constants` while `auto_settle` is true.
-`resolve_request()` raises the first error.
+`resolve_request()` raises the first error. Pass `record_capacity` to also
+check record length: use the `buffer_capacity` of a constructed lock-in
+adapter, which is the smaller of the hardware capacity reported by its driver
+and any configured `max_record_samples` (required only for streaming
+instruments). Construction needs no connection. Without it, record length is
+checked against the connected adapter before outputs are enabled.
 
 `eqe.experiment.schema` describes the configured settings and utilities for
 user interfaces: `settings_schema()` and `utilities_schema()` return groups of

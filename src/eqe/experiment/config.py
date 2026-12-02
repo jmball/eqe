@@ -969,30 +969,12 @@ class RequestCheck:
         return grouped
 
 
-def _record_capacity(config: ExperimentConfig) -> int | None:
-    """Return the configured lock-in max_record_samples, if any.
-
-    Parameters
-    ----------
-    config : ExperimentConfig
-        Installation configuration.
-
-    Returns
-    -------
-    int or None
-        Configured maximum pairs per record. The adapter's hardware capacity
-        may be smaller and is checked again before outputs are enabled.
-    """
-    name = config.system.roles.get("lock_in_amplifier")
-    if name is None:
-        return None
-    value = config.system.instruments[name].properties.get("max_record_samples")
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        return None
-    return value
-
-
-def check_request(config: ExperimentConfig, request: ScanRequest) -> RequestCheck:
+def check_request(
+    config: ExperimentConfig,
+    request: ScanRequest,
+    *,
+    record_capacity: int | None = None,
+) -> RequestCheck:
     """Validate a scan request and report every problem without instrument I/O.
 
     This is the single source of request validation: resolve_request() raises
@@ -1004,6 +986,12 @@ def check_request(config: ExperimentConfig, request: ScanRequest) -> RequestChec
         Validated installation configuration.
     request : ScanRequest
         Ordered devices, user name, experiment ID, and runtime overrides.
+    record_capacity : int or None, optional
+        Maximum X/Y pairs per lock-in record, normally the buffer_capacity of a
+        constructed (not necessarily connected) lock-in adapter: the smaller of
+        its hardware capacity and any configured max_record_samples. None skips
+        this check; the runner always checks the connected adapter before
+        enabling outputs.
 
     Returns
     -------
@@ -1172,7 +1160,7 @@ def check_request(config: ExperimentConfig, request: ScanRequest) -> RequestChec
     if duration is not None and duration < 0:
         errors.append(("duration", ValueError("duration must be nonnegative")))
     rate = numeric("sample_rate")
-    capacity = _record_capacity(config)
+    capacity = record_capacity
     if duration and rate and capacity is not None and duration * rate > capacity:
         errors.append(
             (
