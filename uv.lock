@@ -333,7 +333,7 @@ source = { git = "https://github.com/jmball/snaith_mux.git#115c42c6ba3fb2cdfe148
 [[package]]
 name = "srs-sr830"
 version = "0.0.1"
-source = { git = "https://github.com/jmball/srs_sr830.git#183b77beac8960e832ef79d41fb5616d3e1da57b" }
+source = { git = "https://github.com/jmball/srs_sr830.git#31fb5eb90027c74da0a566e0b8c80284c5ee68f9" }
 dependencies = [
     { name = "pyvisa" },
     { name = "pyvisa-py" },
