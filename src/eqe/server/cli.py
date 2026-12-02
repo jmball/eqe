@@ -11,7 +11,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     The configuration is fixed while the server runs. Startup constructs the
     instrument adapters without connecting, so a configuration problem stops
-    the server before it listens. Interrupting it stops any running operation
+    the server before it listens. A configuration with hardware instruments
+    holds the machine-wide instrument lock while the server runs, so a second
+    server or CLI command on this computer is refused (exit status 2). Interrupting it stops any running operation
     and waits for its cleanup; a second interrupt exits immediately, which may
     leave outputs on.
 
@@ -37,6 +39,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     import uvicorn
 
     from ..experiment.config import load_experiment_config
+    from ..instruments.lock import InstrumentsBusy
     from .app import create_app
 
     logging.basicConfig(
@@ -45,10 +48,25 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     try:
         config = load_experiment_config(args.config)
-        app = create_app(config)
     except (OSError, TypeError, ValueError, ImportError) as error:
         parser.error(f"cannot start with {args.config}: {error}")
-    uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level)
+    lock = config.lock("eqe-server", url=f"http://{args.host}:{args.port}")
+    try:
+        if lock is not None:
+            lock.acquire()
+    except InstrumentsBusy as error:
+        parser.exit(2, f"eqe-server: {error}\n")
+    except OSError as error:
+        parser.exit(2, f"eqe-server: cannot use the instrument lock: {error}\n")
+    try:
+        try:
+            app = create_app(config)
+        except (OSError, TypeError, ValueError, ImportError) as error:
+            parser.error(f"cannot start with {args.config}: {error}")
+        uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level)
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 if __name__ == "__main__":

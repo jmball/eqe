@@ -20,6 +20,33 @@ constructs the instrument adapters without connecting, so an invalid
 configuration stops the server before it listens; it never touches hardware
 until a client starts an operation.
 
+## One program on the instruments at a time
+
+Two programs driving the same instruments would interfere: one session's
+resets and cleanup would act on the other's measurement. So a server whose
+configuration includes hardware instruments holds a **machine-wide instrument
+lock** for as long as it runs, and the experiment CLI holds it for each
+command. A second server, launcher, or CLI command on the same computer, under
+any user account, is refused with who is using the instruments, for example:
+
+```text
+EQE is already using the instruments: eqe-server run by alice (PID 1234,
+started at 14:02, http://127.0.0.1:8000). Stop it first, with Ctrl-C in its
+window or by asking its user, then start again.
+```
+
+Stop that one first; running two side by side on other ports is not
+supported. The lock is an operating-system file lock, released automatically
+when its holder exits or crashes, so a stale lock never blocks anyone. It is
+`/tmp/eqe-instruments.lock` on Linux and macOS and
+`%ProgramData%\eqe\instruments.lock` on Windows, shared by every account; the
+lock works even when another account created the file and others can only read
+it. Set `experiment.instrument_lock` to use another path, for example a folder
+an administrator has made writable for a lab group, or if the default location
+is not shared between accounts on your computers. Every program using the same
+instruments must use the same path. All-virtual configurations take no lock,
+because they cannot interfere with physical instruments.
+
 ## Operations
 
 The server runs **one operation at a time**: a scan or a utility. While it is

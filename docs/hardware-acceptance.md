@@ -98,6 +98,13 @@ monochromator and chopper are in the rest state.
 
 ## 5. Several clients and connection loss
 
+- [ ] While EQE runs, start a second launcher, `eqe-server`, or CLI command,
+  including from another user account on the same computer. Each is refused
+  with the name of the user and program holding the instruments, and nothing
+  else starts. After the first EQE stops, the second starts normally.
+- [ ] End the running server abnormally (for example with the task manager).
+  A new launch is not blocked by a leftover lock.
+
 - [ ] With two browser tabs or machines open, start a scan in one. The other
   shows the same progress and plots, and its Start and Apply buttons are
   disabled. Starting another operation from it is refused.

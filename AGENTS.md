@@ -41,6 +41,13 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   process groups and forwards Ctrl-C/hangup (Ctrl+Break on Windows) so the
   server's cleanup always runs. Keep the .cmd file CRLF (`.gitattributes`) and
   the shell scripts executable and compatible with macOS bash 3.2.
+- Hardware configurations take the machine-wide instrument lock
+  (`eqe.instruments.lock`, `ExperimentConfig.lock()`): eqe-server for its whole
+  lifetime, the experiment CLI per command, and eqe-launch checks it first. A
+  second program is refused with the holder's details and told to stop the
+  first; never suggest running another instance on other ports. All-virtual
+  configurations take no lock. Tests use a private lock via
+  `EQE_INSTRUMENT_LOCK` (tests/conftest.py).
 - `tools/gui_screenshot.py` renders the GUI in headless Chromium over the
   DevTools protocol and saves a PNG (optionally evaluating JavaScript). With
   `--demo` it serves the virtual setup on free ports and runs scans first; it

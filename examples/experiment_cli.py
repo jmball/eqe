@@ -8,7 +8,8 @@ same experiment settings. Review installation settings before measurement;
 
 import argparse
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from math import isfinite
 from pathlib import Path
@@ -27,6 +28,7 @@ from eqe.experiment.config import (
 )
 from eqe.experiment.utilities import resolve_utility, run_utility
 from eqe.instruments import InstrumentSession, build_instruments
+from eqe.instruments.lock import InstrumentsBusy
 
 
 def device_argument(text: str) -> Device:
@@ -335,6 +337,41 @@ def report_point(
     print(f"{directory.name}: {row}; samples={samples_file.name}")
 
 
+@contextmanager
+def instrument_lock(
+    config: ExperimentConfig, argument_parser: argparse.ArgumentParser
+) -> Generator[None]:
+    """Hold the machine-wide instrument lock for one command.
+
+    All-virtual configurations need no lock. If eqe-server or another command
+    is using the instruments, exit with status 2 and say who.
+
+    Parameters
+    ----------
+    config : ExperimentConfig
+        Loaded configuration.
+    argument_parser : argparse.ArgumentParser
+        Parser used to report a refusal.
+
+    Returns
+    -------
+    context manager
+        Holds the lock, when one is needed, while the command runs.
+    """
+    lock = config.lock("experiment_cli.py")
+    if lock is None:
+        yield
+        return
+    try:
+        lock.acquire()
+    except InstrumentsBusy as error:
+        argument_parser.exit(2, f"{error}\n")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def report_warning(message: str) -> None:
     """Print a save-location warning to standard error.
 
@@ -384,7 +421,7 @@ def main() -> None:
         instruments = build_instruments(
             config.system, led_driver_names=config.led_drivers
         )
-        with InstrumentSession(instruments):
+        with instrument_lock(config, argument_parser), InstrumentSession(instruments):
             results = run_experiment(
                 instruments,
                 config,
@@ -414,7 +451,7 @@ def main() -> None:
         led_driver_names=(),
     )
     instruments = build_instruments(system)
-    with InstrumentSession(instruments):
+    with instrument_lock(config, argument_parser), InstrumentSession(instruments):
         applied = run_utility(instruments, config, role, values)
     print(f"{role}: {applied}")
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 from collections.abc import Callable, Mapping
 from copy import deepcopy
@@ -12,7 +13,11 @@ from pathlib import Path
 from types import MappingProxyType
 
 from eqe.configuration import load_toml
-from eqe.instruments.config import SystemConfig, parse_config
+from eqe.instruments.config import Mode, SystemConfig, parse_config
+from eqe.instruments.lock import InstrumentLock, default_lock_path
+
+INSTRUMENT_LOCK_VARIABLE = "EQE_INSTRUMENT_LOCK"
+"""Environment variable overriding the default instrument lock file."""
 
 
 @dataclass(frozen=True)
@@ -233,6 +238,9 @@ class ExperimentConfig:
         Snapshot of the merged TOML data used for this run.
     configuration_text : Mapping[Path, str], optional
         Original source text, including base configurations, captured during load.
+    instrument_lock : pathlib.Path or None, optional
+        Lock file from experiment.instrument_lock; None uses the
+        EQE_INSTRUMENT_LOCK environment variable or the machine-wide default.
 
     Notes
     -----
@@ -254,6 +262,55 @@ class ExperimentConfig:
     utilities: Mapping[str, Mapping[str, Setting]] = field(default_factory=dict)
     resolved_configuration: Mapping[str, object] = field(default_factory=dict)
     configuration_text: Mapping[Path, str] = field(default_factory=dict)
+    instrument_lock: Path | None = None
+
+    @property
+    def uses_hardware(self) -> bool:
+        """Report whether any instrument is configured in hardware mode.
+
+        Returns
+        -------
+        bool
+            True when the configuration can drive physical instruments.
+        """
+        return any(
+            instrument.mode is Mode.HARDWARE
+            for instrument in self.system.instruments.values()
+        )
+
+    def lock_path(self) -> Path:
+        """Return the instrument lock file for this installation.
+
+        Returns
+        -------
+        pathlib.Path
+            experiment.instrument_lock, else the EQE_INSTRUMENT_LOCK
+            environment variable, else the machine-wide default.
+        """
+        if self.instrument_lock is not None:
+            return self.instrument_lock
+        override = os.environ.get(INSTRUMENT_LOCK_VARIABLE)
+        return Path(override) if override else default_lock_path()
+
+    def lock(self, program: str, url: str | None = None) -> InstrumentLock | None:
+        """Return the lock to hold while using this installation's instruments.
+
+        Parameters
+        ----------
+        program : str
+            Name recorded for other users, such as eqe-server.
+        url : str or None, optional
+            Address recorded for other users.
+
+        Returns
+        -------
+        InstrumentLock or None
+            An unacquired lock, or None for an all-virtual configuration,
+            which cannot interfere with physical instruments.
+        """
+        if not self.uses_hardware:
+            return None
+        return InstrumentLock(self.lock_path(), program=program, url=url)
 
     def instrument_settings(self, role: str) -> Mapping[str, object]:
         """Return the fixed settings of the instrument assigned to a role.
@@ -791,6 +848,7 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
     allowed = {
         "output_directories",
         "write_timeout",
+        "instrument_lock",
         "reference_detectors",
         "intervals",
         "settings",
@@ -805,6 +863,11 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         write_timeout = _finite(exp["write_timeout"], "experiment.write_timeout")
         if write_timeout <= 0:
             raise ValueError("experiment.write_timeout must be positive")
+    instrument_lock = None
+    if "instrument_lock" in exp:
+        instrument_lock = _path(
+            source.parent, exp["instrument_lock"], "experiment.instrument_lock"
+        )
     device_slots = _device_slots(system)
     reference_detectors: dict[str, ReferenceDetector] = {}
     for name, value in _table(
@@ -917,6 +980,7 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         _utilities(root.get("utilities", {}), system),
         MappingProxyType(deepcopy(loaded.data)),
         MappingProxyType(dict(loaded.source_text)),
+        instrument_lock,
     )
 
 

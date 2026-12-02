@@ -149,6 +149,43 @@ def wait_until_ready(
     return False
 
 
+def instruments_busy(config: Path) -> str | None:
+    """Check the instrument lock before starting anything.
+
+    The server takes the lock itself; this check only lets the launcher explain
+    a refusal before starting any process.
+
+    Parameters
+    ----------
+    config : pathlib.Path
+        Experiment configuration.
+
+    Returns
+    -------
+    str or None
+        Who is using the instruments and what to do, or None when they are
+        free, the configuration is all-virtual, or it cannot be read (the
+        server then reports the problem).
+    """
+    from .experiment.config import load_experiment_config
+    from .instruments.lock import InstrumentsBusy
+
+    try:
+        lock = load_experiment_config(config).lock("eqe-launch")
+    except (OSError, TypeError, ValueError):
+        return None
+    if lock is None:
+        return None
+    try:
+        lock.acquire()
+    except InstrumentsBusy as error:
+        return str(error)
+    except OSError:
+        return None
+    lock.release()
+    return None
+
+
 class Launcher:
     """Run the server and GUI and shut them down in a safe order.
 
@@ -305,12 +342,16 @@ class Launcher:
         int
             Exit status: 0 after a normal stop, otherwise nonzero.
         """
+        busy = instruments_busy(self.config)
+        if busy is not None:
+            say(busy)
+            return 2
         for port, label in ((self.server_port, "server"), (self.gui_port, "GUI")):
             if port_in_use(port):
                 say(
-                    f"Port {port} for the {label} is in use; is EQE already "
-                    f"running? Stop it, or choose another port with "
-                    f"--{label.lower()}-port."
+                    f"Port {port} for the {label} is in use by another program, "
+                    "perhaps an EQE with a virtual configuration. Close it, or "
+                    f"choose another port with --{label.lower()}-port."
                 )
                 return 2
         self.install_handlers()

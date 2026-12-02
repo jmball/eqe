@@ -183,7 +183,12 @@ with InstrumentSession(instruments):
     results = run_experiment(instruments, config, request)
 ```
 
-The caller owns connections. An optional `on_point` callback receives
+The caller owns connections. Hold the instrument lock while using hardware,
+as the CLI and server do: `config.lock("my-script")` returns an
+`InstrumentLock` (or None for an all-virtual configuration) to use as a context
+manager; see [the server guide](server.md#one-program-on-the-instruments-at-a-time).
+The CLI refuses a command, with exit status 2, while another program holds it.
+An optional `on_point` callback receives
 `(summary_row, scan_directory, samples_file)` after each point is saved. Its
 exceptions stop the run and trigger cleanup. Don't use the instruments from the
 callback.

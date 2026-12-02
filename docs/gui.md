@@ -49,8 +49,14 @@ then the server, and waits for the server to stop any running scan and switch
 the outputs off. A second Ctrl-C exits at once and may leave outputs on. On
 Linux and macOS, closing the terminal window also stops EQE safely. **On
 Windows, closing the console window ends everything without cleanup**, so use
-Ctrl-C there. If a port is already in use, EQE is probably still running, or
-choose other ports.
+Ctrl-C there.
+
+If EQE is already using the instruments, started by you or by another user
+account on this computer, the launcher says who started it and stops; stop
+that one first, then launch again (see
+[the instrument lock](server.md#one-program-on-the-instruments-at-a-time)). If
+only a port is in use, another program has it: close it, or choose other
+ports.
 
 The Linux launcher and `eqe-launch` are tested automatically; the Windows and
 macOS scripts follow the same steps but are checked only for syntax and

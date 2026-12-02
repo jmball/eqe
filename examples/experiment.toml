@@ -208,6 +208,11 @@ output_directories = ["measurements"]
 # Seconds a location may take to answer a probe, read, or write before it is
 # dropped for the rest of the scan. Default 10; may be omitted to use it.
 write_timeout = 10.0
+# Hardware configurations hold a machine-wide lock so only one program uses the
+# instruments at a time. Default /tmp/eqe-instruments.lock on Linux and macOS,
+# %ProgramData%\eqe\instruments.lock on Windows (shared by every account). Set a
+# path, absolute or relative to this file, only if those are unsuitable:
+# instrument_lock = "/srv/eqe/instruments.lock"
 
 # Each detector is the physical device (sample_name, device_number) that holds
 # it, plus its calibration CSV (wavelength_nm and fractional eqe columns).
