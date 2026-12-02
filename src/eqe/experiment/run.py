@@ -12,6 +12,7 @@ from uuid import uuid4
 from ..instruments.assembly import Instruments
 from ..instruments.base import Instrument
 from ..instruments.filters import RCFilter
+from ..instruments.roles import Chopper
 from ..instruments.settings import (
     apply_setting as _assign,
 )
@@ -46,6 +47,7 @@ from .storage import (
     summary_bytes,
     timestamp,
 )
+from .utilities import rest_chopper, rest_wavelength, set_chopper
 
 PointCallback = Callable[[Mapping[str, object], Path, Path], None]
 WarningCallback = Callable[[str], None]
@@ -324,7 +326,7 @@ def _validate_hardware(
         raise ValueError("EQE requires a lock-in, monochromator, and current converter")
     for name, adapter in _named_adapters(instruments).items():
         validate_settings(adapter, _fixed_settings(config, name))
-    for wavelength in (*wavelengths, monochromator.alignment_wavelength):
+    for wavelength in (*wavelengths, rest_wavelength(config)):
         _setting(monochromator, "wavelength", wavelength)
     _setting(lock_in_amplifier, "sample_rate", settings["sample_rate"])
     duration = settings["duration"]
@@ -373,9 +375,28 @@ def _validate_hardware(
     chopper = instruments.chopper
     if chopper is not None:
         # Limits can depend on setup settings (such as a blade) not yet written.
-        chopper.validate_frequency(
-            settings["chopper_frequency"], config.instrument_settings("chopper")
-        )
+        fixed = config.instrument_settings("chopper")
+        chopper.validate_frequency(settings["chopper_frequency"], fixed)
+        rest_frequency, _ = rest_chopper(config)
+        if rest_frequency is not None:
+            chopper.validate_frequency(rest_frequency, fixed)
+
+
+def _rest_chopper(chopper: Chopper, config: ExperimentConfig) -> None:
+    """Restore the chopper's utility-default frequency and motor state.
+
+    Parameters
+    ----------
+    chopper : Chopper
+        Connected chopper adapter. Without a writable enabled control, only the
+        frequency is restored.
+    config : ExperimentConfig
+        Configuration with optional chopper utility defaults.
+    """
+    frequency, enabled = rest_chopper(config)
+    info = chopper.attributes.get("enabled")
+    writable = info is not None and info.writable
+    set_chopper(chopper, config, frequency, enabled if writable else None)
 
 
 def _scan(
@@ -392,7 +413,10 @@ def _scan(
     experiment_id: str,
     warn: Warn,
 ) -> ScanResult:
-    """Save one device scan and restore electrical outputs and alignment wavelength.
+    """Save one device scan, then restore electrical outputs and the rest state.
+
+    The rest state is the utility defaults: the monochromator wavelength and
+    the chopper frequency and motor state (see eqe.experiment.utilities).
 
     Parameters
     ----------
@@ -635,9 +659,14 @@ def _scan(
         except BaseException as error:
             failures.append(error)
         try:
-            monochromator.wavelength = monochromator.alignment_wavelength
+            monochromator.wavelength = rest_wavelength(config)
         except BaseException as error:
             failures.append(error)
+        if instruments.chopper is not None:
+            try:
+                _rest_chopper(instruments.chopper, config)
+            except BaseException as error:
+                failures.append(error)
         metadata["finished_at"] = datetime.now(UTC).isoformat()
         try:
             storage.write({"metadata.json": metadata_bytes(metadata)})
@@ -667,8 +696,10 @@ def run_experiment(
     """Measure ordered devices, selecting current references before each DUT.
 
     Connection ownership remains with the caller. On failure, stop the invocation,
-    preserve completed data, and attempt electrical shutdown and monochromator
-    alignment. The chopper remains running. No dark correction is performed.
+    preserve completed data, and attempt electrical shutdown and restore the
+    rest state: the utility-default monochromator wavelength, chopper frequency,
+    and chopper motor state (stopped unless configured otherwise). No dark
+    correction is performed.
 
     Parameters
     ----------

@@ -14,6 +14,15 @@ from types import MappingProxyType
 from eqe.configuration import load_toml
 from eqe.instruments.config import SystemConfig, parse_config
 
+# Utilities, their fields, and each field's type. A utility name is the role it
+# controls; utilities.NAME.FIELD tables hold a default plus limits or choices.
+UTILITY_FIELDS: Mapping[str, Mapping[str, type]] = MappingProxyType(
+    {
+        "monochromator": MappingProxyType({"wavelength": float}),
+        "chopper": MappingProxyType({"frequency": float, "enabled": bool}),
+    }
+)
+
 # Names that become path components: sample names, user names, and experiment
 # IDs. Portable across operating systems, without spaces or hidden names.
 _NAME_PATTERN = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}")
@@ -121,6 +130,10 @@ class ExperimentConfig:
     write_timeout : float, optional
         Seconds to wait for a save location to answer a probe, read, or write
         before it is dropped for the rest of the scan; default 10.
+    utilities : Mapping[str, Mapping[str, Setting]], optional
+        Configured utility inputs by utility and field name, in TOML order, from
+        the optional top-level utilities table. Defaults also define the state
+        restored after every scan; see eqe.experiment.utilities for fallbacks.
     resolved_configuration : Mapping[str, object], optional
         Snapshot of the merged TOML data used for this run.
     configuration_text : Mapping[Path, str], optional
@@ -130,7 +143,8 @@ class ExperimentConfig:
     -----
     Every experiment setting can vary between runs. Fixed installation settings
     belong to instruments (system.instruments[NAME].settings) and fixed
-    installation properties, such as the alignment wavelength, to adapters.
+    installation properties to adapters. Utility defaults, such as the
+    monochromator wavelength used for alignment, belong to utilities.
     """
 
     system: SystemConfig
@@ -142,6 +156,7 @@ class ExperimentConfig:
     led_drivers: Mapping[str, LEDDriverSettings]
     device_slots: Mapping[str, tuple[int, ...]]
     write_timeout: float = 10.0
+    utilities: Mapping[str, Mapping[str, Setting]] = field(default_factory=dict)
     resolved_configuration: Mapping[str, object] = field(default_factory=dict)
     configuration_text: Mapping[Path, str] = field(default_factory=dict)
 
@@ -502,6 +517,60 @@ def _validate_value(setting: Setting, value: object, name: str) -> float | int |
     return normalized
 
 
+def _utilities(
+    value: object, system: SystemConfig
+) -> Mapping[str, Mapping[str, Setting]]:
+    """Parse optional utility inputs, each with a default and limits.
+
+    Parameters
+    ----------
+    value : object
+        The top-level utilities table, or an empty table when omitted.
+    system : SystemConfig
+        Parsed instruments, used to require the role each utility controls.
+
+    Returns
+    -------
+    Mapping
+        Immutable settings by utility name and field name, in TOML order.
+
+    Raises
+    ------
+    ValueError
+        If a utility or field is unknown, its role is not configured, or a
+        default lies outside its limits.
+    TypeError
+        If a value has the wrong type.
+    """
+    utilities: dict[str, Mapping[str, Setting]] = {}
+    for name, raw in _table(value, "utilities").items():
+        if name not in UTILITY_FIELDS:
+            raise ValueError(
+                f"unknown utility {name!r}; supported: {', '.join(UTILITY_FIELDS)}"
+            )
+        if name not in system.roles:
+            raise ValueError(f"utilities.{name} requires a configured {name}")
+        fields: dict[str, Setting] = {}
+        for field_name, entry in _table(raw, f"utilities.{name}").items():
+            kind = UTILITY_FIELDS[name].get(field_name)
+            label = f"utilities.{name}.{field_name}"
+            if kind is None:
+                raise ValueError(
+                    f"unknown {label}; supported: " + ", ".join(UTILITY_FIELDS[name])
+                )
+            if kind is bool:
+                table = _table(entry, label)
+                if table.keys() != {"default"} or not isinstance(
+                    table["default"], bool
+                ):
+                    raise TypeError(f"{label} requires only a boolean default")
+                fields[field_name] = Setting(table["default"], choices=(True, False))
+            else:
+                fields[field_name] = _setting(entry, label)
+        utilities[name] = MappingProxyType(fields)
+    return MappingProxyType(utilities)
+
+
 def _output_directories(base: Path, value: object) -> tuple[Path, ...]:
     """Resolve the ordered save locations.
 
@@ -618,7 +687,11 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
     loaded = load_toml(source)
     root = _table(loaded.data, "configuration")
     exp = _table(root.get("experiment"), "experiment")
-    system_data = {key: value for key, value in root.items() if key != "experiment"}
+    system_data = {
+        key: value
+        for key, value in root.items()
+        if key not in {"experiment", "utilities"}
+    }
     system = parse_config(system_data)
     allowed = {
         "output_directories",
@@ -811,6 +884,7 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         MappingProxyType(led_drivers),
         device_slots,
         write_timeout,
+        _utilities(root.get("utilities", {}), system),
         MappingProxyType(deepcopy(loaded.data)),
         MappingProxyType(dict(loaded.source_text)),
     )

@@ -1,4 +1,4 @@
-"""Run configured EQE scans or explicit alignment actions.
+"""Run configured EQE scans or stand-alone utilities such as alignment.
 
 The default experiment.toml connects to physical instruments and can enable
 outputs. Use --config examples/virtual-experiment.toml for a hardware-free run with the
@@ -25,8 +25,8 @@ from eqe.experiment.config import (
     resolve_request,
     validate_name,
 )
+from eqe.experiment.utilities import resolve_utility, run_utility
 from eqe.instruments import InstrumentSession, build_instruments
-from eqe.instruments.settings import apply_settings, validate_settings
 
 
 def device_argument(text: str) -> Device:
@@ -259,31 +259,36 @@ def parser(config: ExperimentConfig) -> argparse.ArgumentParser:
         metavar="NAME:CURRENT_A",
         help="LED current override; configured LEDs: " + ", ".join(config.led_drivers),
     )
-    chopper = commands.add_parser("chopper", help="Start or stop only the chopper")
-    chopper.add_argument("action", choices=("start", "stop"))
-    setting = config.limits["chopper_frequency"]
-    chopper.add_argument(
-        "--frequency",
-        type=numeric_argument(setting),
-        default=setting.default,
-        help=setting_help(setting),
+    utility = commands.add_parser(
+        "utility",
+        help="Run one configured utility, such as moving the monochromator",
+        description=(
+            "Connect only the utility's instrument and apply every configured "
+            "field. Omitted options use the utilities defaults."
+        ),
     )
-    mono = commands.add_parser(
-        "monochromator", help="Set only the alignment wavelength"
-    )
-    mono_name = config.system.roles.get("monochromator")
-    configured = (
-        None
-        if mono_name is None
-        else config.system.instruments[mono_name].properties.get("alignment_wavelength")
-    )
-    mono.add_argument(
-        "--wavelength",
-        type=float,
-        default=None,
-        help="Wavelength (nm); default: the monochromator's alignment_wavelength"
-        + ("" if configured is None else f" ({configured:g})"),
-    )
+    utilities = utility.add_subparsers(dest="utility", required=True)
+    for name, fields in config.utilities.items():
+        command = utilities.add_parser(name, help=f"Set the {name}")
+        for field_name, setting in fields.items():
+            option = "--" + field_name.replace("_", "-")
+            if isinstance(setting.default, bool):
+                command.add_argument(
+                    option,
+                    dest=f"utility:{field_name}",
+                    action=argparse.BooleanOptionalAction,
+                    default=argparse.SUPPRESS,
+                    help=f"default: {setting.default}",
+                )
+            else:
+                command.add_argument(
+                    option,
+                    dest=f"utility:{field_name}",
+                    metavar=field_name.upper(),
+                    type=numeric_argument(setting),
+                    default=argparse.SUPPRESS,
+                    help=setting_help(setting),
+                )
     return result
 
 
@@ -391,9 +396,18 @@ def main() -> None:
             print(result.summary_file)
         return
 
-    role = "chopper" if args.command == "chopper" else "monochromator"
+    role = args.utility
     if role not in config.system.roles:
         argument_parser.error(f"No {role} role is configured")
+    values = {
+        key.removeprefix("utility:"): value
+        for key, value in vars(args).items()
+        if key.startswith("utility:")
+    }
+    try:
+        resolve_utility(config, role, values)
+    except (TypeError, ValueError) as error:
+        argument_parser.error(str(error))
     system = replace(
         config.system,
         roles={role: config.system.roles[role]},
@@ -401,59 +415,8 @@ def main() -> None:
     )
     instruments = build_instruments(system)
     with InstrumentSession(instruments):
-        if args.command == "chopper":
-            chopper = instruments.chopper
-            assert chopper is not None
-            if (
-                "enabled" not in chopper.attributes
-                or not chopper.attributes["enabled"].writable
-            ):
-                raise ValueError("This chopper does not support start/stop")
-            if args.action == "start":
-                setting = config.limits["chopper_frequency"]
-                assert setting.default is not None
-                frequency = (
-                    args.frequency
-                    if args.frequency is not None
-                    else float(setting.default)
-                )
-                if (
-                    not isfinite(frequency)
-                    or frequency <= 0
-                    or (setting.minimum is not None and frequency < setting.minimum)
-                    or (setting.maximum is not None and frequency > setting.maximum)
-                    or (setting.choices and frequency not in setting.choices)
-                ):
-                    raise ValueError("Chopper frequency violates configured limits")
-                fixed = config.instrument_settings("chopper")
-                validate_settings(chopper, fixed)
-                # Check the frequency against the configured blade before writing.
-                chopper.validate_frequency(frequency, fixed)
-                if fixed:
-                    # Blade and reference modes change only while stopped.
-                    chopper.enabled = False
-                    apply_settings(chopper, fixed)
-                if chopper.attributes["frequency"].writable:
-                    chopper.frequency = frequency
-            chopper.enabled = args.action == "start"
-        else:
-            mono = instruments.monochromator
-            assert mono is not None
-            apply_settings(mono, config.instrument_settings("monochromator"))
-            wavelength = (
-                mono.alignment_wavelength
-                if args.wavelength is None
-                else args.wavelength
-            )
-            for name in ("start_nm", "stop_nm"):
-                setting = config.limits[name]
-                if (
-                    not isfinite(wavelength)
-                    or (setting.minimum is not None and wavelength < setting.minimum)
-                    or (setting.maximum is not None and wavelength > setting.maximum)
-                ):
-                    raise ValueError("Alignment wavelength violates configured limits")
-            mono.wavelength = wavelength
+        applied = run_utility(instruments, config, role, values)
+    print(f"{role}: {applied}")
 
 
 if __name__ == "__main__":

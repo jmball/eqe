@@ -302,7 +302,8 @@ then all connected/partially connected resources in reverse order. Adapter
 `disconnect()` has the corresponding requirement. Adapters never disconnect a
 borrowed resource. Base current-to-voltage converter cleanup attempts zero bias then open circuit when
 writable; base LED cleanup disables its writable output. Chopper cleanup
-preserves motor state for manual alignment; stopping is an explicit action. Concrete
+preserves motor state; stopping is an explicit action (experiment cleanup
+restores the chopper utility's rest state). Concrete
 adapters override cleanup when they need additional steps.
 
 Cleanup failures do not stop other cleanup attempts. Python exception groups retain

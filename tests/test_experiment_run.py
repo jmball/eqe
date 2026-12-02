@@ -1015,7 +1015,89 @@ class ExperimentRunnerTests:
             ("blade", "slow"),
             ("frequency", 40),
             ("enabled", True),
+            # Without utilities, cleanup stops the motor and keeps the frequency.
+            ("enabled", False),
+            ("blade", "slow"),
         ]
+        assert self.mono.wavelength == 550.0
+
+    def _with_utilities(self, utilities: str) -> FakeChopper:
+        """Add a chopper and utility tables to the configuration.
+
+        Parameters
+        ----------
+        utilities : str
+            TOML utility tables appended to the configuration.
+
+        Returns
+        -------
+        FakeChopper
+            Chopper assembled into self.instruments.
+        """
+        chopper = self._chopper_setup()
+        self.config_path.write_text(
+            self.config_path.read_text(encoding="utf-8")
+            + '\n[instruments.mono]\ndriver = "virtual_sp2150"\nmode = "virtual"\n'
+            + utilities,
+            encoding="utf-8",
+        )
+        self.config = load_experiment_config(self.config_path)
+        return chopper
+
+    def test_cleanup_restores_utility_defaults(self) -> None:
+        """After a scan the monochromator and chopper rest at utility defaults."""
+        chopper = self._with_utilities(
+            "\n[utilities.monochromator.wavelength]\ndefault = 600\n"
+            "[utilities.chopper.frequency]\ndefault = 30\n"
+            "[utilities.chopper.enabled]\ndefault = true\n"
+        )
+        run_experiment(
+            self.instruments,
+            self.config,
+            self.request(
+                Device("reference_sample", 1, "A"), settings={"chopper_frequency": 40}
+            ),
+        )
+        assert self.mono.positions[-1] == 600
+        assert chopper.writes[-4:] == [
+            ("enabled", False),
+            ("blade", "slow"),
+            ("frequency", 30),
+            ("enabled", True),
+        ]
+
+    def test_cleanup_restores_utility_defaults_after_failure(self) -> None:
+        """A failed scan still stops the chopper and moves to the rest wavelength."""
+        chopper = self._with_utilities(
+            "\n[utilities.monochromator.wavelength]\ndefault = 600\n"
+            "[utilities.chopper.frequency]\ndefault = 30\n"
+        )
+        self.converter.fail_nonzero_bias = True
+        with pytest.raises(RuntimeError, match="bias assignment failed"):
+            run_experiment(
+                self.instruments,
+                self.config,
+                self.request(
+                    Device("reference_sample", 1, "A"),
+                    settings={"bias": 0.2, "chopper_frequency": 40},
+                ),
+            )
+        assert self.mono.wavelength == 600
+        assert chopper.writes[-3:] == [
+            ("enabled", False),
+            ("blade", "slow"),
+            ("frequency", 30),
+        ]
+
+    def test_rest_frequency_is_checked_for_the_blade_before_storage(self) -> None:
+        """An unusable rest frequency fails before any output or file."""
+        chopper = self._with_utilities(
+            "\n[utilities.chopper.frequency]\ndefault = 100\n"
+        )
+        with pytest.raises(ValueError, match="slow blade"):
+            self.seed_reference()
+        assert chopper.writes == []
+        assert not self.config.output_directories[0].exists()
 
     def test_unsupported_instrument_setting_fails_before_storage(self) -> None:
         """Every fixed instrument setting is validated before any output or file."""

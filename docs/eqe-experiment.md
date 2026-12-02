@@ -23,7 +23,8 @@ settling and aliasing, are in
 The hardware template connects to instruments and enables outputs during
 scans. Before using it, replace addresses, check wiring and limits, and replace
 the illustrative `reference-si.csv` and `reference-ge.csv` with real detector
-calibrations. The `chopper` and `monochromator` alignment commands also move
+calibrations. The `utility` commands, such as chopper and monochromator
+alignment, also move
 hardware. Install the native drivers with the `hardware` extra.
 
 The virtual configuration runs all six roles with native virtual drivers, so
@@ -41,12 +42,14 @@ A configuration file has three parts:
   the driver; several enabled instruments for one singular role are an error,
   and all enabled LED drivers are collected. Each instrument has two tables:
   - `properties`: constructor inputs, such as an LED channel, the shunt
-    resistance, filter-wheel thresholds, or the monochromator's
-    `alignment_wavelength`.
+    resistance, or filter-wheel thresholds.
   - `settings`: fixed values describing the installation, such as input and
     reference wiring, the fitted chopper blade, or an LED's voltage and
     protection limits. They are written after connecting, in the order listed,
-    for scans and for the alignment commands.
+    for scans and for utilities.
+- `utilities` (optional): inputs for stand-alone setup actions, such as the
+  alignment wavelength and chopper frequency. Their defaults are also the rest
+  state restored after every scan. See [Utilities](#utilities).
 - `experiment`: the procedure: save locations, reference detectors,
   wavelength intervals, and `experiment.settings`.
 
@@ -127,14 +130,15 @@ uv run python examples/experiment_cli.py --config examples/virtual-experiment.to
 
 This writes results beneath `examples/virtual-measurements/demo/first/`. The
 DUT scan uses the reference measured just before it in the same experiment.
-Alignment commands connect only the role they control:
+Utility commands connect only the role they control. Omitted options use the
+utility defaults:
 
 ```sh
-uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml chopper start --frequency 137
-uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml monochromator --wavelength 550
+uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml utility chopper --enabled
+uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml utility monochromator --wavelength 600
 uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml scan --user-name demo --experiment-id custom --device ref_si:1:A --start-nm 500 --stop-nm 510 --step-nm 5 --duration 0
 uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml scan --user-name demo --experiment-id custom --device sample:2:A --start-nm 500 --stop-nm 510 --step-nm 5 --duration 0 --led-bias_light-current 0.01
-uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml chopper stop
+uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml utility chopper
 ```
 
 For a physical setup, use your adapted configuration in place of
@@ -198,11 +202,34 @@ For each device, in order, the experiment:
 6. at each wavelength, moves the monochromator, auto-ranges, settles, acquires,
    and saves the point.
 
-On success or failure, the experiment attempts electrical shutdown and returns
-the monochromator to its `alignment_wavelength`. The chopper keeps running, including
-after the session closes, so stop it explicitly. Any failure stops the
-invocation, and completed points remain saved. If several steps fail, all the
-errors are raised together.
+On success or failure, the experiment attempts electrical shutdown and then
+restores the rest state given by the utility defaults: the monochromator
+wavelength, the chopper frequency, and the chopper motor state. Without
+utilities, the monochromator returns to 550 nm, the chopper stops, and its
+frequency is left unchanged. Closing a session does not change the chopper's
+motor state. Any failure stops the invocation, and completed points remain
+saved. If several steps fail, all the errors are raised together.
+
+## Utilities
+
+Utilities are stand-alone actions for setting up an experiment. The optional
+top-level `utilities` table configures their inputs, one table per field, each
+with a `default` plus `minimum`, `maximum`, or `choices` (booleans take only a
+`default`):
+
+| Utility | Field | Unit | Action |
+|---|---|---|---|
+| `monochromator` | `wavelength` | nm | Apply fixed settings, move, and check the read-back position |
+| `chopper` | `frequency` | Hz | Set the frequency, checked against the configured blade first |
+| `chopper` | `enabled` | | Start: stop, apply fixed settings, set frequency, start. Stop: stop, apply fixed settings, set frequency |
+
+Each run applies every configured field of one utility; omitted values use the
+defaults. A field that is not configured offers no input. Starting a running
+chopper briefly stops it, because its blade and reference modes are written
+only while stopped. Utility defaults are also the rest state after every scan,
+so a utility table describes both the alignment state and the post-scan state.
+`eqe.experiment.utilities.run_utility()` runs a utility on connected
+instruments; the CLI `utility NAME` command and the GUI use it.
 
 Wavelengths run from start to stop in positive steps. Stop is included only when
 reached exactly. Every device in an invocation uses the same settings. For

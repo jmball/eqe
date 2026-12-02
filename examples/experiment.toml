@@ -63,7 +63,7 @@ max_response_bytes = 2048  # Default 2048; native response-size limit.
 # Each instrument has two installation tables. properties are constructor
 # inputs, fixed when the adapter is built. settings are fixed values describing
 # this installation (wiring, fitted parts, ratings); they are written after
-# connecting, in the order listed, for scans and alignment commands alike.
+# connecting, in the order listed, for scans and utilities alike.
 # Values that vary between measurements belong under experiment.settings.
 
 [instruments.monochromator]
@@ -75,9 +75,6 @@ grating_thresholds = []  # Default empty: always use grating position 1.
 # Confirm the installed wheel before measurement. Default empty thresholds
 # select filter position 1 throughout; omit only when that is intended.
 filter_thresholds = [370.0, 640.0, 715.0, 765.0]
-# Wavelength in nm used after every scan and by the monochromator alignment
-# command. Default 550 nm; may be omitted to use it.
-alignment_wavelength = 550.0
 
 [instruments.lock_in]
 mode = "hardware"
@@ -171,6 +168,30 @@ resource = "device_selector"
 #   [instruments.device_selector.properties.mapping]
 #   A = [1, 2, 3, 4, 5, 6]
 A = { 1 = ["A", 1], 2 = ["A", 2], 3 = ["A", 3], 4 = ["A", 4], 5 = ["A", 5], 6 = ["A", 6] }
+
+# Utilities are stand-alone setup actions, such as alignment. Each field has a
+# default plus limits or choices; utility commands may override it within them.
+# The defaults are also the rest state restored after every scan, including
+# after failures. The utilities table and each field are optional: without
+# them, scans return the monochromator to 550 nm, stop the chopper motor, and
+# leave the chopper frequency unchanged, and the utility offers no such input.
+
+[utilities.monochromator.wavelength]
+# nm. Alignment wavelength and post-scan rest position.
+default = 550.0
+minimum = 300.0
+maximum = 1500.0
+
+[utilities.chopper.frequency]
+# Hz. Alignment frequency, also set after every scan. Checked against the
+# configured blade's range before anything is written.
+default = 280.0
+minimum = 20.0
+maximum = 1000.0
+
+[utilities.chopper.enabled]
+# Whether the motor runs; false stops it after every scan.
+default = false
 
 # Example only: replace both illustrative calibration files before measurement.
 # Paths are relative to this file. Every scan is mirrored beneath
@@ -286,7 +307,7 @@ minimum = 0.1
 maximum = 1200.0
 
 [experiment.settings.chopper.frequency]
-# Hz. These limits apply first; scans and chopper start also check the value
+# Hz. These limits apply first; scans and the chopper utility also check the value
 # against the configured blade's range before writing anything.
 default = 137.0
 minimum = 20.0

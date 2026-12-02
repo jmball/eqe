@@ -42,7 +42,7 @@ Mode remains explicit to distinguish virtual and hardware operation.
 
 | Resource / adapter identifier | Role | Adapter | Main configuration |
 | --- | --- | --- | --- |
-| `acton_sp2150` | `monochromator` | SP-2150 wavelength, grating, and filter control | Optional `grating_thresholds`, `filter_thresholds`, and `alignment_wavelength`, in nm |
+| `acton_sp2150` | `monochromator` | SP-2150 wavelength, grating, and filter control | Optional `grating_thresholds` and `filter_thresholds`, in nm |
 | `srs_sr830` | `lock_in_amplifier` | SR830 voltage input and timed X/Y acquisition | Optional `max_record_samples`; buffer holds 16,383 pairs per channel |
 | `rigol_dp800` | `led_drivers` | One independently controlled output per adapter | Required one-based `channel` from 1 through 3 |
 | `keithley_2400` | `current_to_voltage_converter` | DUT bias with external current-sensing shunt | Required `shunt_resistance` in ohms; `remote_sense` is an instrument setting; runtime `current_compliance` also fixes the range |
@@ -117,8 +117,8 @@ retains its driver's host argument, which is also ignored for external I/O.
 
 The MC2000B `blade`, `reference_input_mode`, and `reference_output_mode`
 properties are writable settings. Configure them in `instruments.chopper.settings`;
-scans and `chopper start` stop the motor, write them, then set the frequency and
-start it. `validate_frequency` checks a frequency against the configured blade's
+scans and starting the chopper utility stop the motor, write them, then set the
+frequency and start it. `validate_frequency` checks a frequency against the configured blade's
 range before anything is written. Python callers can assign the properties
 directly after connecting, before setting frequency or enabling the motor.
 
@@ -267,8 +267,9 @@ installation configuration.
   `blade`, `reference_input_mode`, and `reference_output_mode` properties are
   writable; assign them after connecting and before frequency or enable
   operations. The native driver enforces supported choices and restrictions.
-  The adapter does not automatically start the motor. Cleanup preserves motion
-  for alignment; set `enabled = False` explicitly to stop it.
+  The adapter does not automatically start the motor. Adapter cleanup preserves
+  motion; set `enabled = False` explicitly to stop it. Experiment cleanup
+  restores the configured chopper utility state, stopping it by default.
 
 - The Snaith device_selector checks connection during initialization without
   probing hardware presence or resetting it. Selecting a route always sends

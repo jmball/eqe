@@ -250,11 +250,14 @@ class VirtualCLITests:
             str(self.directory / "share")
         ]
 
-    def test_alignment_commands(self) -> None:
-        """Separate alignment commands connect only the requested virtual roles."""
-        self._run("chopper", "start", "--frequency", "173")
-        self._run("monochromator", "--wavelength", "550")
-        self._run("chopper", "stop")
+    def test_utility_commands(self) -> None:
+        """Utility commands connect only the requested virtual roles."""
+        started = self._run("utility", "chopper", "--frequency", "173", "--enabled")
+        assert "chopper: {'frequency': 173.0, 'enabled': True}" in started.stdout
+        moved = self._run("utility", "monochromator", "--wavelength", "600")
+        assert "monochromator: {'wavelength': 600.0}" in moved.stdout
+        stopped = self._run("utility", "chopper")
+        assert "chopper: {'frequency': 280.0, 'enabled': False}" in stopped.stdout
         assert not self.config.output_directories[0].exists()
 
     def test_silicon_and_germanium_reference_boundary(self) -> None:

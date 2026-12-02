@@ -12,8 +12,8 @@ per-channel `LEDDriver`. The [concrete hardware adapters guide](docs/concrete-ad
 covers the six optional device adapters and their installation requirements.
 
 The [EQE experiment guide](docs/eqe-experiment.md) describes named sample and
-numbered device scans, reference calibration selection, incremental TSV storage, and alignment
-commands. The hardware example is `examples/experiment_cli.py`; inspect `--help` before
+numbered device scans, reference calibration selection, mirrored TSV storage, and utility
+(alignment) commands. The hardware example is `examples/experiment_cli.py`; inspect `--help` before
 using it and adapt `examples/experiment.toml` to the installation.
 For an all-virtual production CLI demonstration, see
 `examples/virtual-experiment.toml` and the command in

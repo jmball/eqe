@@ -22,8 +22,8 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   selection/interpolation, incremental storage, and explicit scan sequencing.
   See `docs/eqe-experiment.md`.
 - `examples/experiment_cli.py` and `examples/experiment.toml` demonstrate real hardware
-  scans and alignment actions. Do not run measurement/alignment commands without
-  authorization; `--help` is hardware-free. Reference-detector CSV values in the
+  scans and utility (alignment) actions. Do not run measurement/utility commands
+  without authorization; `--help` is hardware-free. Reference-detector CSV values in the
   example are illustrative and must be replaced before measurement.
 - `examples/virtual-experiment.toml` configures all six roles without hardware.
   It uses native public virtual drivers for all six roles through the same
@@ -113,9 +113,13 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   led_drivers), each a table with a default plus limits or choices; limits stay
   beside defaults. Fixed values describing the installation (wiring, fitted
   parts, ratings) are instruments.NAME.settings, written in the order listed for
-  scans and alignment commands alike. Constructor inputs, including the
-  monochromator alignment_wavelength, are instruments.NAME.properties.
-  experiment.settings holds no fixed scalars.
+  scans and utilities alike. Constructor inputs are instruments.NAME.properties.
+  experiment.settings holds no fixed scalars. Stand-alone setup actions are
+  utilities (`eqe.experiment.utilities`), configured under the optional
+  top-level utilities.NAME.FIELD tables (default plus limits/choices; booleans
+  take only a default). Utility defaults are the single source of the post-scan
+  rest state; omitted fields fall back to 550 nm, chopper stopped, and chopper
+  frequency unchanged.
 - Example TOMLs explicitly set supported constructor inputs and experiment
   settings. Document defaults and when optional values can be omitted. Inherited
   base values are explicit settings, not library fallbacks. Do not add driver-owned
@@ -142,9 +146,10 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   that also selects the smallest range containing it; current_range is
   read-only and recorded in scan metadata. shunt_resistance is a property and
   remote_sense an instrument setting.
-- Chopper cleanup preserves motion for manual alignment. Stop it explicitly.
-  Experiment cleanup disables LEDs, zeros/opens bias, and returns the
-  monochromator to the configured alignment wavelength, including failure paths.
+- Chopper adapter/session cleanup preserves motion; stop it explicitly.
+  Experiment cleanup disables LEDs, zeros/opens bias, and restores the utility
+  rest state (monochromator wavelength, chopper frequency and motor state),
+  including failure paths.
 - Public roles use LockInAmplifier, CurrentToVoltageConverter, and LEDDriver.
   Their singular configuration names are lock_in_amplifier and
   current_to_voltage_converter; selected LED channels are in led_drivers, with
@@ -220,11 +225,11 @@ run as tests against the virtual configuration.
 
 ## Hardware and existing limitations
 
-- Do not run measurement or alignment commands against real hardware without
+- Do not run measurement or utility commands against real hardware without
   explicit authorization. Use the virtual configuration and virtual drivers for
   routine validation. The CLI's --help does not connect to hardware.
-- Preserve cleanup on failure: disable LEDs, zero/open bias, return the
-  monochromator to its alignment wavelength, and disconnect shared resources.
+- Preserve cleanup on failure: disable LEDs, zero/open bias, restore the utility
+  rest state, and disconnect shared resources.
 - `examples/integrated_jsc.py` demonstrates post-processing fractional EQE and
   spectral irradiance in W/m²/nm using SciPy Simpson integration and elementary
   charge, returning integrated current density in mA/cm².

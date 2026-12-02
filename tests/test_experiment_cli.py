@@ -2,14 +2,11 @@
 
 import contextlib
 import io
-from collections.abc import Mapping
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
-from eqe.instruments.attributes import AttributeInfo
 from examples.experiment_cli import device_argument, main, parse_arguments
 
 
@@ -114,113 +111,85 @@ class ExperimentCLITests:
                 )
             assert caught.value.code == 2
 
-    def test_chopper_uses_selected_frequency_default(self) -> None:
-        """Alignment command defaults are loaded from the overridden installation."""
-        args, _ = parse_arguments(["--config", str(self.path), "chopper", "start"])
-        assert args.frequency == 173
+    def test_utility_options_come_from_configuration(self) -> None:
+        """Utility commands list configured fields, defaults, and limits."""
+        args, _ = parse_arguments(["--config", str(self.path), "utility", "chopper"])
+        assert args.utility == "chopper"
+        assert not any(key.startswith("utility:") for key in vars(args))
+        args, _ = parse_arguments(
+            [
+                "--config",
+                str(self.path),
+                "utility",
+                "chopper",
+                "--frequency",
+                "300",
+                "--enabled",
+            ]
+        )
+        assert vars(args)["utility:frequency"] == 300.0
+        assert vars(args)["utility:enabled"] is True
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), pytest.raises(SystemExit):
+            parse_arguments(
+                ["--config", str(self.path), "utility", "monochromator", "--help"]
+            )
+        help_text = " ".join(output.getvalue().split())
+        assert "--wavelength" in help_text and "default: 550.0" in help_text
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            pytest.raises(SystemExit) as caught,
+        ):
+            parse_arguments(
+                [
+                    "--config",
+                    str(self.path),
+                    "utility",
+                    "chopper",
+                    "--frequency",
+                    "2000",
+                ]
+            )
+        assert caught.value.code == 2
 
-    def test_alignment_excludes_declared_led_roles(self) -> None:
-        """An alignment command assembles only its role despite configured LEDs."""
+    def test_unconfigured_utilities_are_not_offered(self) -> None:
+        """Without a utilities table there are no utility subcommands to run."""
+        text = self.path.read_text(encoding="utf-8")
+        start = text.index("[utilities.monochromator.wavelength]")
+        end = text.index("[experiment]")
+        self.path.write_text(text[:start] + text[end:], encoding="utf-8")
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            pytest.raises(SystemExit) as caught,
+        ):
+            parse_arguments(["--config", str(self.path), "utility", "chopper"])
+        assert caught.value.code == 2
+
+    def test_utility_connects_only_its_role(self) -> None:
+        """A utility assembles only its role despite configured LEDs."""
         with (
             patch(
                 "sys.argv",
-                ["experiment_cli.py", "--config", str(self.path), "chopper", "stop"],
+                [
+                    "experiment_cli.py",
+                    "--config",
+                    str(self.path),
+                    "utility",
+                    "chopper",
+                    "--no-enabled",
+                ],
             ),
             patch("examples.experiment_cli.build_instruments") as build,
             patch("examples.experiment_cli.InstrumentSession"),
+            patch("examples.experiment_cli.run_utility") as run,
+            contextlib.redirect_stdout(io.StringIO()),
         ):
-            build.return_value.chopper.attributes = {
-                "enabled": SimpleNamespace(writable=True)
-            }
+            run.return_value = {}
             main()
         selected = build.call_args.args[0]
         assert selected.roles == {"chopper": "chopper"}
         assert selected.led_driver_names == ()
-
-    def test_chopper_start_applies_setup_before_frequency_and_enable(self) -> None:
-        """Apply caller settings with the motor stopped before starting alignment."""
-        events: list[tuple[str, object]] = []
-
-        class RecordingChopper:
-            """Record runtime writes while exposing permissive test metadata."""
-
-            attributes = {
-                name: AttributeInfo(
-                    bool if name == "enabled" else object, writable=True
-                )
-                for name in (
-                    "enabled",
-                    "blade",
-                    "reference_input_mode",
-                    "reference_output_mode",
-                    "frequency",
-                )
-            }
-
-            def validate_frequency(
-                self,
-                frequency: object,
-                settings: Mapping[str, object] | None = None,
-            ) -> object:
-                """Record the pre-write frequency check.
-
-                Parameters
-                ----------
-                frequency : object
-                    Requested frequency in hertz.
-                settings : mapping or None, optional
-                    Setup settings the check must account for.
-
-                Returns
-                -------
-                object
-                    The unchanged frequency.
-                """
-                events.append(("validate_frequency", (frequency, dict(settings or {}))))
-                return frequency
-
-            def __setattr__(self, name: str, value: object) -> None:
-                """Record a requested property assignment.
-
-                Parameters
-                ----------
-                name : str
-                    Property being written.
-                value : object
-                    Requested setting.
-                """
-                events.append((name, value))
-                object.__setattr__(self, name, value)
-
-        with (
-            patch(
-                "sys.argv",
-                ["experiment_cli.py", "--config", str(self.path), "chopper", "start"],
-            ),
-            patch("examples.experiment_cli.build_instruments") as build,
-            patch("examples.experiment_cli.InstrumentSession"),
-        ):
-            build.return_value.chopper = RecordingChopper()
-            main()
-        assert events == [
-            (
-                "validate_frequency",
-                (
-                    173.0,
-                    {
-                        "blade": "MC1F10HP",
-                        "reference_input_mode": "internal_outer",
-                        "reference_output_mode": "inner",
-                    },
-                ),
-            ),
-            ("enabled", False),
-            ("blade", "MC1F10HP"),
-            ("reference_input_mode", "internal_outer"),
-            ("reference_output_mode", "inner"),
-            ("frequency", 173.0),
-            ("enabled", True),
-        ]
+        assert run.call_args.args[2:] == ("chopper", {"enabled": False})
 
     def _parse_scan_device(
         self,
