@@ -46,8 +46,9 @@ dev = [
     "ty==0.0.92",
     "packaging==26.3",
     "pytest==9.2.0",
-    # The test client for the FastAPI server.
-    "httpx==0.29.0",
+    # Starlette's TestClient (fastapi.testclient) prefers httpx2, Pydantic's
+    # maintained continuation of httpx; plain httpx is deprecated there.
+    "httpx2==2.17.0",
 ]
 
 [project.urls]
