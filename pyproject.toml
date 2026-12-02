@@ -71,7 +71,12 @@ target-version = "py313"
 line-length = 88
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I"]
+# S101 forbids assert outside tests: python -O removes asserts, so checks that
+# matter must raise explicitly.
+select = ["E4", "E7", "E9", "F", "I", "S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

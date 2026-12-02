@@ -22,6 +22,7 @@ from uuid import uuid4
 from ..experiment.config import (
     Device,
     ExperimentConfig,
+    ResolvedRequest,
     ScanRequest,
     check_request,
 )
@@ -279,11 +280,7 @@ class Controller:
         result.update(kind=None, references=[], unreachable={})
         if not result["ok"] or form.device is None:
             return result
-        request, _ = self._request(form)
-        resolved = check_request(
-            self.config, request, record_capacity=self.record_capacity
-        ).resolved
-        assert resolved is not None
+        request, resolved = self._resolve(form)
         status = reference_status(
             self.config, resolved.wavelengths, resolved.experiment_path, form.device
         )
@@ -296,6 +293,32 @@ class Controller:
             result["ok"] = False
             result["errors"]["request"].extend(status["errors"])
         return result
+
+    def _resolve(self, form: ScanForm) -> tuple[ScanRequest, ResolvedRequest]:
+        """Resolve a form that has already passed its check.
+
+        Parameters
+        ----------
+        form : ScanForm
+            Checked form values.
+
+        Returns
+        -------
+        tuple
+            The scan request and its resolved values.
+
+        Raises
+        ------
+        RuntimeError
+            If the form does not resolve, which its passing check rules out.
+        """
+        request, _ = self._request(form)
+        resolved = check_request(
+            self.config, request, record_capacity=self.record_capacity
+        ).resolved
+        if resolved is None:
+            raise RuntimeError("internal error: a checked scan form did not resolve")
+        return request, resolved
 
     def _request(self, form: ScanForm) -> tuple[ScanRequest, list[str]]:
         """Convert a form into a scan request.
@@ -363,11 +386,7 @@ class Controller:
         check = self.check_scan(form)
         if not check["ok"] or form.device is None:
             raise Invalid(check)
-        request, _ = self._request(form)
-        resolved = check_request(
-            self.config, request, record_capacity=self.record_capacity
-        ).resolved
-        assert resolved is not None
+        request, resolved = self._resolve(form)
         kind = (
             "reference"
             if reference_detector_for_device(self.config, form.device) is not None

@@ -210,6 +210,31 @@ def set_chopper(
         chopper.enabled = True
 
 
+def _number(value: object, name: str) -> float:
+    """Return a resolved numeric utility value as a float.
+
+    Parameters
+    ----------
+    value : object
+        Value from resolve_utility, which has already checked its type.
+    name : str
+        Field name for the error message.
+
+    Returns
+    -------
+    float
+        The value.
+
+    Raises
+    ------
+    TypeError
+        If the value is not a number, which resolve_utility prevents.
+    """
+    if isinstance(value, bool) or not isinstance(value, float | int):
+        raise TypeError(f"internal error: utility field {name} is not a number")
+    return float(value)
+
+
 def run_utility(
     instruments: Instruments,
     config: ExperimentConfig,
@@ -244,10 +269,8 @@ def run_utility(
         monochromator = instruments.monochromator
         if monochromator is None:
             raise ValueError("No monochromator role is configured")
-        wavelength = resolved["wavelength"]
-        assert isinstance(wavelength, float | int)
         resolved["wavelength"] = move_monochromator(
-            monochromator, config, float(wavelength)
+            monochromator, config, _number(resolved["wavelength"], "wavelength")
         )
         return resolved
     chopper = instruments.chopper
@@ -255,9 +278,12 @@ def run_utility(
         raise ValueError("No chopper role is configured")
     frequency = resolved.get("frequency")
     enabled = resolved.get("enabled")
-    assert frequency is None or isinstance(frequency, float | int)
-    assert enabled is None or isinstance(enabled, bool)
+    if enabled is not None and not isinstance(enabled, bool):
+        raise TypeError("internal error: utility field enabled is not a boolean")
     set_chopper(
-        chopper, config, None if frequency is None else float(frequency), enabled
+        chopper,
+        config,
+        None if frequency is None else _number(frequency, "frequency"),
+        enabled,
     )
     return resolved

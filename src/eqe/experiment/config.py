@@ -1205,8 +1205,15 @@ def check_request(
             led_currents[name] = float(current)
     if errors:
         return RequestCheck(None, tuple(errors), frozenset(inactive))
-    assert start is not None and stop is not None and step is not None
-    assert user_name is not None and experiment_id is not None
+    if (
+        start is None
+        or stop is None
+        or step is None
+        or user_name is None
+        or experiment_id is None
+    ):
+        # Each of these is None only when its check recorded an error.
+        raise RuntimeError("internal error: a valid request is missing a value")
     wavelengths = []
     current_nm, stop_nm, step_nm = (
         Decimal(str(value)) for value in (start, stop, step)
@@ -1251,5 +1258,6 @@ def resolve_request(config: ExperimentConfig, request: ScanRequest) -> ResolvedR
     check = check_request(config, request)
     if check.errors:
         raise check.errors[0][1]
-    assert check.resolved is not None
+    if check.resolved is None:
+        raise RuntimeError("internal error: a request without errors did not resolve")
     return check.resolved

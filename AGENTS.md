@@ -99,6 +99,11 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 - Use plain text in docstrings apart from the requested NumPy-style headings.
   Do not add Sphinx/reStructuredText roles, directives, or inline markup unless
   explicitly requested. Explain technical terms when they help readers use an API.
+- Do not use `assert` outside tests (Ruff S101 enforces this): `python -O`
+  removes asserts, and a bare AssertionError explains nothing. Raise an explicit
+  exception instead, such as RuntimeError("internal error: ...") for conditions
+  earlier validation already rules out, or restructure so type narrowing
+  follows from ordinary checks.
 - Always use ty for type checking and Ruff for linting and formatting. Keep
   their configuration and pinned development versions in `pyproject.toml`.
   Do not introduce alternative type checkers, linters, or formatters.

@@ -463,11 +463,16 @@ def _scan(
     lock_in_amplifier = instruments.lock_in_amplifier
     monochromator = instruments.monochromator
     current_to_voltage_converter = instruments.current_to_voltage_converter
-    assert (
-        lock_in_amplifier is not None
-        and monochromator is not None
-        and current_to_voltage_converter is not None
-    )
+    if (
+        lock_in_amplifier is None
+        or monochromator is None
+        or current_to_voltage_converter is None
+    ):
+        # run_experiment validates these roles before any scan.
+        raise RuntimeError(
+            "internal error: a scan needs a lock-in, monochromator, and current "
+            "converter"
+        )
     detector_name = reference_detector_for_device(config, device)
     is_reference = detector_name is not None
     assignments = (
@@ -476,8 +481,7 @@ def _scan(
     initial = configuration_files(
         config.source, config.configuration_text, config.resolved_configuration
     )
-    if is_reference:
-        assert detector_name is not None
+    if detector_name is not None:
         calibration = config.reference_detectors[detector_name].calibration_file
         initial["detector_eqe.csv"] = calibration.read_bytes()
         curve = parse_reference_detector_eqe(
@@ -551,7 +555,9 @@ def _scan(
         report(f"Selecting slot {device.slot} device {device.device_number}")
         _electrical_off(instruments)
         device_selector = instruments.device_selector
-        assert device_selector is not None
+        if device_selector is None:
+            # run_experiment checks for a device selector before any scan.
+            raise RuntimeError("internal error: a scan needs a device selector")
         _assign(device_selector, "selection", (device.slot, device.device_number))
 
         report("Applying instrument settings")
