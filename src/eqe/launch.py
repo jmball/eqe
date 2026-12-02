@@ -332,7 +332,10 @@ class Launcher:
                 process.wait()
         if self.server is None or self.forced:
             return 1
-        return 0 if self.server.returncode in (0, -signal.SIGINT) else 1
+        if self.server.returncode in (0, -signal.SIGINT):
+            return 0
+        say(f"The server exited with status {self.server.returncode}.")
+        return 1
 
     def run(self) -> int:
         """Start both services and supervise them until stopped.
@@ -360,15 +363,18 @@ class Launcher:
         if not wait_until_ready(
             f"{self.backend}/config", self.server, cancelled=lambda: self.stopping
         ):
-            if not self.stopping:
-                say("The server did not start; see its messages above.")
+            if self.stopping:
+                # Interrupted while starting: a clean stop is not a failure.
+                return self.shutdown()
+            say("The server did not start; see its messages above.")
             self.shutdown()
             return 1
         say("Starting the GUI...")
         self.gui = subprocess.Popen(self.gui_command(), **service_options())
         if not wait_until_ready(self.page, self.gui, cancelled=lambda: self.stopping):
-            if not self.stopping:
-                say("The GUI did not start; see its messages above.")
+            if self.stopping:
+                return self.shutdown()
+            say("The GUI did not start; see its messages above.")
             self.shutdown()
             return 1
         say(f"Ready: open {self.page} in a browser. Server: {self.backend}")

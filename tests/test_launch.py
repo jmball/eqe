@@ -112,3 +112,76 @@ def test_module_runs_as_a_program() -> None:
         check=True,
     )
     assert "--no-browser" in result.stdout
+
+
+def test_stop_during_startup_is_a_clean_exit(tmp_path, monkeypatch) -> None:
+    """Ctrl-C while waiting for a service to start ends with status 0."""
+
+    class Service:
+        """A started service that exits cleanly when interrupted."""
+
+        returncode = None
+
+        def poll(self):
+            """Report the exit status.
+
+            Returns
+            -------
+            int or None
+                None while running.
+            """
+            return self.returncode
+
+        def send_signal(self, signum):
+            """Exit cleanly on an interrupt.
+
+            Parameters
+            ----------
+            signum : int
+                Signal number.
+            """
+            self.returncode = 0
+
+        def kill(self):
+            """Exit at once."""
+            self.returncode = -9
+
+        def wait(self):
+            """Return the exit status.
+
+            Returns
+            -------
+            int
+                Exit status.
+            """
+            return self.returncode
+
+    launcher = launch.Launcher(tmp_path / "setup.toml", 0, 0, browser=False)
+    monkeypatch.setattr(launch, "port_in_use", lambda port: False)
+    monkeypatch.setattr(launch, "instruments_busy", lambda config: None)
+    monkeypatch.setattr(launch.subprocess, "Popen", lambda *a, **k: Service())
+
+    def interrupted(url, process, timeout=120.0, cancelled=lambda: False):
+        """Simulate Ctrl-C arriving while the launcher waits.
+
+        Parameters
+        ----------
+        url : str
+            Ignored.
+        process : object
+            Ignored.
+        timeout : float, optional
+            Ignored.
+        cancelled : callable, optional
+            Ignored.
+
+        Returns
+        -------
+        bool
+            False, as the wait was cancelled.
+        """
+        launcher.request_stop(2, None)
+        return False
+
+    monkeypatch.setattr(launch, "wait_until_ready", interrupted)
+    assert launcher.run() == 0
