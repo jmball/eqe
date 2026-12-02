@@ -68,6 +68,10 @@ class ExperimentCLITests:
                 "scan",
                 "--device",
                 "cell:1:A",
+                "--user-name",
+                "alice",
+                "--experiment-id",
+                "run-1",
                 "--bias",
                 "0.1",
                 "--led-probe-current",
@@ -75,6 +79,7 @@ class ExperimentCLITests:
             ]
         )
         assert config.source == self.path
+        assert (args.user_name, args.experiment_id) == ("alice", "run-1")
         assert args.bias == 0.1
         assert vars(args)["led_current:probe"] == 0.01
         assert "duration" not in vars(args)
@@ -99,6 +104,10 @@ class ExperimentCLITests:
                         "scan",
                         "--device",
                         "cell:1:A",
+                        "--user-name",
+                        "alice",
+                        "--experiment-id",
+                        "run-1",
                         option,
                         value,
                     ]
@@ -213,7 +222,13 @@ class ExperimentCLITests:
             ("enabled", True),
         ]
 
-    def _parse_scan_device(self, path: Path, device: str) -> tuple[int, str]:
+    def _parse_scan_device(
+        self,
+        path: Path,
+        device: str,
+        user_name: str = "alice",
+        experiment_id: str = "run-1",
+    ) -> tuple[int, str]:
         """Parse one scan --device value and capture the exit status and stderr.
 
         Parameters
@@ -222,6 +237,8 @@ class ExperimentCLITests:
             Configuration file to parse against.
         device : str
             Command-line --device value.
+        user_name, experiment_id : str, optional
+            Command-line name values; defaults are valid.
 
         Returns
         -------
@@ -231,26 +248,40 @@ class ExperimentCLITests:
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors):
             try:
-                parse_arguments(["--config", str(path), "scan", "--device", device])
+                parse_arguments(
+                    [
+                        "--config",
+                        str(path),
+                        "scan",
+                        "--device",
+                        device,
+                        "--user-name",
+                        user_name,
+                        "--experiment-id",
+                        experiment_id,
+                    ]
+                )
             except SystemExit as caught:
                 return int(caught.code or 0), errors.getvalue()
         return 0, errors.getvalue()
 
-    def test_device_selector_requires_slot(self) -> None:
-        """A configured selector makes SLOT required in parsing and help."""
+    def test_device_requires_slot_and_help_lists_mapping(self) -> None:
+        """SLOT is always required, and help lists the configured devices."""
         status, errors = self._parse_scan_device(self.path, "cell:1")
         assert status == 2
-        assert "needs a mounting slot" in errors
-        assert self._parse_scan_device(self.path, "cell:1:B")[0] == 0
+        assert "SAMPLE_NAME:DEVICE_NUMBER:SLOT" in errors
+        assert self._parse_scan_device(self.path, "cell:6:A")[0] == 0
         output = io.StringIO()
         with contextlib.redirect_stdout(output), pytest.raises(SystemExit):
             parse_arguments(["--config", str(self.path), "scan", "--help"])
-        assert "SAMPLE_NAME:DEVICE_NUMBER:SLOT" in output.getvalue()
         help_text = " ".join(output.getvalue().split())
-        assert "SLOT (A..Z, the mounting slot) is required" in help_text
+        assert "SAMPLE_NAME:DEVICE_NUMBER:SLOT" in help_text
+        assert "slot A: devices 1, 2, 3, 4, 5, 6" in help_text
+        assert "--user-name" in help_text
+        assert "--experiment-id" in help_text
 
-    def test_direct_wiring_rejects_slot(self) -> None:
-        """Without a selector, devices take no slot in parsing and help."""
+    def test_direct_selector_lists_mapping_without_hardware(self) -> None:
+        """A direct selector supplies slots and devices for unswitched wiring."""
         lines = self.path.read_text(encoding="utf-8").splitlines(keepends=True)
         kept = []
         skipping = False
@@ -261,20 +292,53 @@ class ExperimentCLITests:
                 )
             if not skipping:
                 kept.append(line)
+        kept.append(
+            '\n[instruments.device_selector]\ndriver = "direct"\nmode = "hardware"\n'
+            "[instruments.device_selector.properties.mapping]\nB = [1, 2]\n"
+        )
         direct = self.path.with_name("direct.toml")
         direct.write_text("".join(kept), encoding="utf-8")
-        status, errors = self._parse_scan_device(direct, "cell:1:B")
-        assert status == 2
-        assert "no device selector is configured" in errors
-        assert self._parse_scan_device(direct, "cell:1")[0] == 0
+        assert self._parse_scan_device(direct, "cell:1:B")[0] == 0
         output = io.StringIO()
         with contextlib.redirect_stdout(output), pytest.raises(SystemExit):
             parse_arguments(["--config", str(direct), "scan", "--help"])
-        assert "DEVICE_NUMBER:SLOT" not in output.getvalue()
-        assert "take no slot" in " ".join(output.getvalue().split())
+        assert "slot B: devices 1, 2" in " ".join(output.getvalue().split())
+
+    def test_selector_is_required(self) -> None:
+        """Configurations without any device selector are rejected."""
+        lines = self.path.read_text(encoding="utf-8").splitlines(keepends=True)
+        kept = []
+        skipping = False
+        for line in lines:
+            if line.startswith("["):
+                skipping = line.startswith(
+                    ("[resources.device_selector", "[instruments.device_selector")
+                )
+            if not skipping:
+                kept.append(line)
+        missing = self.path.with_name("missing.toml")
+        missing.write_text("".join(kept), encoding="utf-8")
+        status, errors = self._parse_scan_device(missing, "cell:1:A")
+        assert status == 2
+        assert "device selector is required" in errors
+
+    def test_user_and_experiment_names_are_validated(self, subtests) -> None:
+        """Unsafe user names and experiment IDs fail during parsing."""
+        for user_name, experiment_id in (
+            ("a b", "run"),
+            ("alice", "../run"),
+            (".hidden", "run"),
+            ("alice", "x" * 65),
+        ):
+            with subtests.test(user_name=user_name, experiment_id=experiment_id):
+                status, errors = self._parse_scan_device(
+                    self.path, "cell:1:A", user_name, experiment_id
+                )
+                assert status == 2
+                assert "invalid" in errors
 
     def test_device_argument_uses_name_and_one_based_number(self, subtests) -> None:
-        """Accept named devices with optional slots; reject invalid coordinates."""
+        """Accept named devices with slots; reject invalid coordinates."""
         import argparse
 
         device = device_argument("cell_1:2:A")
@@ -283,8 +347,8 @@ class ExperimentCLITests:
             "A",
             2,
         )
-        assert device_argument("cell_1:2").slot is None
         for value in (
+            "cell_1:2",
             "cell:left",
             "cell:0",
             "cell:a:A",

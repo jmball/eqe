@@ -232,6 +232,8 @@ def _scan(
     parent: Path,
     on_point: PointCallback | None,
     requested_settings: Mapping[str, object],
+    user_name: str,
+    experiment_id: str,
 ) -> ScanResult:
     """Save one device scan and restore electrical outputs and alignment wavelength.
 
@@ -248,11 +250,14 @@ def _scan(
     wavelengths : tuple of float
         Increasing requested wavelengths in nm.
     parent : pathlib.Path
-        Runtime experiment folder beneath the configured parent.
+        Experiment directory (output_directory/USER_NAME/EXPERIMENT_ID). The
+        scan is saved in a new subdirectory, and references come only from here.
     on_point : callable or None
         Called after saving each summary, with row, scan directory, and samples path.
     requested_settings : mapping
         Explicit caller overrides retained separately from resolved settings.
+    user_name, experiment_id : str
+        Validated operator name and experiment identifier recorded in metadata.
 
     Returns
     -------
@@ -269,7 +274,7 @@ def _scan(
     )
     detector_name = reference_detector_for_device(config, device)
     is_reference = detector_name is not None
-    references = {} if is_reference else select_references(config, wavelengths)
+    references = {} if is_reference else select_references(config, wavelengths, parent)
     assignments = (
         () if is_reference else reference_detector_assignments(config, wavelengths)
     )
@@ -300,13 +305,15 @@ def _scan(
         config.resolved_configuration,
     )
     metadata: dict[str, Any] = {
-        "format_version": 2,
+        "format_version": 3,
         "configuration_sources": [
             f"configuration-sources/{path.name}" for path in config.configuration_text
         ],
         "resolved_configuration_file": "configuration.resolved.json",
         "configuration_source_file": str(config.source),
         "kind": "reference" if is_reference else "eqe",
+        "user_name": user_name,
+        "experiment_id": experiment_id,
         "sample_name": device.sample_name,
         "slot": device.slot,
         "device_number": device.device_number,
@@ -337,14 +344,9 @@ def _scan(
     failures: list[BaseException] = []
     try:
         _electrical_off(instruments)
-        if instruments.device_selector is not None:
-            _assign(
-                instruments.device_selector,
-                "selection",
-                (device.slot, device.device_number),
-            )
-        elif device.slot is not None:
-            raise ValueError("A selection was requested without a device selector")
+        device_selector = instruments.device_selector
+        assert device_selector is not None
+        _assign(device_selector, "selection", (device.slot, device.device_number))
 
         # Fixed installation settings, in configured order. Outputs are off, and
         # the chopper is stopped first because its blade and reference modes
@@ -491,7 +493,9 @@ def run_experiment(
     config : ExperimentConfig
         Validated installation settings, limits, storage, and reference definitions.
     request : ScanRequest
-        Ordered device identities, runtime folder, and overrides of TOML defaults.
+        Ordered device identities, user name, experiment ID, and overrides of
+        TOML defaults. Scans are saved beneath
+        output_directory/USER_NAME/EXPERIMENT_ID.
     on_point : callable or None, optional
         Receives summary row, scan directory, and samples path after each point
         has been saved. Exceptions stop the run and trigger cleanup.
@@ -509,20 +513,13 @@ def run_experiment(
         resolved.led_currents,
         resolved.wavelengths,
     )
+    device_selector = instruments.device_selector
+    if device_selector is None:
+        raise ValueError("EQE requires a device selector; use the direct driver")
     for device in resolved.devices:
-        device.check_slot(instruments.device_selector is not None)
-    if instruments.device_selector is not None:
-        for device in resolved.devices:
-            assert device.slot is not None
-            instruments.device_selector.validate_selection(
-                (device.slot, device.device_number)
-            )
-            _setting(
-                instruments.device_selector,
-                "selection",
-                (device.slot, device.device_number),
-            )
-    parent = config.output_directory / resolved.experiment_folder
+        device_selector.validate_selection((device.slot, device.device_number))
+        _setting(device_selector, "selection", (device.slot, device.device_number))
+    parent = resolved.experiment_directory
     requested_settings = dict(request.settings)
     if (
         resolved.settings["auto_settle"]
@@ -546,6 +543,8 @@ def run_experiment(
                 parent,
                 on_point,
                 requested_settings,
+                request.user_name,
+                request.experiment_id,
             )
         )
     return tuple(results)

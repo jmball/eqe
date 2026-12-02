@@ -31,9 +31,15 @@ mode = "virtual"
 [instruments.lamp.settings]
 voltage_limit = 5
 
+[instruments.mux]
+driver = "direct"
+mode = "hardware"
+[instruments.mux.properties.mapping]
+A = [1, 2]
+B = [1, 2]
+
 [experiment]
 output_directory = "out"
-reference_measurement_directory = "out"
 
 [experiment.settings.current_to_voltage_converter.bias]
 default = 0
@@ -502,10 +508,11 @@ class ExperimentRunnerTests:
         Returns
         -------
         ScanRequest
-            Request targeting the test output folder.
+            Request for user "tester" and experiment "run".
         """
         return ScanRequest(
             tuple(devices),
+            "tester",
             "run",
             settings={} if settings is None else settings,
             led_currents={} if led_currents is None else led_currents,
@@ -686,10 +693,10 @@ class ExperimentRunnerTests:
                 selections += 1
         assert selections == 2
 
-    def test_physical_selection_without_device_selector_fails_before_storage(
+    def test_missing_device_selector_fails_before_storage(
         self,
     ) -> None:
-        """Reject a physical address when this setup has no device_selector."""
+        """Require a device selector adapter, even for direct wiring."""
         instruments = Instruments(
             {"lockin": self.lockin, "mono": self.mono, "tia": self.converter},
             {},
@@ -700,17 +707,75 @@ class ExperimentRunnerTests:
             },
             {"lamp": self.led},
         )
-        with pytest.raises(ValueError, match="no device selector is configured"):
+        with pytest.raises(ValueError, match="requires a device selector"):
             run_experiment(
                 instruments, self.config, self.request(Device("device", 1, "A"))
             )
         assert not self.config.output_directory.exists()
 
-    def test_missing_slot_with_device_selector_fails_before_storage(self) -> None:
-        """Require a mounting slot whenever a device selector routes devices."""
-        with pytest.raises(ValueError, match="needs a mounting slot"):
+    def test_dut_uses_only_references_from_its_experiment(self) -> None:
+        """A reference measured for one experiment is not used by another."""
+        self.seed_reference()
+        other = ScanRequest(
+            (Device("device", 1, "B"),),
+            "tester",
+            "other-run",
+            settings={"start_nm": 500, "stop_nm": 501, "step_nm": 1},
+        )
+        with pytest.raises(ValueError, match="no completed reference scan"):
+            run_experiment(self.instruments, self.config, other)
+        (result,) = run_experiment(
+            self.instruments,
+            self.config,
+            self.request(
+                Device("device", 1, "B"),
+                settings={"start_nm": 500, "stop_nm": 501, "step_nm": 1},
+            ),
+        )
+        assert result.rows[0]["eqe"] == 0.5
+
+    def test_interrupted_reference_is_not_used(self) -> None:
+        """A reference scan stopped partway is never selected for a DUT."""
+
+        def stop(row: Mapping[str, object], directory: Path, samples: Path) -> None:
+            """Interrupt the reference scan after its first saved point.
+
+            Parameters
+            ----------
+            row : mapping
+                Saved summary row.
+            directory, samples : pathlib.Path
+                Scan directory and raw sample file.
+            """
+            raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
             run_experiment(
-                self.instruments, self.config, self.request(Device("device", 1))
+                self.instruments,
+                self.config,
+                self.request(
+                    Device("reference_sample", 1, "A"),
+                    settings={"start_nm": 500, "stop_nm": 501, "step_nm": 1},
+                ),
+                on_point=stop,
+            )
+        (metadata,) = (self.root / "out").rglob("metadata.json")
+        assert json.loads(metadata.read_text())["status"] == "interrupted"
+        with pytest.raises(ValueError, match="no completed reference scan"):
+            run_experiment(
+                self.instruments,
+                self.config,
+                self.request(
+                    Device("device", 1, "B"),
+                    settings={"start_nm": 500, "stop_nm": 500, "step_nm": 1},
+                ),
+            )
+
+    def test_unmapped_device_fails_before_storage(self) -> None:
+        """Reject devices outside the configured mapping before any switching."""
+        with pytest.raises(ValueError, match="not in the device selector mapping"):
+            run_experiment(
+                self.instruments, self.config, self.request(Device("device", 3, "A"))
             )
         assert self.mux.events == []
         assert not self.config.output_directory.exists()
@@ -922,4 +987,7 @@ class ExperimentRunnerTests:
             assert metadata["sample_name"] == "sample"
             assert metadata["device_number"] == number
             assert metadata["slot"] == "B"
-            assert metadata["format_version"] == 2
+            assert metadata["format_version"] == 3
+            assert metadata["user_name"] == "tester"
+            assert metadata["experiment_id"] == "run"
+            assert result.directory.parent == self.root / "out" / "tester" / "run"

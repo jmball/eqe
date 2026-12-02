@@ -57,18 +57,40 @@ class ReferenceTests:
             path.write_text("wavelength_nm,eqe\n400,1.2\n500,0.8\n", encoding="utf-8")
             assert load_reference_detector_eqe(path)(450.0) == 1.0
 
-    def test_newest_incomplete_reference_is_selected_without_fallback(self) -> None:
-        """Newest metadata time wins even when the scan is marked incomplete."""
+    def test_incomplete_references_are_ignored(self, subtests) -> None:
+        """Newer interrupted, running, or unmarked scans never replace complete ones."""
+        for status in ("interrupted", "running", None):
+            with subtests.test(status=status), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                old = root / "old"
+                self._write_scan(old, "2026-01-01T00:00:00+00:00", 1.0)
+                self._write_scan(
+                    root / "new", "2026-02-01T00:00:00+00:00", 0.0, status=status
+                )
+                selected = select_references(self._config(), (450.0,), root)
+                assert selected["A"].directory == old
+
+    def test_newest_complete_reference_is_used_without_fallback(self) -> None:
+        """The newest complete scan is used even when an older one would cover."""
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            self._write_scan(
-                root / "old", "2026-01-01T00:00:00+00:00", 1.0, complete=True
-            )
-            newest = root / "new"
-            self._write_scan(newest, "2026-02-01T00:00:00+00:00", 0.0, complete=False)
-            config = self._config(root)
+            self._write_scan(root / "old", "2026-01-01T00:00:00+00:00", 1.0)
+            self._write_scan(root / "new", "2026-02-01T00:00:00+00:00", 0.0)
             with pytest.raises(ValueError, match="positive current"):
-                select_references(config, (450.0,))
+                select_references(self._config(), (450.0,), root)
+
+    def test_only_the_experiment_directory_is_searched(self) -> None:
+        """References from other experiments or users are never selected."""
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            mine = output / "alice" / "run-1"
+            self._write_scan(mine / "scan", "2026-01-01T00:00:00+00:00", 2.0)
+            for other in (output / "alice" / "run-2", output / "bob" / "run-1"):
+                self._write_scan(other / "scan", "2026-03-01T00:00:00+00:00", 9.0)
+            selected = select_references(self._config(), (450.0,), mine)
+            assert selected["A"].directory == mine / "scan"
+            with pytest.raises(ValueError, match="no completed reference scan"):
+                select_references(self._config(), (450.0,), output / "carol" / "x")
 
     def test_selection_uses_started_at_and_ignores_copied_references(self) -> None:
         """Metadata time wins over mtime, and copied scans are not candidates."""
@@ -76,8 +98,8 @@ class ReferenceTests:
             root = Path(temp)
             older = root / "old"
             newer = root / "new"
-            self._write_scan(older, "2026-01-01T00:00:00+00:00", 2.0, complete=True)
-            self._write_scan(newer, "2026-02-01T00:00:00+00:00", 4.0, complete=True)
+            self._write_scan(older, "2026-01-01T00:00:00+00:00", 2.0)
+            self._write_scan(newer, "2026-02-01T00:00:00+00:00", 4.0)
             # Force an mtime order opposite to the metadata order.
             older_meta = older / "metadata.json"
             newer_meta = newer / "metadata.json"
@@ -88,9 +110,11 @@ class ReferenceTests:
                 '{"kind": "eqe"}', encoding="utf-8"
             )
             copied = root / "dut" / "references" / "copied"
-            self._write_scan(copied, "2099-01-01T00:00:00+00:00", 0.0, complete=False)
-            config = self._config(root)
-            result = select_references(config, (450.0,))
+            self._write_scan(
+                copied, "2099-01-01T00:00:00+00:00", 0.0, status="interrupted"
+            )
+            config = self._config()
+            result = select_references(config, (450.0,), root)
             assert result["A"].directory == newer
             assert result["A"].current(450.0) == 4.0
 
@@ -99,8 +123,8 @@ class ReferenceTests:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             scan = root / "references" / "scan"
-            self._write_scan(scan, "2026-02-01T00:00:00+00:00", 2.0, complete=True)
-            selected = select_references(self._config(root), (450.0,))
+            self._write_scan(scan, "2026-02-01T00:00:00+00:00", 2.0)
+            selected = select_references(self._config(), (450.0,), root)
             assert selected["A"].directory == scan
 
     def test_reference_detector_id_maps_to_sample_device_identity(self) -> None:
@@ -112,7 +136,6 @@ class ReferenceTests:
                 scan,
                 "2026-02-01T00:00:00+00:00",
                 2.0,
-                complete=True,
                 sample_name="reference_sample",
                 device_number=1,
             )
@@ -131,18 +154,16 @@ class ReferenceTests:
                             reference_detector="ref_si",
                         ),
                     ),
-                    reference_measurement_directory=root,
                 ),
             )
             self._write_scan(
                 root / "newer-different-device",
                 "2026-03-01T00:00:00+00:00",
                 9.0,
-                complete=True,
                 sample_name="reference_sample",
                 device_number=2,
             )
-            selected = select_references(config, (450.0,))
+            selected = select_references(config, (450.0,), root)
             assert selected["ref_si"].directory == scan
 
     def test_current_and_eqe_are_interpolated_separately(self) -> None:
@@ -150,14 +171,14 @@ class ReferenceTests:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             scan = root / "scan"
-            self._write_scan(scan, "2026-02-01T00:00:00+00:00", 2.0, complete=True)
+            self._write_scan(scan, "2026-02-01T00:00:00+00:00", 2.0)
             (scan / "scan.ref.tsv").write_text(
                 "wavelength_nm\tcurrent_a\n400\t2\n500\t4\n", encoding="utf-8"
             )
             (scan / "detector_eqe.csv").write_text(
                 "wavelength_nm,eqe\n400,0.2\n500,0.8\n", encoding="utf-8"
             )
-            selected = select_references(self._config(root), (450.0,))["A"]
+            selected = select_references(self._config(), (450.0,), root)["A"]
             assert selected.current(450.0) == 3.0
             assert selected.reference_detector_eqe(450.0) == 0.5
 
@@ -165,26 +186,25 @@ class ReferenceTests:
         """Malformed newest reference metadata does not trigger fallback."""
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            self._write_scan(
-                root / "old", "2026-01-01T00:00:00+00:00", 2.0, complete=True
-            )
+            self._write_scan(root / "old", "2026-01-01T00:00:00+00:00", 2.0)
             latest = root / "latest"
             latest.mkdir()
             (latest / "metadata.json").write_text(
-                json.dumps({"kind": "reference", "sample_name": "reference_sample"}),
+                json.dumps(
+                    {
+                        "kind": "reference",
+                        "status": "complete",
+                        "sample_name": "reference_sample",
+                    }
+                ),
                 encoding="utf-8",
             )
             with pytest.raises(ValueError, match="malformed reference metadata"):
-                select_references(self._config(root), (450.0,))
+                select_references(self._config(), (450.0,), root)
 
     @staticmethod
-    def _config(root: Path) -> ExperimentConfig:
+    def _config() -> ExperimentConfig:
         """Create a minimal reference-selection configuration.
-
-        Parameters
-        ----------
-        root : pathlib.Path
-            Directory containing reference scan fixtures.
 
         Returns
         -------
@@ -206,7 +226,6 @@ class ReferenceTests:
                         reference_detector="A",
                     ),
                 ),
-                reference_measurement_directory=root,
             ),
         )
 
@@ -216,7 +235,7 @@ class ReferenceTests:
         started_at: str,
         current: float,
         *,
-        complete: bool,
+        status: str | None = "complete",
         sample_name: str = "reference_sample",
         device_number: int = 1,
     ) -> None:
@@ -230,8 +249,8 @@ class ReferenceTests:
             Timezone-aware ISO timestamp stored in metadata.
         current : float
             Current in amperes written at 450 nm.
-        complete : bool
-            Completion marker stored in metadata.
+        status : str or None, optional
+            Scan status stored in metadata; default "complete". None omits it.
         sample_name : str, optional
             Sample identity stored in metadata.
         device_number : int, optional
@@ -244,10 +263,11 @@ class ReferenceTests:
             "device_number": device_number,
             "slot": "A",
             "started_at": started_at,
-            "complete": complete,
             "summary_file": "scan.ref.tsv",
             "calibration_file": "detector_eqe.csv",
         }
+        if status is not None:
+            metadata["status"] = status
         (directory / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
         (directory / "scan.ref.tsv").write_text(
             f"wavelength_nm\tcurrent_a\n450\t{current}\n", encoding="utf-8"

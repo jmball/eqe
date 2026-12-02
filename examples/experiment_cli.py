@@ -18,78 +18,77 @@ from eqe.experiment import (
     load_experiment_config,
     run_experiment,
 )
-from eqe.experiment.config import ExperimentConfig, Setting, resolve_request
-from eqe.experiment.storage import timestamp
+from eqe.experiment.config import (
+    ExperimentConfig,
+    Setting,
+    resolve_request,
+    validate_name,
+)
 from eqe.instruments import InstrumentSession, build_instruments
 from eqe.instruments.settings import apply_settings, validate_settings
 
 
 def device_argument(text: str) -> Device:
-    """Parse a device identity and optional mounting slot.
+    """Parse a device identity and its mounting slot.
 
     Parameters
     ----------
     text : str
-        SAMPLE_NAME:DEVICE_NUMBER for direct wiring, or append :SLOT for a
-        selector. Device numbers start at one; slot letters are A..Z.
+        SAMPLE_NAME:DEVICE_NUMBER:SLOT. Device numbers start at one; slot letters
+        are A..Z. Every installation has a device selector mapping (directly
+        wired installations use the direct selector), so the slot is required.
 
     Returns
     -------
     Device
-        One numbered device on a named sample, with its optional mounting slot.
+        One numbered device on a named sample, with its mounting slot.
     """
     parts = text.split(":")
-    if len(parts) in (2, 3) and parts[0]:
+    if len(parts) == 3 and parts[0]:
         try:
             device_number = int(parts[1])
         except ValueError:
             pass
         else:
-            slot = parts[2] if len(parts) == 3 else None
-            if device_number > 0 and (
-                slot is None or len(slot) == 1 and "A" <= slot <= "Z"
-            ):
+            slot = parts[2]
+            if device_number > 0 and len(slot) == 1 and "A" <= slot <= "Z":
                 return Device(parts[0], device_number, slot)
     raise argparse.ArgumentTypeError(
-        "expected SAMPLE_NAME:DEVICE_NUMBER[:SLOT] (e.g. sample_1:2:A)"
+        "expected SAMPLE_NAME:DEVICE_NUMBER:SLOT (e.g. sample_1:2:A)"
     )
 
 
-def device_option(has_device_selector: bool) -> Callable[[str], Device]:
-    """Create a --device converter that applies the configured slot rule.
+def name_argument(field_name: str) -> Callable[[str], str]:
+    """Create a converter for a name used as a saved path component.
 
     Parameters
     ----------
-    has_device_selector : bool
-        Whether the configuration routes devices through a device selector.
-        Slots are then required; otherwise they are rejected.
+    field_name : str
+        Field label used in error messages.
 
     Returns
     -------
     callable
-        Converter raising argparse.ArgumentTypeError for malformed devices or a
-        slot that does not match the configured wiring.
+        Converter raising argparse.ArgumentTypeError for invalid names.
     """
 
-    def convert(text: str) -> Device:
-        """Parse one device and check its slot against the configuration.
+    def convert(text: str) -> str:
+        """Validate one name argument.
 
         Parameters
         ----------
         text : str
-            Command-line device value.
+            Command-line value.
 
         Returns
         -------
-        Device
-            Parsed device whose slot matches the configured wiring.
+        str
+            Validated name.
         """
-        device = device_argument(text)
         try:
-            device.check_slot(has_device_selector)
+            return validate_name(text, field_name)
         except ValueError as error:
             raise argparse.ArgumentTypeError(str(error)) from error
-        return device
 
     return convert
 
@@ -186,30 +185,37 @@ def parser(config: ExperimentConfig) -> argparse.ArgumentParser:
         "scan",
         help="Scan numbered devices on named samples, including reference devices",
     )
-    has_device_selector = "device_selector" in config.system.roles
+    available = "; ".join(
+        f"slot {slot}: devices {', '.join(map(str, numbers))}"
+        for slot, numbers in config.device_slots.items()
+    )
     scan.add_argument(
         "--device",
         dest="devices",
         action="append",
         required=True,
-        type=device_option(has_device_selector),
-        metavar=(
-            "SAMPLE_NAME:DEVICE_NUMBER:SLOT"
-            if has_device_selector
-            else "SAMPLE_NAME:DEVICE_NUMBER"
-        ),
+        type=device_argument,
+        metavar="SAMPLE_NAME:DEVICE_NUMBER:SLOT",
         help=(
-            "Device to scan, in order; repeat for more devices. This configuration "
-            + (
-                "routes devices through a device selector, so SLOT (A..Z, the "
-                "mounting slot) is required."
-                if has_device_selector
-                else "has no device selector, so devices are wired directly and "
-                "take no slot."
-            )
+            "Device to scan, in order; repeat for more devices. SLOT is the "
+            f"mounting slot A..Z. Configured: {available}."
         ),
     )
-    scan.add_argument("--experiment-folder", default=None)
+    scan.add_argument(
+        "--user-name",
+        required=True,
+        type=name_argument("user_name"),
+        help="Operator name; scans are saved under OUTPUT/USER_NAME/EXPERIMENT_ID",
+    )
+    scan.add_argument(
+        "--experiment-id",
+        required=True,
+        type=name_argument("experiment_id"),
+        help=(
+            "Experiment identifier; EQE scans use references measured in the "
+            "same user/experiment directory"
+        ),
+    )
     for name, setting in config.limits.items():
         option = "--" + name.replace("_", "-")
         if isinstance(setting.default, bool):
@@ -349,7 +355,7 @@ def main() -> None:
             except argparse.ArgumentTypeError as error:
                 argument_parser.error(str(error))
         request = ScanRequest(
-            tuple(devices), args.experiment_folder or timestamp(), settings, currents
+            tuple(devices), args.user_name, args.experiment_id, settings, currents
         )
         try:
             resolve_request(config, request)

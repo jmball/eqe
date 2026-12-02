@@ -382,7 +382,7 @@ def _infer_roles(
             role = "current_to_voltage_converter"
         elif driver in {"thorlabs_mc2000b", "virtual_thorlabs_mc2000b"}:
             role = "chopper"
-        elif driver in {"snaith_mux", "virtual_snaith_mux"}:
+        elif driver in {"snaith_mux", "virtual_snaith_mux", "direct"}:
             role = "device_selector"
         else:
             raise ValueError(

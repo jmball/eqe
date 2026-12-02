@@ -12,7 +12,8 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   are optional external dependencies. See `docs/instruments.md`.
 - `src/eqe/instruments/adapters/` contains optional concrete adapters for the
   Acton SP-2150, SRS SR830, Rigol DP800, Keithley 2400 with external shunt,
-  Thorlabs MC2000B, and Snaith multiplexer. See
+  Thorlabs MC2000B, and Snaith multiplexer, plus the resource-free `direct`
+  device selector. See
   `docs/concrete-adapters.md` and `examples/experiment.toml`; install
   their driver packages with the `hardware` extra.
 - `src/eqe/__init__.py` obtains the installed version
@@ -30,7 +31,8 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   Virtual roles are uncoupled and selected through the ordinary role factories.
   CLI integration tests run this configuration and inspect its saved data;
   generated demonstration files under `examples/virtual-measurements/` are ignored.
-  The example includes illustrative Si and Ge calibration CSVs and a third mux route.
+  The example includes illustrative Si and Ge calibration CSVs (reference samples
+  ref_si and ref_ge, each device 1) and a slot-A mux mapping for devices 1-6.
 - `pyproject.toml` defines all package metadata, dependencies, the `src` layout,
   and the setuptools build backend. The package requires Python >=3.13.
 - `examples/experiment.toml` and `examples/virtual-experiment.toml` are the only
@@ -120,9 +122,15 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   protocol fields or virtual-only construction fields to physical resources.
 - DeviceSelector selection is a (slot, device_number) tuple with an uppercase
   mounting slot A..Z and a positive one-based device number. Runtime Device
-  objects carry a sample name, device number, and optional slot; concrete adapters
+  objects carry a sample name, device number, and required slot; concrete adapters
   map selections to physical mux connections. Sample identity and mount slot are
-  independent.
+  independent. Experiment configurations always have a device selector whose
+  mapping lists available slots/devices; directly wired installations use the
+  resource-free `direct` driver (a no-op selector).
+- Sample names, user names, and experiment IDs are path components validated by
+  `validate_name` ([A-Za-z0-9._-], 1-64 characters, not starting with ".").
+  Scans are saved under output_directory/USER_NAME/EXPERIMENT_ID, and EQE scans
+  use only completed reference scans from that same experiment directory.
 - The Keithley current range must stay fixed: autoranging near a range
   boundary disturbs the lock-in reading. The adapter turns autoranging off and
   compliance range synchronization on in initialize() and verifies both.

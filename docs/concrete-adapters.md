@@ -58,8 +58,9 @@ machine-specific module path in configuration.
 The Snaith multiplexer uses a different resource schema: `host`, optional
 `port` (default 23), `timeout` (default 5 seconds), and
 `max_response_bytes` (default 2048). It does not use VISA. `virtual_snaith_mux`
-selects the hardware-free resource, whose available slots default to A. Set `slots = ["A", "B"]` on the virtual
-resource to use both slots in the example.
+selects the hardware-free resource, whose available slots default to A, which
+covers the example mapping. List more slots, such as `slots = ["A", "B"]`, on
+the virtual resource when the mapping uses them.
 The `device_selector` role supports both hardware and virtual modes. The resource
 contains connection settings and, for virtual resources, the supported slot
 inventory. Configure each instrument's `properties.mapping` from mounting slots
@@ -73,9 +74,18 @@ The experiment configurations select the device_selector role and include an
 illustrative mapping from mounting slot and device number to native mux slot and
 pixel. Replace the placeholder hostname with the instrument address. A sample
 name identifies the physical specimen; device_number identifies a numbered unit
-on that specimen; slot identifies the specimen's mounting location. With a
-device selector the slot is required, so the CLI form is
-`--device SAMPLE_NAME:DEVICE_NUMBER:SLOT`; directly wired devices omit it. See
+on that specimen; slot identifies the specimen's mounting location. Every
+experiment configuration has a device selector, so the slot is always required
+and the CLI form is `--device SAMPLE_NAME:DEVICE_NUMBER:SLOT`.
+
+### Direct selector
+
+For directly wired devices without a multiplexer, the built-in `direct` driver
+provides the `device_selector` role without a resource or native driver. Its
+`properties.mapping` lists device numbers per mounting slot, such as
+`A = [1, 2, 3, 4, 5, 6]`. Selecting a device checks it against the mapping and
+records it in memory; nothing is switched, so the operator must wire the
+selected device. See
 [the experiment guide](eqe-experiment.md#samples-devices-and-slots).
 
 ## Virtual resources

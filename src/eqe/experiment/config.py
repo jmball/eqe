@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -12,6 +13,10 @@ from types import MappingProxyType
 
 from eqe.configuration import load_toml
 from eqe.instruments.config import SystemConfig, parse_config
+
+# Names that become path components: sample names, user names, and experiment
+# IDs. Portable across operating systems, without spaces or hidden names.
+_NAME_PATTERN = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}")
 
 
 @dataclass(frozen=True)
@@ -96,8 +101,10 @@ class ExperimentConfig:
         Instrument resources, instruments, and role selections.
     source : pathlib.Path
         Resolved source TOML file path.
-    output_directory, reference_measurement_directory : pathlib.Path
-        Resolved output and recorded-reference parent directories.
+    output_directory : pathlib.Path
+        Resolved parent directory for all saved data. Scans are saved beneath
+        output_directory/USER_NAME/EXPERIMENT_ID, and EQE scans use reference
+        scans only from their own experiment directory.
     reference_detectors : Mapping[str, ReferenceDetector]
         Named detector calibration files.
     intervals : tuple of ReferenceInterval
@@ -107,6 +114,9 @@ class ExperimentConfig:
         current_compliance in amperes.
     led_drivers : Mapping[str, LEDDriverSettings]
         LED runtime current settings by instrument name.
+    device_slots : Mapping[str, tuple of int]
+        Mounting-slot keys and the device numbers available in each, from the
+        required device selector's mapping, in configured slot order.
     resolved_configuration : Mapping[str, object], optional
         Snapshot of the merged TOML data used for this run.
     configuration_text : Mapping[Path, str], optional
@@ -122,11 +132,11 @@ class ExperimentConfig:
     system: SystemConfig
     source: Path
     output_directory: Path
-    reference_measurement_directory: Path
     reference_detectors: Mapping[str, ReferenceDetector]
     intervals: tuple[ReferenceInterval, ...]
     limits: Mapping[str, Setting]
     led_drivers: Mapping[str, LEDDriverSettings]
+    device_slots: Mapping[str, tuple[int, ...]]
     resolved_configuration: Mapping[str, object] = field(default_factory=dict)
     configuration_text: Mapping[Path, str] = field(default_factory=dict)
 
@@ -159,13 +169,14 @@ class Device:
         Physical sample name, shared by all devices on that sample.
     device_number : int
         One-based number relative to that sample.
-    slot : str or None, optional
-        Mounting slot A..Z for a device selector, or None for direct wiring.
+    slot : str
+        Mounting slot A..Z. Every installation has a device selector mapping,
+        including directly wired ones, so every device names its slot.
     """
 
     sample_name: str
     device_number: int
-    slot: str | None = None
+    slot: str
 
     @property
     def identity(self) -> tuple[str, int]:
@@ -189,35 +200,6 @@ class Device:
         """
         return f"{self.sample_name}_device_{self.device_number}"
 
-    def check_slot(self, has_device_selector: bool) -> None:
-        """Require a mounting slot exactly when a device selector routes devices.
-
-        A device selector maps (slot, device_number) to a physical connection, so
-        it needs the slot. Without a selector the device is wired directly and a
-        slot would be ignored, so one is rejected rather than silently dropped.
-
-        Parameters
-        ----------
-        has_device_selector : bool
-            Whether a device_selector role routes this measurement.
-
-        Raises
-        ------
-        ValueError
-            If the slot is missing with a selector, or supplied without one.
-        """
-        sample = f"{self.sample_name}:{self.device_number}"
-        if has_device_selector and self.slot is None:
-            raise ValueError(
-                f"device {sample} needs a mounting slot (SAMPLE_NAME:"
-                "DEVICE_NUMBER:SLOT) because a device selector is configured"
-            )
-        if not has_device_selector and self.slot is not None:
-            raise ValueError(
-                f"device {sample}:{self.slot} has a slot, but no device selector "
-                "is configured; directly wired devices take no slot"
-            )
-
 
 @dataclass(frozen=True)
 class ScanRequest:
@@ -227,8 +209,12 @@ class ScanRequest:
     ----------
     devices : tuple of Device
         Devices in scan order.
-    experiment_folder : str
-        Relative output folder beneath the configured output directory.
+    user_name : str
+        Operator name. Recorded in metadata and used as the first output path
+        component beneath the configured output directory.
+    experiment_id : str
+        Experiment identifier beneath the user's directory. EQE scans use only
+        reference scans saved in the same user/experiment directory.
     settings : Mapping[str, object], optional
         Runtime setting overrides; omitted values use configuration defaults.
     led_currents : Mapping[str, float], optional
@@ -236,7 +222,8 @@ class ScanRequest:
     """
 
     devices: tuple[Device, ...]
-    experiment_folder: str
+    user_name: str
+    experiment_id: str
     settings: Mapping[str, object] = field(default_factory=dict)
     led_currents: Mapping[str, float] = field(default_factory=dict)
 
@@ -249,8 +236,9 @@ class ResolvedRequest:
     ----------
     devices : tuple of Device
         Validated ordered devices.
-    experiment_folder : pathlib.Path
-        Resolved output path contained by the configured output directory.
+    experiment_directory : pathlib.Path
+        Resolved output_directory/USER_NAME/EXPERIMENT_ID path. Each scan is
+        saved in its own subdirectory, and references are found only here.
     settings : Mapping[str, float, int, or bool]
         Resolved runtime setting values.
     led_currents : Mapping[str, float]
@@ -260,10 +248,47 @@ class ResolvedRequest:
     """
 
     devices: tuple[Device, ...]
-    experiment_folder: Path
+    experiment_directory: Path
     settings: Mapping[str, float | int | bool | None]
     led_currents: Mapping[str, float]
     wavelengths: tuple[float, ...]
+
+
+def validate_name(value: object, field_name: str = "name") -> str:
+    """Validate a name used as a saved path component.
+
+    Sample names, user names, and experiment IDs all become directory or file
+    name components. They must be 1 to 64 characters from A-Z, a-z, 0-9, ".",
+    "_", and "-", and must not start with ".". This set is portable across
+    operating systems and excludes spaces, separators, and hidden names.
+
+    Parameters
+    ----------
+    value : object
+        Requested name.
+    field_name : str, optional
+        Field label included in errors.
+
+    Returns
+    -------
+    str
+        The validated name, unchanged.
+
+    Raises
+    ------
+    TypeError
+        If value is not a string.
+    ValueError
+        If value is empty, too long, starts with ".", or has other characters.
+    """
+    if not isinstance(value, str):
+        raise TypeError(f"{field_name} must be a string")
+    if _NAME_PATTERN.fullmatch(value) is None:
+        raise ValueError(
+            f"invalid {field_name} {value!r}: use 1-64 characters from A-Z, a-z, "
+            "0-9, '.', '_', and '-', not starting with '.'"
+        )
+    return value
 
 
 def _sample_name(value: object) -> str:
@@ -277,18 +302,9 @@ def _sample_name(value: object) -> str:
     Returns
     -------
     str
-        Nonempty safe filename component.
+        Validated sample name; see validate_name for the allowed characters.
     """
-    if not isinstance(value, str):
-        raise TypeError("sample_name must be a string")
-    if (
-        not value
-        or value in {".", ".."}
-        or any(c in value for c in "/\\")
-        or any(ord(c) < 32 for c in value)
-    ):
-        raise ValueError(f"unsafe sample name {value!r}")
-    return value
+    return validate_name(value, "sample_name")
 
 
 def _device_number(value: object) -> int:
@@ -480,6 +496,67 @@ def _validate_value(setting: Setting, value: object, name: str) -> float | int |
     return normalized
 
 
+def _device_slots(system: SystemConfig) -> Mapping[str, tuple[int, ...]]:
+    """Read available mounting slots and device numbers from the selector mapping.
+
+    Every experiment installation needs a device selector. Directly wired
+    installations use the resource-free "direct" selector, whose mapping lists
+    device numbers per slot; switching selectors map each device number to a
+    physical route. Only slot keys and device numbers are read here; adapters
+    validate their own route formats when constructed.
+
+    Parameters
+    ----------
+    system : SystemConfig
+        Parsed instruments and derived roles.
+
+    Returns
+    -------
+    Mapping[str, tuple of int]
+        Slot keys, in configured order, to sorted device numbers.
+
+    Raises
+    ------
+    ValueError
+        If no device selector is configured or its mapping is invalid.
+    TypeError
+        If the mapping has the wrong structure.
+    """
+    name = system.roles.get("device_selector")
+    if name is None:
+        raise ValueError(
+            'a device selector is required; use driver = "direct" with a '
+            "mapping of slots to device numbers for directly wired devices"
+        )
+    mapping = _table(
+        system.instruments[name].properties.get("mapping"),
+        f"instruments.{name}.properties.mapping",
+    )
+    slots: dict[str, tuple[int, ...]] = {}
+    for slot, devices in mapping.items():
+        if len(slot) != 1 or not "A" <= slot <= "Z":
+            raise ValueError("device selector slot keys must be uppercase A..Z")
+        if isinstance(devices, Mapping):
+            raw: list[object] = list(devices)
+        elif isinstance(devices, list | tuple):
+            raw = list(devices)
+        else:
+            raise TypeError(
+                f"device selector mapping slot {slot} must be a table or array"
+            )
+        numbers: set[int] = set()
+        for number in raw:
+            if isinstance(number, str) and number.isdecimal():
+                number = int(number)
+            numbers.add(_device_number(number))
+        if not numbers:
+            raise ValueError(f"device selector mapping slot {slot} has no devices")
+        slots[slot] = tuple(sorted(numbers))
+    if not slots:
+        raise ValueError("device selector mapping must contain at least one slot")
+    return MappingProxyType(slots)
+
+
 def load_experiment_config(path: str | Path) -> ExperimentConfig:
     """Resolve TOML inheritance and validate experiment and instrument settings.
 
@@ -502,7 +579,6 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
     system = parse_config(system_data)
     allowed = {
         "output_directory",
-        "reference_measurement_directory",
         "reference_detectors",
         "intervals",
         "settings",
@@ -514,11 +590,7 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
     output = _path(
         source.parent, exp.get("output_directory"), "experiment.output_directory"
     )
-    refdir = _path(
-        source.parent,
-        exp.get("reference_measurement_directory"),
-        "experiment.reference_measurement_directory",
-    )
+    device_slots = _device_slots(system)
     reference_detectors: dict[str, ReferenceDetector] = {}
     for name, value in _table(
         exp.get("reference_detectors", {}), "experiment.reference_detectors"
@@ -686,11 +758,11 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
         system,
         source,
         output,
-        refdir,
         MappingProxyType(reference_detectors),
         tuple(intervals),
         MappingProxyType(limits),
         MappingProxyType(led_drivers),
+        device_slots,
         MappingProxyType(deepcopy(loaded.data)),
         MappingProxyType(dict(loaded.source_text)),
     )
@@ -704,7 +776,7 @@ def resolve_request(config: ExperimentConfig, request: ScanRequest) -> ResolvedR
     config : ExperimentConfig
         Validated installation configuration.
     request : ScanRequest
-        Ordered devices, output folder, and runtime overrides.
+        Ordered devices, user name, experiment ID, and runtime overrides.
 
     Returns
     -------
@@ -721,17 +793,26 @@ def resolve_request(config: ExperimentConfig, request: ScanRequest) -> ResolvedR
     if not request.devices:
         raise ValueError("request must include at least one device")
     identities: set[tuple[str, int]] = set()
-    sample_slots: dict[str, str | None] = {}
+    sample_slots: dict[str, str] = {}
     occupants: dict[str, str] = {}
     for device in request.devices:
         _sample_name(device.sample_name)
         _device_number(device.device_number)
-        if device.slot is not None and (
+        if (
             not isinstance(device.slot, str)
             or len(device.slot) != 1
             or not "A" <= device.slot <= "Z"
         ):
             raise ValueError("slot must be an uppercase letter A..Z")
+        if device.device_number not in config.device_slots.get(device.slot, ()):
+            available = ", ".join(
+                f"{slot}: {', '.join(map(str, numbers))}"
+                for slot, numbers in config.device_slots.items()
+            )
+            raise ValueError(
+                f"slot {device.slot} device {device.device_number} is not in the "
+                f"device selector mapping ({available})"
+            )
         if device.identity in identities:
             raise ValueError(f"duplicate device {device.identity!r}")
         identities.add(device.identity)
@@ -743,19 +824,15 @@ def resolve_request(config: ExperimentConfig, request: ScanRequest) -> ResolvedR
                 f"sample {device.sample_name!r} must occupy one slot per run"
             )
         sample_slots[device.sample_name] = device.slot
-        if device.slot is not None:
-            occupant = occupants.setdefault(device.slot, device.sample_name)
-            if occupant != device.sample_name:
-                raise ValueError(
-                    f"slot {device.slot} cannot contain samples {occupant!r} and {device.sample_name!r} in one run"
-                )
-    folder = Path(request.experiment_folder)
-    if folder.is_absolute():
-        raise ValueError("experiment_folder must be relative")
-    base = config.output_directory.resolve()
-    resolved = (base / folder).resolve()
-    if not resolved.is_relative_to(base):
-        raise ValueError("experiment_folder escapes output_directory")
+        occupant = occupants.setdefault(device.slot, device.sample_name)
+        if occupant != device.sample_name:
+            raise ValueError(
+                f"slot {device.slot} cannot contain samples {occupant!r} and {device.sample_name!r} in one run"
+            )
+    user_name = validate_name(request.user_name, "user_name")
+    experiment_id = validate_name(request.experiment_id, "experiment_id")
+    # Validated names contain no separators and cannot be "." or "..".
+    resolved = config.output_directory / user_name / experiment_id
     values: dict[str, float | int | bool | None] = {}
     overrides = dict(request.settings)
     if overrides.keys() - config.limits.keys():

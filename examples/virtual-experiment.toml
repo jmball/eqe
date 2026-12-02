@@ -35,9 +35,8 @@ driver = "virtual_snaith_mux"
 [resources.device_selector.properties]
 host = "virtual-device_selector"
 # Simulated controller inventory (native default ["A"]), independent of the
-# mounting-slot/device mapping. Both slots used by the inherited mapping exist.
-# Because a device selector is configured, every --device needs its slot.
-slots = ["A", "B"]
+# mounting-slot/device mapping. The inherited mapping uses only slot A.
+slots = ["A"]
 
 # Keep each mode explicit so this file remains a safe hardware-free example.
 [instruments.monochromator]
@@ -66,4 +65,3 @@ mode = "virtual"
 
 [experiment]
 output_directory = "virtual-measurements"
-reference_measurement_directory = "virtual-measurements"

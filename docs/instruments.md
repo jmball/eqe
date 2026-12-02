@@ -35,6 +35,9 @@ rejected. Experiment configuration loading also supports the single-base
 DeviceSelector selections use mounting slot letters A through Z and positive,
 one-based device numbers; explicit instrument mappings connect those identifiers
 to physical wiring. Device sample names identify specimens independently of slots.
+Experiment configurations require a device selector; the resource-free `direct`
+driver serves directly wired installations by checking selections against its
+mapping without switching anything.
 
 ```toml
 [resources.controller]

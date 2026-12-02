@@ -47,8 +47,8 @@ A configuration file has three parts:
     reference wiring, the fitted chopper blade, or an LED's voltage and
     protection limits. They are written after connecting, in the order listed,
     for scans and for the alignment commands.
-- `experiment`: the procedure: output folders, reference detectors, wavelength
-  intervals, and `experiment.settings`.
+- `experiment`: the procedure: the output directory, reference detectors,
+  wavelength intervals, and `experiment.settings`.
 
 `experiment.settings` holds only runtime settings, grouped by role. Each is a
 table with a `default` and `minimum`, `maximum`, or `choices`, and callers may
@@ -82,14 +82,30 @@ A `Device` has three parts:
 - `device_number`: a one-based numbered unit on that specimen.
 - `slot`: the mounting slot (an uppercase letter A..Z) where the specimen sits.
 
-**The slot is required exactly when a device selector is configured, and
-rejected otherwise.** A device selector, such as the Snaith multiplexer, maps
-`(slot, device_number)` to a physical connection through its configured
-`mapping`. Without one, the device is wired directly and has no slot. There is
-no default slot. `Device.check_slot()` implements this rule, and both the
-experiment and the CLI use it.
+**Every configuration has a device selector, and every device names its slot.**
+The selector's `mapping` lists the slots and the device numbers available in
+each; `ExperimentConfig.device_slots` exposes them, and devices outside the
+mapping are rejected before any instrument is used. A switching selector, such
+as the Snaith multiplexer, maps each `(slot, device_number)` to a physical
+connection. For directly wired devices without a multiplexer, use the
+resource-free `direct` selector. It only checks selections against its mapping,
+which lists device numbers per slot:
 
-Within one run, a sample occupies one slot and a slot holds one sample.
+```toml
+[instruments.device_selector]
+driver = "direct"
+mode = "hardware"
+[instruments.device_selector.properties.mapping]
+A = [1, 2, 3, 4, 5, 6]
+```
+
+Within one run, a sample occupies one slot and a slot holds one sample. With
+the single-slot example mapping, a reference and a DUT are therefore measured in
+separate runs with the same user name and experiment ID.
+
+Sample names, user names, and experiment IDs become folder and file names. Each
+must be 1 to 64 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, and `-`, and must
+not start with `.`. `eqe.experiment.config.validate_name()` applies this rule.
 
 ## Running scans from the command line
 
@@ -105,16 +121,19 @@ uv run python examples/experiment_cli.py --config examples/virtual-experiment.to
 A virtual scan of a reference and then a DUT:
 
 ```sh
-uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml scan --experiment-folder demo --device reference_sample:1:A --device sample:2:B
+uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml scan --user-name demo --experiment-id first --device ref_si:1:A
+uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml scan --user-name demo --experiment-id first --device sample:2:A
 ```
 
-This writes results beneath `examples/virtual-measurements/demo/`. Alignment
-commands connect only the role they control:
+This writes results beneath `examples/virtual-measurements/demo/first/`. The
+DUT scan uses the reference measured just before it in the same experiment.
+Alignment commands connect only the role they control:
 
 ```sh
 uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml chopper start --frequency 137
 uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml monochromator --wavelength 550
-uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml scan --experiment-folder demo/custom --device reference_sample:1:A --device sample:2:B --start-nm 500 --stop-nm 510 --step-nm 5 --duration 0 --led-bias_light-current 0.01
+uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml scan --user-name demo --experiment-id custom --device ref_si:1:A --start-nm 500 --stop-nm 510 --step-nm 5 --duration 0
+uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml scan --user-name demo --experiment-id custom --device sample:2:A --start-nm 500 --stop-nm 510 --step-nm 5 --duration 0 --led-bias_light-current 0.01
 uv run python examples/experiment_cli.py --config examples/virtual-experiment.toml chopper stop
 ```
 
@@ -122,14 +141,14 @@ For a physical setup, use your adapted configuration in place of
 `examples/virtual-experiment.toml`. Every command in this section runs as a test
 against the virtual configuration, so it stays valid.
 
-`--device` takes `SAMPLE_NAME:DEVICE_NUMBER:SLOT` when a device selector is
-configured, and `SAMPLE_NAME:DEVICE_NUMBER` otherwise. Each runtime setting has
-an option such as `--start-nm`, and each LED has `--led-NAME-current`
-(`--led NAME:CURRENT_A` also works). Omitted options use the configuration
-defaults. Only options you pass are recorded as overrides. Use `--duration 0`
-for one X/Y pair. Use `--no-auto-settle --settling-time-constants 0` to skip
-settling. Omit `--experiment-folder` to use a UTC timestamp. The folder must be
-relative and stay inside the output directory.
+`--device` takes `SAMPLE_NAME:DEVICE_NUMBER:SLOT`; `scan --help` lists the
+configured slots and devices. `--user-name` and `--experiment-id` are required
+and choose the output folder `OUTPUT/USER_NAME/EXPERIMENT_ID/`. Each runtime
+setting has an option such as `--start-nm`, and each LED has
+`--led-NAME-current` (`--led NAME:CURRENT_A` also works). Omitted options use
+the configuration defaults. Only options you pass are recorded as overrides. Use
+`--duration 0` for one X/Y pair. Use `--no-auto-settle
+--settling-time-constants 0` to skip settling.
 
 ## Python callers
 
@@ -145,8 +164,9 @@ from eqe.instruments import InstrumentSession, build_instruments
 config = load_experiment_config("setup.toml")
 instruments = build_instruments(config.system, led_driver_names=config.led_drivers)
 request = ScanRequest(
-    devices=(Device("reference_sample", 1, "A"), Device("cell_a", 3, "B")),
-    experiment_folder="alice/experiment_a",
+    devices=(Device("ref_si", 1, "A"), Device("cell_a", 3, "A")),
+    user_name="alice",
+    experiment_id="experiment_a",
     settings={"start_nm": 400, "stop_nm": 700, "step_nm": 10, "duration": 2},
     led_currents={"bias_light": 0.01},
 )
@@ -185,7 +205,8 @@ errors are raised together.
 
 Wavelengths run from start to stop in positive steps. Stop is included only when
 reached exactly. Every device in an invocation uses the same settings. For
-per-sample conditions, run separate invocations into the same experiment folder.
+per-sample conditions, run separate invocations with the same user name and
+experiment ID.
 
 ## References and calibration
 
@@ -205,13 +226,17 @@ Before each DUT scan:
 - **Detector choice:** if one interval covers the whole scan, its detector is
   used throughout. Otherwise each point uses the first matching inclusive
   interval.
-- **Reference choice:** for each required detector, the newest reference scan
-  under `reference_measurement_directory` is used, by start time. Incomplete
-  scans are eligible, but there is no fallback to older scans and partial scans
-  are not combined. Missing coverage fails before outputs are enabled. Copied
+- **Reference choice:** for each required detector, the newest completed
+  reference scan in the same experiment directory
+  (`OUTPUT/USER_NAME/EXPERIMENT_ID/`) is used, by start time. References from
+  other experiments or users are never used, so measure references for each
+  experiment. Scans whose status is not `complete` (interrupted, or left
+  `running` by a crashed process) are ignored. There is no fallback to older
+  complete scans when the newest lacks coverage, and partial scans are not
+  combined. Missing coverage fails before outputs are enabled. Copied
   `references/` folders are not searched.
-- **Earlier references:** a reference measured earlier in the same invocation is
-  available to later DUTs when it is saved under the search directory.
+- **Earlier references:** a reference measured earlier in the same experiment,
+  including earlier in the same invocation, is available to later DUTs.
 
 Reference current and detector EQE are interpolated linearly, without
 extrapolation, and must be positive:
@@ -228,15 +253,16 @@ compute short-circuit current density from saved EQE.
 ## Saved data
 
 Each scan creates a new folder,
-`OUTPUT/EXPERIMENT_FOLDER/TIMESTAMP_SAMPLE_device_N/`, containing:
+`OUTPUT/USER_NAME/EXPERIMENT_ID/TIMESTAMP_SAMPLE_device_N/`, containing:
 
 - `TIMESTAMP_SAMPLE_device_N.ref.tsv` or `.eqe.tsv`: wavelength, mean X/Y, raw
   R, phase in degrees, gain, and current. DUT files also have the detector name,
   reference current, reference EQE, and EQE.
 - `samples/`: one `time_s`/`x_v`/`y_v` TSV per wavelength.
-- `metadata.json` (format version 2): resolved and requested settings,
-  instrument modes, the device and slot, references, per-point acquisition
-  settings, timestamps, and status or error.
+- `metadata.json` (format version 3): the user name and experiment ID, resolved
+  and requested settings, instrument modes, the device and slot, references,
+  per-point acquisition settings, timestamps, and status (`running`,
+  `complete`, or `interrupted`) or error.
 - `configuration.toml` (the leaf file), `configuration-sources/` (every source
   file in the inheritance chain), and `configuration.resolved.json`.
 - `references/`: complete copies of the selected reference scans (DUT scans).

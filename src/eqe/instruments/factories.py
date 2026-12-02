@@ -425,6 +425,14 @@ def create_device_selector(
         If the resource or construction properties are incompatible.
     """
     properties: dict[str, Any] = dict(config.properties)
+    if config.driver == "direct":
+        from .adapters.direct import DirectDeviceSelector
+
+        if config.resource is not None or resource_config is not None:
+            raise ValueError(f"{name}: driver 'direct' takes no resource")
+        if config.mode is Mode.DISABLED:
+            raise ValueError(f"{name}: driver 'direct' requires an enabled mode")
+        return DirectDeviceSelector(name, mode=config.mode, **properties)
     if config.driver == "snaith_mux":
         from .adapters.snaith_mux import SnaithMuxDeviceSelector, SnaithMuxResource
 

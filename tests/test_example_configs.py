@@ -36,8 +36,9 @@ class ExampleConfigurationTests:
             assert instrument == virtual_instrument
         experiment = dict(hardware["experiment"])
         virtual_experiment = dict(virtual["experiment"])
-        for name in ("output_directory", "reference_measurement_directory"):
-            assert experiment.pop(name) != virtual_experiment.pop(name)
+        assert experiment.pop("output_directory") != virtual_experiment.pop(
+            "output_directory"
+        )
         assert experiment == virtual_experiment
 
     def test_both_templates_load_without_hardware(self, subtests) -> None:
@@ -50,6 +51,7 @@ class ExampleConfigurationTests:
                 assert {
                     (reference.sample_name, reference.device_number)
                     for reference in config.reference_detectors.values()
-                } == {("reference_sample", 1), ("reference_sample", 2)}
+                } == {("ref_si", 1), ("ref_ge", 1)}
+                assert config.device_slots == {"A": (1, 2, 3, 4, 5, 6)}
                 for reference in config.reference_detectors.values():
                     assert reference.calibration_file.is_file()

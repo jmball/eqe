@@ -206,19 +206,26 @@ def reference_detector_for_device(
 
 
 def select_references(
-    config: ExperimentConfig, wavelengths: tuple[float, ...]
+    config: ExperimentConfig, wavelengths: tuple[float, ...], experiment_directory: Path
 ) -> Mapping[str, ReferenceScan]:
-    """Load the newest reference scan for each detector needed by a scan.
+    """Load the newest completed reference scan for each detector needed by a scan.
 
-    Newest is determined from timezone-aware started_at metadata, regardless of
-    filesystem modification time. Incomplete records remain eligible.
+    Only reference scans saved beneath the scan's own experiment directory
+    (output_directory/USER_NAME/EXPERIMENT_ID) are considered, so references
+    measured for another user or experiment are never used. Only records whose
+    status is "complete" are eligible: interrupted scans, and scans left
+    "running" by a crashed process, are ignored. Newest is determined from
+    timezone-aware started_at metadata, regardless of filesystem modification
+    time.
 
     Parameters
     ----------
     config : ExperimentConfig
-        Configuration containing intervals and reference measurement directory.
+        Configuration containing reference detectors and intervals.
     wavelengths : tuple of float
         Requested scan wavelengths in nanometres.
+    experiment_directory : pathlib.Path
+        Experiment directory to search. A missing directory has no references.
 
     Returns
     -------
@@ -236,7 +243,7 @@ def select_references(
     }
     sample_names = {sample_name for sample_name, _ in identities}
     candidates: dict[str, tuple[datetime, Path, dict[str, object]]] = {}
-    root = config.reference_measurement_directory
+    root = experiment_directory
     for directory, subdirectories, filenames in root.walk():
         if "metadata.json" not in filenames:
             continue
@@ -252,6 +259,8 @@ def select_references(
                 f"malformed reference metadata at {metadata_path}"
             ) from exc
         if not isinstance(metadata, dict) or metadata.get("kind") != "reference":
+            continue
+        if metadata.get("status") != "complete":
             continue
         try:
             sample_name = metadata["sample_name"]
@@ -298,7 +307,10 @@ def select_references(
     selected: dict[str, ReferenceScan] = {}
     for name in needed:
         if name not in candidates:
-            raise ValueError(f"no reference scan found for detector {name!r}")
+            raise ValueError(
+                f"no completed reference scan found for detector {name!r} in "
+                f"{experiment_directory}"
+            )
         _, directory, metadata = candidates[name]
         summary_path = directory / str(metadata["summary_file"])
         current = _load_current_summary(summary_path)

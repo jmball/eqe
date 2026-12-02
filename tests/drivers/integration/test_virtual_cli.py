@@ -91,33 +91,38 @@ class VirtualCLITests:
         duration : float
             Seconds of buffered acquisition; zero requests a single pair.
         """
-        self._run(
-            "scan",
-            "--experiment-folder",
-            "operator/smoke",
-            "--device",
-            "reference_sample:1:A",
-            "--device",
-            "sample:1:B",
-            "--duration",
-            str(duration),
-            "--bias",
-            "0.1",
-            "--led-bias_light-current",
-            "0.01",
-            "--led-bias_light_2-current",
-            "0.005",
-            "--led-bias_light_3-current",
-            "0.015",
-        )
-        parent = self.config.output_directory / "operator/smoke"
-        reference = next(parent.glob("*_reference_sample_device_1"))
+        # One slot holds one sample per run, so the reference and DUT are
+        # measured in consecutive runs of the same experiment.
+        for device in ("ref_si:1:A", "sample:1:A"):
+            self._run(
+                "scan",
+                "--user-name",
+                "operator",
+                "--experiment-id",
+                "smoke",
+                "--device",
+                device,
+                "--duration",
+                str(duration),
+                "--bias",
+                "0.1",
+                "--led-bias_light-current",
+                "0.01",
+                "--led-bias_light_2-current",
+                "0.005",
+                "--led-bias_light_3-current",
+                "0.015",
+            )
+        parent = self.config.output_directory / "operator" / "smoke"
+        reference = next(parent.glob("*_ref_si_device_1"))
         dut = next(parent.glob("*_sample_device_1"))
         expected_count = max(1, math.ceil(duration * 128))
         for directory, suffix in ((reference, "ref"), (dut, "eqe")):
             metadata = json.loads((directory / "metadata.json").read_text())
             assert metadata["status"] == "complete"
-            assert metadata["format_version"] == 2
+            assert metadata["format_version"] == 3
+            assert metadata["user_name"] == "operator"
+            assert metadata["experiment_id"] == "smoke"
             # The compliance default selects the Keithley's 10 mA range.
             assert math.isclose(metadata["converter_current_range_a"], 0.0105)
             assert metadata["instrument_settings"]["chopper"]["blade"] == "MC1F10HP"
@@ -125,9 +130,7 @@ class VirtualCLITests:
             assert "device_number" in metadata
             assert "slot" in metadata
             assert "sample" not in metadata
-            identity = (
-                ("reference_sample", 1, "A") if suffix == "ref" else ("sample", 1, "B")
-            )
+            identity = ("ref_si", 1, "A") if suffix == "ref" else ("sample", 1, "A")
             assert (
                 metadata["sample_name"],
                 metadata["device_number"],
@@ -218,10 +221,12 @@ class VirtualCLITests:
         """The configured Si and Ge references calibrate their wavelength ranges."""
         self._run(
             "scan",
-            "--experiment-folder",
-            "operator/si-ge",
+            "--user-name",
+            "operator",
+            "--experiment-id",
+            "si-ge",
             "--device",
-            "reference_sample:1:A",
+            "ref_si:1:A",
             "--start-nm",
             "1099",
             "--stop-nm",
@@ -231,10 +236,12 @@ class VirtualCLITests:
         )
         self._run(
             "scan",
-            "--experiment-folder",
-            "operator/si-ge",
+            "--user-name",
+            "operator",
+            "--experiment-id",
+            "si-ge",
             "--device",
-            "reference_sample:2:A",
+            "ref_ge:1:A",
             "--start-nm",
             "1100",
             "--stop-nm",
@@ -244,10 +251,12 @@ class VirtualCLITests:
         )
         self._run(
             "scan",
-            "--experiment-folder",
-            "operator/si-ge",
+            "--user-name",
+            "operator",
+            "--experiment-id",
+            "si-ge",
             "--device",
-            "boundary_sample:3:B",
+            "boundary_sample:3:A",
             "--start-nm",
             "1099",
             "--stop-nm",
@@ -256,13 +265,13 @@ class VirtualCLITests:
             "0",
         )
 
-        parent = self.config.output_directory / "operator/si-ge"
+        parent = self.config.output_directory / "operator" / "si-ge"
         dut = next(parent.glob("*_boundary_sample_device_3"))
-        reference_devices = {
-            json.loads((path / "metadata.json").read_text())["device_number"]
-            for path in parent.glob("*_reference_sample_device_*")
+        reference_samples = {
+            json.loads((path / "metadata.json").read_text())["sample_name"]
+            for path in parent.glob("*_ref_*_device_1")
         }
-        assert reference_devices == {1, 2}
+        assert reference_samples == {"ref_si", "ref_ge"}
         metadata = json.loads((dut / "metadata.json").read_text())
         assert set(metadata["references"]) == {"ref_si", "ref_ge"}
         with next(dut.glob("*.eqe.tsv")).open(newline="") as stream:

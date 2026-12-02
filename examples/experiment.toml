@@ -160,31 +160,36 @@ resource = "device_selector"
 [instruments.device_selector.properties.mapping]
 # Maps mounting slot -> device number -> native [slot, pixel]. Native slots are
 # A..H and pixels 1..8. Logical slots can map to different physical slots/pixels
-# as installed. With a device selector,
-# every scanned device must name its mounting slot (sample:2:B); there is no
-# default slot. Remove this instrument for directly wired devices, which then
-# take no slot.
-A = { 1 = ["A", 1], 2 = ["A", 2], 3 = ["A", 3] }
-B = { 1 = ["B", 1], 2 = ["B", 2], 3 = ["B", 3] }
+# as installed. The mapping lists the slots and devices that can be selected,
+# and every scanned device names its mounting slot (sample:2:A).
+# A device selector is required. For directly wired devices without a mux,
+# replace this instrument with the resource-free direct selector, which only
+# checks selections against its mapping of slot -> device numbers:
+#   [instruments.device_selector]
+#   driver = "direct"
+#   mode = "hardware"
+#   [instruments.device_selector.properties.mapping]
+#   A = [1, 2, 3, 4, 5, 6]
+A = { 1 = ["A", 1], 2 = ["A", 2], 3 = ["A", 3], 4 = ["A", 4], 5 = ["A", 5], 6 = ["A", 6] }
 
 # Example only: replace both illustrative calibration files before measurement.
-# Paths are relative to this file. Results go under output_directory; the newest
-# reference scan for each detector is found anywhere under
-# reference_measurement_directory.
+# Paths are relative to this file. Each scan is saved beneath
+# output_directory/USER_NAME/EXPERIMENT_ID. An EQE scan uses the newest completed
+# reference scan for each detector from that same experiment directory.
 [experiment]
 output_directory = "measurements"
-reference_measurement_directory = "measurements"
 
 # Each detector is the physical device (sample_name, device_number) that holds
 # it, plus its calibration CSV (wavelength_nm and fractional eqe columns).
 # Scanning that device records a reference; other devices are EQE measurements.
+# Sample names use 1-64 characters from A-Z, a-z, 0-9, ".", "_", and "-".
 [experiment.reference_detectors.ref_si]
-sample_name = "reference_sample"
+sample_name = "ref_si"
 device_number = 1
 calibration_file = "reference-si.csv"
 [experiment.reference_detectors.ref_ge]
-sample_name = "reference_sample"
-device_number = 2
+sample_name = "ref_ge"
+device_number = 1
 calibration_file = "reference-ge.csv"
 
 # Inclusive ranges assigning a detector. One interval covering the whole scan is
@@ -296,6 +301,6 @@ maximum = 0.02
 # Alternative LED current defaults/limits belong in each channel's current table.
 # Keep each maximum within that channel's installed supply and LED rating.
 # Sample names describe specimens; numbered devices and mounting slots are
-# separate. The examples place reference_sample (devices 1 and 2) on slot A,
-# and DUT samples on slot B, e.g. --device reference_sample:1:A --device cell:2:B.
-# Update the mapping to match installed hardware.
+# separate. Each reference detector is device 1 of its own sample, mounted in
+# slot A when measured, e.g. --device ref_si:1:A, then --device cell:2:A for a
+# DUT. Update the mapping to match installed hardware.
