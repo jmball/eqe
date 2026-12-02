@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -14,12 +14,105 @@ from types import MappingProxyType
 from eqe.configuration import load_toml
 from eqe.instruments.config import SystemConfig, parse_config
 
-# Utilities, their fields, and each field's type. A utility name is the role it
-# controls; utilities.NAME.FIELD tables hold a default plus limits or choices.
-UTILITY_FIELDS: Mapping[str, Mapping[str, type]] = MappingProxyType(
+
+@dataclass(frozen=True)
+class FieldDescriptor:
+    """Describe one configurable runtime field for parsing and user interfaces.
+
+    Parameters
+    ----------
+    key : str
+        Request key used by ScanRequest.settings and RequestCheck errors, or
+        the field name for utilities.
+    label : str
+        Short human-readable name.
+    unit : str, optional
+        Unit of values, such as s, Hz, V, A, or nm; empty when unitless.
+    kind : type, optional
+        Value type: float (default), int, or bool.
+    required : bool, optional
+        Whether configuration must provide the field; default True.
+    """
+
+    key: str
+    label: str
+    unit: str = ""
+    kind: type = float
+    required: bool = True
+
+
+# Accepted experiment.settings groups and fields, in display order. The parser
+# accepts exactly these, and user interfaces are generated from them. LED
+# drivers are a separate group of per-instrument current settings.
+SETTING_GROUPS: Mapping[str, str] = MappingProxyType(
     {
-        "monochromator": MappingProxyType({"wavelength": float}),
-        "chopper": MappingProxyType({"frequency": float, "enabled": bool}),
+        "lock_in_amplifier": "Lock-in amplifier",
+        "current_to_voltage_converter": "Current-to-voltage converter",
+        "monochromator": "Monochromator",
+        "chopper": "Chopper",
+        "led_drivers": "LED drivers",
+    }
+)
+SETTING_FIELDS: Mapping[str, Mapping[str, FieldDescriptor]] = MappingProxyType(
+    {
+        "lock_in_amplifier": MappingProxyType(
+            {
+                "time_constant": FieldDescriptor("time_constant", "Time constant", "s"),
+                "filter_order": FieldDescriptor(
+                    "filter_order", "Filter order", kind=int
+                ),
+                "sample_rate": FieldDescriptor("sample_rate", "Sample rate", "Hz"),
+                "duration": FieldDescriptor("duration", "Record duration", "s"),
+                "auto_settle": FieldDescriptor(
+                    "auto_settle", "Automatic settling", kind=bool, required=False
+                ),
+                "settling_time_constants": FieldDescriptor(
+                    "settling_time_constants",
+                    "Manual settling",
+                    "time constants",
+                    required=False,
+                ),
+            }
+        ),
+        "current_to_voltage_converter": MappingProxyType(
+            {
+                "bias": FieldDescriptor("bias", "Bias", "V"),
+                "current_compliance": FieldDescriptor(
+                    "current_compliance", "Current compliance", "A", required=False
+                ),
+            }
+        ),
+        "monochromator": MappingProxyType(
+            {
+                "start_nm": FieldDescriptor("start_nm", "Start wavelength", "nm"),
+                "stop_nm": FieldDescriptor("stop_nm", "Stop wavelength", "nm"),
+                "step_nm": FieldDescriptor("step_nm", "Wavelength step", "nm"),
+            }
+        ),
+        "chopper": MappingProxyType(
+            {"frequency": FieldDescriptor("chopper_frequency", "Frequency", "Hz")}
+        ),
+    }
+)
+LED_CURRENT_FIELD = FieldDescriptor("current", "Current", "A")
+"""Descriptor of each experiment.settings.led_drivers.NAME.current field."""
+
+# Utilities and their fields, in display order. A utility name is the role it
+# controls; utilities.NAME.FIELD tables hold a default plus limits or choices.
+UTILITY_GROUPS: Mapping[str, str] = MappingProxyType(
+    {"monochromator": "Monochromator", "chopper": "Chopper"}
+)
+UTILITY_FIELDS: Mapping[str, Mapping[str, FieldDescriptor]] = MappingProxyType(
+    {
+        "monochromator": MappingProxyType(
+            {"wavelength": FieldDescriptor("wavelength", "Wavelength", "nm")}
+        ),
+        "chopper": MappingProxyType(
+            {
+                "frequency": FieldDescriptor("frequency", "Frequency", "Hz"),
+                "enabled": FieldDescriptor("enabled", "Motor running", kind=bool),
+            }
+        ),
     }
 )
 
@@ -552,13 +645,13 @@ def _utilities(
             raise ValueError(f"utilities.{name} requires a configured {name}")
         fields: dict[str, Setting] = {}
         for field_name, entry in _table(raw, f"utilities.{name}").items():
-            kind = UTILITY_FIELDS[name].get(field_name)
+            descriptor = UTILITY_FIELDS[name].get(field_name)
             label = f"utilities.{name}.{field_name}"
-            if kind is None:
+            if descriptor is None:
                 raise ValueError(
                     f"unknown {label}; supported: " + ", ".join(UTILITY_FIELDS[name])
                 )
-            if kind is bool:
+            if descriptor.kind is bool:
                 table = _table(entry, label)
                 if table.keys() != {"default"} or not isinstance(
                     table["default"], bool
@@ -761,95 +854,30 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
             raise ValueError(f"invalid reference interval {i}")
         intervals.append(ReferenceInterval(start, stop, entry["reference_detector"]))
     settings_raw = _table(exp.get("settings", {}), "experiment.settings")
-    allowed_groups = {
-        "lock_in_amplifier",
-        "current_to_voltage_converter",
-        "monochromator",
-        "chopper",
-        "led_drivers",
-    }
-    if settings_raw.keys() - allowed_groups:
+    if settings_raw.keys() - SETTING_GROUPS.keys():
         raise ValueError(
-            f"unknown settings groups: {', '.join(sorted(settings_raw.keys() - allowed_groups))}"
+            "unknown settings groups: "
+            + ", ".join(sorted(settings_raw.keys() - SETTING_GROUPS.keys()))
         )
-
-    def group(name: str, allowed_fields: set[str]) -> Mapping[str, object]:
-        """Return a settings group after rejecting unsupported fields."""
-        raw_group = _table(settings_raw.get(name, {}), f"settings.{name}")
-        if raw_group.keys() - allowed_fields:
+    limits: dict[str, Setting] = {}
+    for group_name, fields in SETTING_FIELDS.items():
+        raw_group = _table(settings_raw.get(group_name, {}), f"settings.{group_name}")
+        if raw_group.keys() - fields.keys():
             raise ValueError(
-                f"unknown settings.{name} fields: "
-                f"{', '.join(sorted(raw_group.keys() - allowed_fields))}; "
+                f"unknown settings.{group_name} fields: "
+                f"{', '.join(sorted(raw_group.keys() - fields.keys()))}; "
                 "experiment settings are runtime values with defaults and limits, "
                 "and fixed values belong under instruments.NAME.settings"
             )
-        return raw_group
-
-    limits: dict[str, Setting] = {}
-
-    def add_setting(
-        raw_group: Mapping[str, object],
-        field_name: str,
-        canonical: str,
-        *,
-        allow_default: bool = False,
-    ) -> None:
-        """Parse a grouped runtime setting into its request parameter."""
-        if field_name in raw_group:
-            limits[canonical] = _setting(
-                raw_group[field_name],
-                f"settings.{canonical}",
-                allow_default=allow_default,
-            )
-
-    lock_in_amplifier_raw = group(
-        "lock_in_amplifier",
-        {
-            "time_constant",
-            "filter_order",
-            "sample_rate",
-            "duration",
-            "auto_settle",
-            "settling_time_constants",
-        },
-    )
-    for field_name in (
-        "time_constant",
-        "filter_order",
-        "sample_rate",
-        "duration",
-        "auto_settle",
-        "settling_time_constants",
-    ):
-        add_setting(
-            lock_in_amplifier_raw,
-            field_name,
-            field_name,
-            allow_default=field_name == "settling_time_constants",
-        )
-    current_to_voltage_converter_raw = group(
-        "current_to_voltage_converter", {"bias", "current_compliance"}
-    )
-    # current_compliance is optional, for converters that support it, in amperes.
-    for field_name in ("bias", "current_compliance"):
-        add_setting(current_to_voltage_converter_raw, field_name, field_name)
-    mono_raw = group("monochromator", {"start_nm", "stop_nm", "step_nm"})
-    for field_name in ("start_nm", "stop_nm", "step_nm"):
-        add_setting(mono_raw, field_name, field_name)
-    chopper_raw = group("chopper", {"frequency"})
-    add_setting(chopper_raw, "frequency", "chopper_frequency")
-    for name in {
-        "bias",
-        "start_nm",
-        "stop_nm",
-        "step_nm",
-        "time_constant",
-        "filter_order",
-        "sample_rate",
-        "duration",
-        "chopper_frequency",
-    } - limits.keys():
-        raise ValueError(f"missing required setting {name!r}")
+        for field_name, descriptor in fields.items():
+            if field_name in raw_group:
+                limits[descriptor.key] = _setting(
+                    raw_group[field_name],
+                    f"settings.{descriptor.key}",
+                    allow_default=descriptor.key == "settling_time_constants",
+                )
+            elif descriptor.required:
+                raise ValueError(f"missing required setting {descriptor.key!r}")
     limits.setdefault("auto_settle", Setting(True, choices=(True, False)))
     if not isinstance(limits["auto_settle"].default, bool):
         raise ValueError("auto_settle must be boolean")
@@ -890,6 +918,323 @@ def load_experiment_config(path: str | Path) -> ExperimentConfig:
     )
 
 
+REQUEST_ERROR_KEY = "request"
+"""Error key for problems involving several fields, such as start_nm > stop_nm."""
+
+
+@dataclass(frozen=True)
+class RequestCheck:
+    """Every problem found in a scan request, without stopping at the first.
+
+    Parameters
+    ----------
+    resolved : ResolvedRequest or None
+        The resolved request when there are no errors, otherwise None.
+    errors : tuple of (str, Exception)
+        Errors in discovery order, each keyed by what it concerns: a setting's
+        request key (such as start_nm or chopper_frequency),
+        led_currents.NAME, devices, user_name, experiment_id, or "request"
+        for problems involving several fields.
+    inactive : frozenset of str
+        Request keys whose values are ignored with the other values given,
+        such as settling_time_constants while auto_settle is true.
+    """
+
+    resolved: ResolvedRequest | None
+    errors: tuple[tuple[str, Exception], ...]
+    inactive: frozenset[str]
+
+    @property
+    def ok(self) -> bool:
+        """Report whether the request can be run.
+
+        Returns
+        -------
+        bool
+            True when no errors were found.
+        """
+        return not self.errors
+
+    def messages(self) -> dict[str, list[str]]:
+        """Group error messages by key.
+
+        Returns
+        -------
+        dict of str to list of str
+            Messages for each key, in discovery order.
+        """
+        grouped: dict[str, list[str]] = {}
+        for key, error in self.errors:
+            grouped.setdefault(key, []).append(str(error))
+        return grouped
+
+
+def _record_capacity(config: ExperimentConfig) -> int | None:
+    """Return the configured lock-in max_record_samples, if any.
+
+    Parameters
+    ----------
+    config : ExperimentConfig
+        Installation configuration.
+
+    Returns
+    -------
+    int or None
+        Configured maximum pairs per record. The adapter's hardware capacity
+        may be smaller and is checked again before outputs are enabled.
+    """
+    name = config.system.roles.get("lock_in_amplifier")
+    if name is None:
+        return None
+    value = config.system.instruments[name].properties.get("max_record_samples")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
+def check_request(config: ExperimentConfig, request: ScanRequest) -> RequestCheck:
+    """Validate a scan request and report every problem without instrument I/O.
+
+    This is the single source of request validation: resolve_request() raises
+    its first error, and interactive forms use the full report to mark fields.
+
+    Parameters
+    ----------
+    config : ExperimentConfig
+        Validated installation configuration.
+    request : ScanRequest
+        Ordered devices, user name, experiment ID, and runtime overrides.
+
+    Returns
+    -------
+    RequestCheck
+        Resolved request when valid, all errors keyed by field, and settings
+        that are inactive with the given values.
+    """
+    errors: list[tuple[str, Exception]] = []
+
+    def attempt[T](key: str, check: Callable[[], T]) -> T | None:
+        """Run one validation step, recording a TypeError or ValueError.
+
+        Parameters
+        ----------
+        key : str
+            Error key for this step.
+        check : callable
+            Validation returning a value or raising.
+
+        Returns
+        -------
+        object or None
+            The check's result, or None when it failed.
+        """
+        try:
+            return check()
+        except (TypeError, ValueError) as error:
+            errors.append((key, error))
+            return None
+
+    def check_devices() -> None:
+        """Validate device identities, slots, and slot occupancy."""
+        if not request.devices:
+            raise ValueError("request must include at least one device")
+        identities: set[tuple[str, int]] = set()
+        sample_slots: dict[str, str] = {}
+        occupants: dict[str, str] = {}
+        for device in request.devices:
+            _sample_name(device.sample_name)
+            _device_number(device.device_number)
+            if (
+                not isinstance(device.slot, str)
+                or len(device.slot) != 1
+                or not "A" <= device.slot <= "Z"
+            ):
+                raise ValueError("slot must be an uppercase letter A..Z")
+            if device.device_number not in config.device_slots.get(device.slot, ()):
+                available = ", ".join(
+                    f"{slot}: {', '.join(map(str, numbers))}"
+                    for slot, numbers in config.device_slots.items()
+                )
+                raise ValueError(
+                    f"slot {device.slot} device {device.device_number} is not in "
+                    f"the device selector mapping ({available})"
+                )
+            if device.identity in identities:
+                raise ValueError(f"duplicate device {device.identity!r}")
+            identities.add(device.identity)
+            if (
+                device.sample_name in sample_slots
+                and sample_slots[device.sample_name] != device.slot
+            ):
+                raise ValueError(
+                    f"sample {device.sample_name!r} must occupy one slot per run"
+                )
+            sample_slots[device.sample_name] = device.slot
+            occupant = occupants.setdefault(device.slot, device.sample_name)
+            if occupant != device.sample_name:
+                raise ValueError(
+                    f"slot {device.slot} cannot contain samples {occupant!r} and "
+                    f"{device.sample_name!r} in one run"
+                )
+
+    attempt("devices", check_devices)
+    user_name = attempt(
+        "user_name", lambda: validate_name(request.user_name, "user_name")
+    )
+    experiment_id = attempt(
+        "experiment_id",
+        lambda: validate_name(request.experiment_id, "experiment_id"),
+    )
+    values: dict[str, float | int | bool | None] = {}
+    overrides = dict(request.settings)
+    unknown = overrides.keys() - config.limits.keys()
+    if unknown:
+        errors.append(
+            (
+                REQUEST_ERROR_KEY,
+                ValueError(f"unknown setting overrides: {', '.join(sorted(unknown))}"),
+            )
+        )
+    auto_setting = config.limits["auto_settle"]
+    auto_settle = attempt(
+        "auto_settle",
+        lambda: _validate_value(
+            auto_setting,
+            overrides.get("auto_settle", auto_setting.default),
+            "auto_settle",
+        ),
+    )
+    inactive: set[str] = set()
+    settling = config.limits["settling_time_constants"]
+    if auto_settle is not None:
+        values["auto_settle"] = auto_settle
+        if auto_settle:
+            # Manual settling is ignored, so its override is not validated.
+            inactive.add("settling_time_constants")
+            values["settling_time_constants"] = settling.default
+        elif "settling_time_constants" not in overrides and settling.default is None:
+            errors.append(
+                (
+                    "settling_time_constants",
+                    ValueError(
+                        "settling_time_constants is required when auto_settle is false"
+                    ),
+                )
+            )
+    for name, setting in config.limits.items():
+        if name in {"auto_settle", "settling_time_constants"}:
+            continue
+        value = attempt(
+            name,
+            lambda name=name, setting=setting: _validate_value(
+                setting, overrides.get(name, setting.default), name
+            ),
+        )
+        if value is not None:
+            values[name] = value
+    if auto_settle is False and (
+        "settling_time_constants" in overrides or settling.default is not None
+    ):
+        value = attempt(
+            "settling_time_constants",
+            lambda: _validate_value(
+                settling,
+                overrides.get("settling_time_constants", settling.default),
+                "settling_time_constants",
+            ),
+        )
+        if value is not None:
+            values["settling_time_constants"] = value
+
+    def numeric(name: str) -> float | int | None:
+        """Return a resolved numeric value, or None when it is invalid.
+
+        Parameters
+        ----------
+        name : str
+            Request key of a physical setting.
+
+        Returns
+        -------
+        float, int, or None
+            Numeric value, excluding booleans and omitted defaults.
+        """
+        value = values.get(name)
+        if isinstance(value, bool) or not isinstance(value, (float, int)):
+            return None
+        return value
+
+    for name in ("sample_rate", "time_constant", "chopper_frequency", "filter_order"):
+        value = numeric(name)
+        if value is not None and value <= 0:
+            errors.append((name, ValueError(f"{name} must be positive")))
+    duration = numeric("duration")
+    if duration is not None and duration < 0:
+        errors.append(("duration", ValueError("duration must be nonnegative")))
+    rate = numeric("sample_rate")
+    capacity = _record_capacity(config)
+    if duration and rate and capacity is not None and duration * rate > capacity:
+        errors.append(
+            (
+                "duration",
+                ValueError(
+                    f"duration {duration:g} s at {rate:g} samples/s exceeds the "
+                    f"{capacity}-pair record limit; maximum duration is "
+                    f"{capacity / rate:g} s"
+                ),
+            )
+        )
+    start, stop, step = numeric("start_nm"), numeric("stop_nm"), numeric("step_nm")
+    for name, value in (("start_nm", start), ("stop_nm", stop)):
+        if value is not None and value < 0:
+            errors.append((name, ValueError("wavelengths must be nonnegative")))
+    if step is not None and step <= 0:
+        errors.append(("step_nm", ValueError("step_nm must be positive")))
+    if start is not None and stop is not None and start > stop:
+        errors.append(
+            (
+                REQUEST_ERROR_KEY,
+                ValueError(
+                    "wavelength scan requires positive step_nm and start_nm <= stop_nm"
+                ),
+            )
+        )
+    led_currents: dict[str, float] = {}
+    if request.led_currents.keys() - config.led_drivers.keys():
+        errors.append((REQUEST_ERROR_KEY, ValueError("unknown LED current override")))
+    for name, led in config.led_drivers.items():
+        current = attempt(
+            f"led_currents.{name}",
+            lambda name=name, led=led: _validate_value(
+                led.current,
+                request.led_currents.get(name, led.current.default),
+                f"led_currents.{name}",
+            ),
+        )
+        if current is not None:
+            led_currents[name] = float(current)
+    if errors:
+        return RequestCheck(None, tuple(errors), frozenset(inactive))
+    assert start is not None and stop is not None and step is not None
+    assert user_name is not None and experiment_id is not None
+    wavelengths = []
+    current_nm, stop_nm, step_nm = (
+        Decimal(str(value)) for value in (start, stop, step)
+    )
+    while current_nm <= stop_nm:
+        wavelengths.append(float(current_nm))
+        current_nm += step_nm
+    resolved = ResolvedRequest(
+        request.devices,
+        # Validated names contain no separators and cannot be "." or "..".
+        Path(user_name, experiment_id),
+        MappingProxyType(values),
+        MappingProxyType(led_currents),
+        tuple(wavelengths),
+    )
+    return RequestCheck(resolved, (), frozenset(inactive))
+
+
 def resolve_request(config: ExperimentConfig, request: ScanRequest) -> ResolvedRequest:
     """Apply defaults, validate overrides, and generate scan wavelengths.
 
@@ -911,132 +1256,10 @@ def resolve_request(config: ExperimentConfig, request: ScanRequest) -> ResolvedR
         If a request value has the wrong type.
     ValueError
         If a value is unsafe, outside its limits, or yields an invalid scan.
+        Only the first problem is raised; check_request reports them all.
     """
-    if not request.devices:
-        raise ValueError("request must include at least one device")
-    identities: set[tuple[str, int]] = set()
-    sample_slots: dict[str, str] = {}
-    occupants: dict[str, str] = {}
-    for device in request.devices:
-        _sample_name(device.sample_name)
-        _device_number(device.device_number)
-        if (
-            not isinstance(device.slot, str)
-            or len(device.slot) != 1
-            or not "A" <= device.slot <= "Z"
-        ):
-            raise ValueError("slot must be an uppercase letter A..Z")
-        if device.device_number not in config.device_slots.get(device.slot, ()):
-            available = ", ".join(
-                f"{slot}: {', '.join(map(str, numbers))}"
-                for slot, numbers in config.device_slots.items()
-            )
-            raise ValueError(
-                f"slot {device.slot} device {device.device_number} is not in the "
-                f"device selector mapping ({available})"
-            )
-        if device.identity in identities:
-            raise ValueError(f"duplicate device {device.identity!r}")
-        identities.add(device.identity)
-        if (
-            device.sample_name in sample_slots
-            and sample_slots[device.sample_name] != device.slot
-        ):
-            raise ValueError(
-                f"sample {device.sample_name!r} must occupy one slot per run"
-            )
-        sample_slots[device.sample_name] = device.slot
-        occupant = occupants.setdefault(device.slot, device.sample_name)
-        if occupant != device.sample_name:
-            raise ValueError(
-                f"slot {device.slot} cannot contain samples {occupant!r} and {device.sample_name!r} in one run"
-            )
-    user_name = validate_name(request.user_name, "user_name")
-    experiment_id = validate_name(request.experiment_id, "experiment_id")
-    # Validated names contain no separators and cannot be "." or "..".
-    resolved = Path(user_name, experiment_id)
-    values: dict[str, float | int | bool | None] = {}
-    overrides = dict(request.settings)
-    if overrides.keys() - config.limits.keys():
-        raise ValueError(
-            f"unknown setting overrides: {', '.join(sorted(overrides.keys() - config.limits.keys()))}"
-        )
-    auto_setting = config.limits["auto_settle"]
-    auto_settle = _validate_value(
-        auto_setting, overrides.get("auto_settle", auto_setting.default), "auto_settle"
-    )
-    values["auto_settle"] = auto_settle
-    settling = config.limits["settling_time_constants"]
-    if auto_settle:
-        values["settling_time_constants"] = settling.default
-    elif "settling_time_constants" not in overrides and (settling.default is None):
-        raise ValueError(
-            "settling_time_constants is required when auto_settle is false"
-        )
-    for name, setting in config.limits.items():
-        if name in {"auto_settle", "settling_time_constants"}:
-            continue
-        candidate = overrides.get(name, setting.default)
-        values[name] = _validate_value(setting, candidate, name)
-    if not auto_settle:
-        values["settling_time_constants"] = _validate_value(
-            settling,
-            overrides.get("settling_time_constants", settling.default),
-            "settling_time_constants",
-        )
-
-    def numeric(name: str) -> float | int:
-        """Require a resolved numeric value for a physical setting.
-
-        Parameters
-        ----------
-        name : str
-            Resolved setting name.
-
-        Returns
-        -------
-        float or int
-            Numeric value, excluding booleans and omitted defaults.
-        """
-        value = values[name]
-        if isinstance(value, bool) or not isinstance(value, (float, int)):
-            raise TypeError(f"{name} must be numeric")
-        return value
-
-    for name in ("sample_rate", "time_constant", "chopper_frequency", "filter_order"):
-        if numeric(name) <= 0:
-            raise ValueError(f"{name} must be positive")
-    if numeric("duration") < 0:
-        raise ValueError("duration must be nonnegative")
-    if numeric("start_nm") < 0 or numeric("stop_nm") < 0:
-        raise ValueError("wavelengths must be nonnegative")
-    if numeric("step_nm") <= 0 or numeric("start_nm") > numeric("stop_nm"):
-        raise ValueError(
-            "wavelength scan requires positive step_nm and start_nm <= stop_nm"
-        )
-    start, stop, step = (
-        Decimal(str(numeric(n))) for n in ("start_nm", "stop_nm", "step_nm")
-    )
-    wavelengths = []
-    current = start
-    while current <= stop:
-        wavelengths.append(float(current))
-        current += step
-    led_currents: dict[str, float] = {}
-    if request.led_currents.keys() - config.led_drivers.keys():
-        raise ValueError("unknown LED current override")
-    for name, led in config.led_drivers.items():
-        led_currents[name] = float(
-            _validate_value(
-                led.current,
-                request.led_currents.get(name, led.current.default),
-                f"led_currents.{name}",
-            )
-        )
-    return ResolvedRequest(
-        request.devices,
-        resolved,
-        MappingProxyType(values),
-        MappingProxyType(led_currents),
-        tuple(wavelengths),
-    )
+    check = check_request(config, request)
+    if check.errors:
+        raise check.errors[0][1]
+    assert check.resolved is not None
+    return check.resolved

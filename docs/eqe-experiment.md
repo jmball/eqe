@@ -184,6 +184,25 @@ The caller owns connections. An optional `on_point` callback receives
 exceptions stop the run and trigger cleanup. Don't use the instruments from the
 callback.
 
+### Validating requests and building forms
+
+`check_request(config, request)` validates a request without touching
+instruments or files and reports every problem, not just the first: each error
+is keyed by its setting's request key (such as `start_nm`), `led_currents.NAME`,
+`devices`, `user_name`, `experiment_id`, or `request` for problems involving
+several fields. It also lists settings that the other values make inactive,
+such as `settling_time_constants` while `auto_settle` is true.
+`resolve_request()` raises the first error.
+
+`eqe.experiment.schema` describes the configured settings and utilities for
+user interfaces: `settings_schema()` and `utilities_schema()` return groups of
+fields with path, label, unit, type, default, limits, and choices, and
+`check_form()` validates form values keyed by setting path (such as
+`chopper.frequency` or `led_drivers.bias_light.current`) with
+`check_request()`. Field labels, units, and types come from the library's
+`SETTING_FIELDS` and `UTILITY_FIELDS` tables, which also define what the
+configuration parser accepts.
+
 ### Stopping a run
 
 Pass a `threading.Event` as `run_experiment(..., stop=event)` and call

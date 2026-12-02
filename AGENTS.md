@@ -120,6 +120,11 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   take only a default). Utility defaults are the single source of the post-scan
   rest state; omitted fields fall back to 550 nm, chopper stopped, and chopper
   frequency unchanged.
+- `SETTING_FIELDS`/`UTILITY_FIELDS` in `eqe.experiment.config` are the single
+  table of accepted runtime fields with labels, units, and types; the parser and
+  `eqe.experiment.schema` (GUI field descriptions and `check_form`) both use it.
+  `check_request` collects every request error; `resolve_request` raises the
+  first. Keep validation and field dependencies in the library, not in clients.
 - Example TOMLs explicitly set supported constructor inputs and experiment
   settings. Document defaults and when optional values can be omitted. Inherited
   base values are explicit settings, not library fallbacks. Do not add driver-owned
