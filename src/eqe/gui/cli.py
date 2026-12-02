@@ -47,14 +47,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     link = BackendLink(HttpBackend(args.backend))
     app.on_shutdown(link.stop)
-    ui.run(
-        build_root(link),
-        host=args.host,
-        port=args.port,
-        title="EQE experiment control",
-        reload=False,
-        show=args.show,
-    )
+    try:
+        ui.run(
+            build_root(link),
+            host=args.host,
+            port=args.port,
+            title="EQE Control",
+            reload=False,
+            show=args.show,
+        )
+    except KeyboardInterrupt:
+        # Uvicorn re-raises Ctrl-C after shutting down gracefully.
+        pass
 
 
 if __name__ == "__main__":

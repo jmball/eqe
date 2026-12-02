@@ -167,19 +167,24 @@ async def test_page_is_generated_from_the_description() -> None:
     """Every described field, slot, and utility appears, including unknown ones."""
     async with opened(FakeBackend()) as (user, _):
         for text in (
-            "Time constant (s)",
+            "Time constant",
             "Automatic settling",
-            "Start wavelength (nm)",
-            "Lamp power (W)",
-            "Slot A",
-            "Slot B",
+            "Start wavelength",
+            "Lamp power",
+            "Sample in slot A",
+            "Sample in slot B",
             "Chopper",
-            "Frequency (Hz)",
+            "Frequency",
             "Motor running",
         ):
             await user.should_see(text)
         options = one(user, "lock_in_amplifier.time_constant").options
         assert options == {0.01: "10 ms", 0.1: "100 ms", 1.0: "1 s"}
+        # Units are suffixes; limits are hints; values in section summaries.
+        assert one(user, "lamp.power").props["suffix"] == "W"
+        start = one(user, "monochromator.start_nm")
+        assert start.props["hint"] == "Allowed 300 nm – 1100 nm"
+        await user.should_see("All at configured defaults")
         assert one(user, "device_A").options == [1, 2, 3]
         assert one(user, "user_name").options == ["alice"]
 
@@ -191,8 +196,12 @@ async def test_server_dependencies_apply_before_a_device_is_chosen() -> None:
         await settle()
         assert scan_checks(backend)[-1]["device"] is None
         assert not one(user, "lock_in_amplifier.settling_time_constants").enabled
-        await user.should_see("Choose a sample")
-        await user.should_see("Enter a user name; Enter an experiment ID")
+        # Nothing is marked as an error before the user touches it, but Start
+        # always says what it still needs.
+        await user.should_see(
+            "To start, choose a sample, enter a user name, enter an experiment ID."
+        )
+        await user.should_not_see("Enter a user name")
         assert not one(user, "start").enabled
 
 
@@ -232,8 +241,16 @@ async def test_form_sends_changes_and_follows_server_dependencies() -> None:
             "lock_in_amplifier.auto_settle": False,
         }
         assert one(user, "lock_in_amplifier.settling_time_constants").enabled
-        await user.should_see("3 wavelengths · EQE scan")
-        await user.should_see("ref_si: ref-scan")
+        await user.should_see("3 wavelengths")
+        await user.should_see("Uses the ref_si reference from ref-scan")
+        assert one(user, "start").text == "Start EQE scan"
+        await user.should_see("2 changed from the defaults")
+        user.find(marker="reset:monochromator.start_nm").click()
+        await settle()
+        assert one(user, "monochromator.start_nm").value == 500.0
+        assert scan_checks(backend)[-1]["values"] == {
+            "lock_in_amplifier.auto_settle": False
+        }
 
 
 async def test_server_errors_are_shown_and_block_start() -> None:
@@ -307,6 +324,7 @@ async def test_busy_state_stop_and_live_points() -> None:
             {
                 "index": 0,
                 "row": {"wavelength_nm": 500.0, "current_a": 2e-9, "eqe": 0.5},
+                "directory": "/data/share/alice/run-1/scan-folder",
             },
         )
         await settle()
@@ -315,7 +333,12 @@ async def test_busy_state_stop_and_live_points() -> None:
         assert not one(user, "monochromator.start_nm").enabled
         assert not one(user, "apply_chopper").enabled
         assert one(user, "stop").enabled
-        await user.should_see("Last point: 500 nm, 2 nA, EQE 50 %")
+        await user.should_see("Scanning · 1/3")
+        await user.should_see("1 of 3 points")
+        await user.should_see("2 nA")
+        await user.should_see("50 %")
+        await user.should_see("alice/run-1/scan-folder")
+        assert one(user, "start").text == "Instruments in use"
         plots = charts(user)
         assert plots[0].options["series"][0]["data"] == [[500.0, 2e-9]]
         assert plots[1].options["series"][0]["data"] == [[500.0, 50.0]]
@@ -337,8 +360,11 @@ async def test_busy_state_stop_and_live_points() -> None:
         )
         backend.emit("status", {"busy": False, "operation": None})
         await settle()
-        await user.should_see("EQE scan: cell device 2 (slot B) — stopped")
+        await user.should_see("cell · device 2")
+        assert one(user, "run_result").text == "Stopped"
+        await user.should_see("Stopped at")
         assert one(user, "start").enabled
+        assert one(user, "start").text == "Start EQE scan"
         assert not one(user, "stop").enabled
 
 
@@ -359,9 +385,9 @@ async def test_reference_runs_explain_the_empty_eqe_plot() -> None:
         )
         await settle()
         plots = charts(user)
-        assert (
-            plots[1].options["title"]["subtext"] == "Reference scan: EQE not calculated"
-        )
+        note = plots[1].options["graphic"][0]["style"]["text"]
+        assert note == "EQE is not calculated for reference scans"
+        await user.should_see("Reference scan")
         assert plots[1].options["xAxis"]["min"] == 499.0
 
 

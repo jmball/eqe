@@ -64,39 +64,53 @@ structure, so try them once on those systems before relying on them.
 
 ## The page
 
-- **Header:** connection and busy/idle state, the running operation's current
-  step, and **Stop**. Stop is enabled whenever an operation runs and the server
-  can be reached. If the server is unreachable, a banner says so and every
+- **App bar:** the status (Idle, "Scanning · 12/41", "Applying chopper",
+  Stopping…, or Offline) with the step in progress, the connection state, a
+  theme switch (follow the system, dark, or light), and **Stop**. Stop is red
+  whenever an operation runs and the server can be reached, and otherwise a
+  grey outline. If the server is unreachable, a banner says so and every
   control, including Stop, is disabled until it returns; use the instruments'
   own controls in an emergency.
-- **Run:** user name and experiment ID, chosen from existing folders or typed as
-  new names (a hint says when a new folder will be created). Nothing is
-  remembered between page loads. Results are saved under
-  `LOCATION/USER_NAME/EXPERIMENT_ID/`.
-- **Device:** one row per mounting slot. The sample list offers the reference
-  samples, which select their device number automatically, or a typed sample
-  name with a free choice of device. One sample and one device are scanned per
-  run.
-- **Settings:** one section per settings group, generated from the server's
-  description: a list for fields with choices, a switch for on/off values, and
-  a number otherwise, in base SI units (nm for wavelengths). Only values you
-  change are sent, and recorded, as overrides. The server checks the form as
-  you type: errors appear on the fields, inactive fields (such as manual
-  settling while automatic settling is on) are disabled, and the summary shows
-  the number of wavelengths and the references an EQE scan would use. **Start
-  scan** is enabled only when the check passes. **Reset settings** restores the
-  configured defaults.
-- **Plots:** measured current and EQE (%) against wavelength for the current or
-  last scan, each with a log-scale switch. A reference scan shows no EQE.
-- **Utilities:** one card per configured utility. Changes are staged until
-  **Apply**, which sends all of the card's fields in one operation; "Not applied
-  yet" marks staged values that differ from the last applied state. "Last
-  applied" shows the values, who applied them, and when, including the rest
-  state restored after each scan; it reads "unknown" after a server restart or
-  a failure.
-- **Notices:** outcomes, save-location warnings, and a red banner when cleanup
-  failed (outputs may still be on), which stays until someone acknowledges it
-  or a later operation cleans up successfully.
+- **Measure tab** (left):
+  - **Run:** user name and experiment ID, chosen from existing folders or
+    typed as new names (a hint says when a new folder will be created).
+    Nothing is remembered between page loads. Results are saved under
+    `LOCATION/USER_NAME/EXPERIMENT_ID/`.
+  - **Device:** one sample field per mounting slot. Reference samples select
+    their device and lock it; a typed sample name takes any device. One
+    sample and one device are scanned per run.
+  - **Settings:** one collapsible section per settings group, generated from
+    the server's description. Collapsed sections summarise their values;
+    sections with changes or errors are highlighted and open. Fields with
+    choices are lists, on/off values are switches, and numbers show their
+    unit as a suffix and their allowed range while editing, in base SI units
+    (nm for wavelengths). A changed field offers a reset to its default, and
+    **Reset all** restores every default. Only changed values are sent, and
+    recorded, as overrides. Inactive fields, such as manual settling while
+    automatic settling is on, are disabled.
+  - **Start** stays at the bottom of the panel. It names what it will do
+    ("Start EQE scan"), shows the number of wavelengths and the reference each
+    detector will use, and explains what is still needed when it is disabled.
+    The server checks the form as you type; problems with names and the
+    device are shown once you have edited them or tried to start.
+- **Instruments tab:** one card per configured utility. Changes are staged
+  until **Apply**, which sends all of the card's fields in one operation; the
+  card shows whether its values are applied and what was last applied, by
+  whom, and when, including the rest state restored after each scan. It reads
+  "unknown" after a server restart or a failure.
+- **Run summary** (right): the sample and device, scan type, and result; a
+  progress bar with elapsed and estimated remaining time; the latest
+  wavelength, current, EQE, and phase; and where the scan was saved, with a
+  copy button.
+- **Plots:** photocurrent and EQE (%) against wavelength for the current or
+  last scan, with engineering-unit axes, a linear/log switch, zoom, and PNG
+  export. A reference scan shows no EQE.
+- **Notices:** outcomes and save-location warnings appear briefly at the
+  bottom right. A red banner reports a cleanup failure (outputs may still be
+  on) until someone acknowledges it or a later operation cleans up.
+
+The layout keeps the panel and plots side by side down to tablet width and
+stacks them on narrower screens.
 
 Controls are disabled while an operation runs. The GUI decides nothing itself:
 labels, units, limits, field dependencies, and validation all come from the

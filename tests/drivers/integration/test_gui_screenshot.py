@@ -29,7 +29,7 @@ def test_demo_screenshot_renders_the_page(tmp_path: Path) -> None:
             "--output",
             str(output),
             "--eval",
-            "[...document.querySelectorAll('.q-badge')].map(b => b.innerText)"
+            "['Connected', 'Idle'].filter(t => document.body.innerText.includes(t))"
             ".join(',') + '|' + [...document.querySelectorAll('button')]"
             ".find(b => /stop/i.test(b.innerText)).disabled",
         ],

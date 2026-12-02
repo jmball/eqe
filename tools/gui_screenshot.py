@@ -241,7 +241,9 @@ async def capture(
     full_page : bool, optional
         Grow the viewport to the page's full height before capturing.
     expression : str or None, optional
-        JavaScript evaluated in the page after the wait.
+        JavaScript evaluated in the page after the wait, before the capture. A
+        promise is awaited, so an async function can click through the page
+        and wait for it to update.
     sandbox : bool, optional
         Keep the browser sandbox.
 
@@ -265,7 +267,10 @@ async def capture(
             value = None
             if expression is not None:
                 result = await page.call(
-                    "Runtime.evaluate", expression=expression, returnByValue=True
+                    "Runtime.evaluate",
+                    expression=expression,
+                    returnByValue=True,
+                    awaitPromise=True,
                 )
                 value = result.get("result", {}).get("value")
             if full_page:
@@ -479,7 +484,11 @@ def parser() -> argparse.ArgumentParser:
         help="With --demo, do not run the reference and EQE scans",
     )
     result.add_argument(
-        "--eval", help="JavaScript to evaluate in the page; its value is printed"
+        "--eval",
+        help=(
+            "JavaScript evaluated before the capture (promises are awaited, so it "
+            "can click and wait); its value is printed"
+        ),
     )
     result.add_argument("--browser", help="Browser executable (searched on PATH)")
     result.add_argument(
