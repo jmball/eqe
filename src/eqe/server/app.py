@@ -358,12 +358,32 @@ def create_app(
         """
         await websocket.accept()
         queue = hub.subscribe()
-        try:
+
+        async def send() -> None:
+            """Forward events to the client."""
             while True:
                 await websocket.send_json(await queue.get())
-        except WebSocketDisconnect:
-            pass
+
+        async def receive() -> None:
+            """Wait for the client to disconnect or the server to close it.
+
+            Without this, a handler waiting for the next event would not notice
+            a closed connection, and server shutdown would wait for it.
+            """
+            while True:
+                await websocket.receive_text()
+
+        tasks = {asyncio.create_task(send()), asyncio.create_task(receive())}
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                try:
+                    await task
+                except (asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
+                    pass
             hub.unsubscribe(queue)
 
     return app

@@ -369,6 +369,30 @@ class ApiTests:
             502.0,
         ]
 
+    def test_shutdown_is_not_held_up_by_connected_clients(self, tmp_path) -> None:
+        """A real server stops promptly while an idle event client stays open."""
+        uvicorn = pytest.importorskip("uvicorn")
+        client_module = pytest.importorskip("websockets.sync.client")
+        (tmp_path / "setup.toml").write_text(CONFIG, encoding="utf-8")
+        (tmp_path / "si.csv").write_text("wavelength_nm,eqe\n300,0.5\n1100,0.5\n")
+        config = load_experiment_config(tmp_path / "setup.toml")
+        app = create_app(config, FakeOperations(config))
+        server = uvicorn.Server(
+            uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning")
+        )
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        for _ in range(500):
+            if server.started:
+                break
+            time.sleep(0.01)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        with client_module.connect(f"ws://127.0.0.1:{port}/events"):
+            time.sleep(0.2)
+            server.should_exit = True
+            thread.join(timeout=10)
+            assert not thread.is_alive(), "server shutdown waited for the client"
+
     def test_scan_records_the_utility_rest_state(self, setup) -> None:
         """After a scan that reached the instruments, the rest state is known."""
         client, _, _ = setup
