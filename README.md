@@ -33,6 +33,25 @@ settings, with live current and EQE plots. Check a real installation with the
 [hardware acceptance checklist](docs/hardware-acceptance.md) before relying on
 them.
 
+## Quick start
+
+To run the experiment server and GUI on one computer, start the launcher for
+your system from the repository folder. It installs [uv](https://docs.astral.sh/uv/)
+if needed (git must already be installed, to fetch the instrument drivers),
+installs the locked dependencies, starts both services, and opens the page in
+your default browser:
+
+| System | Launcher |
+|---|---|
+| Windows | double-click `launchers\start-eqe-windows.cmd` |
+| macOS | double-click `launchers/start-eqe-macos.command` |
+| Linux | run `launchers/start-eqe-linux.sh` |
+
+Pass your installation's configuration with `--config FILE`, or set the
+`EQE_CONFIG` environment variable; otherwise the hardware-free virtual example
+is used. Press Ctrl-C in the launcher's window to stop. See
+[the GUI guide](docs/gui.md#starting-everything-on-one-computer) for details.
+
 ## Installation
 
 Install from the repository using pip:

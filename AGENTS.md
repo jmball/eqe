@@ -34,6 +34,13 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   builds every input from GET /config and leaves validation to the server.
   `tests/gui/` drives the page with NiceGUI's simulated user and a fake
   backend. See `docs/gui.md`.
+- `launchers/start-eqe-{windows.cmd,macos.command,linux.sh}` install uv if
+  missing, check for git, `uv sync --locked --inexact` the server, gui, and
+  hardware extras, and run `eqe-launch` (`src/eqe/launch.py`) with the project
+  interpreter. eqe-launch starts both services on 127.0.0.1 in their own
+  process groups and forwards Ctrl-C/hangup (Ctrl+Break on Windows) so the
+  server's cleanup always runs. Keep the .cmd file CRLF (`.gitattributes`) and
+  the shell scripts executable and compatible with macOS bash 3.2.
 - `tools/gui_screenshot.py` renders the GUI in headless Chromium over the
   DevTools protocol and saves a PNG (optionally evaluating JavaScript). With
   `--demo` it serves the virtual setup on free ports and runs scans first; it

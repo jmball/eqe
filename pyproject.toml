@@ -21,6 +21,7 @@ dependencies = []
 [project.scripts]
 eqe-server = "eqe.server.cli:main"
 eqe-gui = "eqe.gui.cli:main"
+eqe-launch = "eqe.launch:main"
 
 [project.optional-dependencies]
 # Native instrument drivers. uv.lock pins each to a commit; run

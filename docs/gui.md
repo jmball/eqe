@@ -17,6 +17,45 @@ Then open <http://127.0.0.1:8080>. `--host 0.0.0.0` serves the page to other
 machines; like the server, it has no authentication. Several browser tabs, on
 any machine, share one connection to the server and see the same state.
 
+## Starting everything on one computer
+
+The scripts in `launchers/` set up and start both services on the computer they
+run on:
+
+- `start-eqe-windows.cmd` (double-click, or run it in a terminal),
+- `start-eqe-macos.command` (double-click in Finder; if macOS blocks it,
+  right-click it and choose Open),
+- `start-eqe-linux.sh` (run it in a terminal).
+
+Each script:
+
+1. finds uv, or installs it with the official installer from
+   <https://astral.sh/uv>, which adds it to your user `PATH`;
+2. checks that git is installed (uv needs it to fetch the instrument drivers
+   from GitHub) and explains how to install it if not;
+3. installs the locked dependencies with the server, gui, and hardware extras,
+   leaving any other installed extras in place;
+4. runs `eqe-launch`, which starts `eqe-server`, waits until it answers,
+   starts `eqe-gui`, and opens <http://127.0.0.1:8080> in the default browser.
+
+Options after the script name go to `eqe-launch`: `--config FILE` (default:
+the `EQE_CONFIG` environment variable, else the hardware-free virtual
+example), `--server-port` (8000), `--gui-port` (8080), and `--no-browser`. Both
+services listen only on this computer (127.0.0.1); start `eqe-server` and
+`eqe-gui` yourself to serve other machines.
+
+**Stop with Ctrl-C** in the launcher's window. The launcher stops the GUI,
+then the server, and waits for the server to stop any running scan and switch
+the outputs off. A second Ctrl-C exits at once and may leave outputs on. On
+Linux and macOS, closing the terminal window also stops EQE safely. **On
+Windows, closing the console window ends everything without cleanup**, so use
+Ctrl-C there. If a port is already in use, EQE is probably still running, or
+choose other ports.
+
+The Linux launcher and `eqe-launch` are tested automatically; the Windows and
+macOS scripts follow the same steps but are checked only for syntax and
+structure, so try them once on those systems before relying on them.
+
 ## The page
 
 - **Header:** connection and busy/idle state, the running operation's current
