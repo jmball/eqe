@@ -28,6 +28,12 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   `/events`, and cleanup-failure alerts. Core `eqe` never imports it. Driver-free
   tests in `tests/server/` use fake operations; `tests/drivers/integration/`
   runs it with the virtual instruments. See `docs/server.md`.
+- `src/eqe/gui/` (the `gui` extra: NiceGUI, aiohttp) is the browser client,
+  started with `eqe-gui --backend URL`. It must never import eqe.experiment,
+  eqe.instruments, or eqe.server (tests/gui/test_imports.py enforces this): it
+  builds every input from GET /config and leaves validation to the server.
+  `tests/gui/` drives the page with NiceGUI's simulated user and a fake
+  backend. See `docs/gui.md`.
 - `examples/experiment_cli.py` and `examples/experiment.toml` demonstrate real hardware
   scans and utility (alignment) actions. Do not run measurement/utility commands
   without authorization; `--help` is hardware-free. Reference-detector CSV values in the

@@ -20,6 +20,7 @@ dependencies = []
 
 [project.scripts]
 eqe-server = "eqe.server.cli:main"
+eqe-gui = "eqe.gui.cli:main"
 
 [project.optional-dependencies]
 # Native instrument drivers. uv.lock pins each to a commit; run
@@ -37,6 +38,12 @@ postprocessing = ["numpy", "scipy"]
 server = [
     "fastapi>=0.165.0",
     "uvicorn>=0.55.0",
+]
+# The NiceGUI experiment-control client (eqe-gui). aiohttp, also a NiceGUI
+# dependency, is its HTTP and WebSocket client for the server.
+gui = [
+    "nicegui>=4.1.0",
+    "aiohttp>=3.14.4",
 ]
 
 [dependency-groups]

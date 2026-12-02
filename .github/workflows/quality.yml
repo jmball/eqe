@@ -20,16 +20,18 @@ jobs:
       - run: uv run --locked pytest
       - run: uv run --locked python examples/experiment_cli.py --help
       - run: uv run --locked eqe-server --help
+      - run: uv run --locked eqe-gui --help
       - run: uv run --locked python examples/integrated_jsc.py
 
   without-drivers:
-    # The library and server must import and work without the native drivers.
+    # The library, server, and GUI must work without the native drivers.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv sync --locked --extra postprocessing --extra server
+      - run: uv sync --locked --extra postprocessing --extra server --extra gui
       - run: uv run --locked python -c "import eqe, eqe.instruments, eqe.experiment"
       - run: uv run --locked python -c "import eqe.server.app"
       - run: uv run --locked eqe-server --help
+      - run: uv run --locked eqe-gui --help
       - run: uv run --locked pytest --ignore=tests/drivers
