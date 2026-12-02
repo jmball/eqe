@@ -21,6 +21,13 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
 - `src/eqe/experiment/` contains experiment request validation, reference
   selection/interpolation, incremental storage, and explicit scan sequencing.
   See `docs/eqe-experiment.md`.
+- `src/eqe/server/` (the `server` extra: FastAPI, uvicorn) is the experiment-
+  control backend, started with `eqe-server --config FILE`. It is the only owner
+  of instrument work: one operation at a time (409 while busy, no queue), a fresh
+  session per operation, cooperative stop, sequence-numbered events on
+  `/events`, and cleanup-failure alerts. Core `eqe` never imports it. Driver-free
+  tests in `tests/server/` use fake operations; `tests/drivers/integration/`
+  runs it with the virtual instruments. See `docs/server.md`.
 - `examples/experiment_cli.py` and `examples/experiment.toml` demonstrate real hardware
   scans and utility (alignment) actions. Do not run measurement/utility commands
   without authorization; `--help` is hardware-free. Reference-detector CSV values in the

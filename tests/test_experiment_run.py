@@ -22,6 +22,7 @@ from eqe.instruments import (
     MeasurementStopped,
     Mode,
     Monochromator,
+    cleanup_failures,
     instrument_attribute,
 )
 from tests.support.lockin import FakeLockInAmplifier
@@ -1028,6 +1029,63 @@ class ExperimentRunnerTests:
         assert self.lockin.acquisitions == 0
         (metadata_path,) = self.config.output_directories[0].rglob("metadata.json")
         assert json.loads(metadata_path.read_text())["stopped"] is True
+
+    def test_status_reports_each_step(self) -> None:
+        """Callers see each step, ending with cleanup."""
+        steps: list[str] = []
+        run_experiment(
+            self.instruments,
+            self.config,
+            self.request(
+                Device("reference_sample", 1, "A"),
+                settings={"start_nm": 500, "stop_nm": 501, "step_nm": 1},
+            ),
+            on_status=steps.append,
+        )
+        assert steps[0].startswith("Checking save locations")
+        assert steps[1] == "Selecting slot A device 1"
+        assert "Moving monochromator to 501 nm (2 of 2)" in steps
+        assert "Settling and acquiring at 500 nm (1 of 2)" in steps
+        assert steps[-1] == "Switching outputs off and restoring the rest state"
+
+    def test_cleanup_failures_are_identifiable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failure while restoring the rest state is marked as cleanup."""
+        import eqe.experiment.run as run_module
+
+        calls = {"count": 0}
+        original = run_module.rest_wavelength
+
+        def rest(config) -> float:
+            """Answer validation, then fail during cleanup.
+
+            Parameters
+            ----------
+            config : ExperimentConfig
+                Configuration.
+
+            Returns
+            -------
+            float
+                Rest wavelength in nm.
+            """
+            calls["count"] += 1
+            if calls["count"] > 1:
+                raise RuntimeError("monochromator did not answer")
+            return original(config)
+
+        monkeypatch.setattr(run_module, "rest_wavelength", rest)
+        with pytest.raises(RuntimeError) as caught:
+            run_experiment(
+                self.instruments,
+                self.config,
+                self.request(Device("reference_sample", 1, "A")),
+            )
+        (failure,) = cleanup_failures(caught.value)
+        assert "did not answer" in str(failure)
+        assert cleanup_failures(RuntimeError("ordinary failure")) == []
+        assert not self.led.enabled
 
     def test_unmapped_device_fails_before_storage(self) -> None:
         """Reject devices outside the configured mapping before any switching."""

@@ -24,6 +24,10 @@ hardware template and overrides its resource addresses, explicit adapter modes,
 and output directories. Configuration overlays and inferred instrument roles
 are described in the [experiment guide](docs/eqe-experiment.md).
 
+The [experiment-control server](docs/server.md) (`eqe-server`, the `server`
+extra) runs scans and utilities for graphical clients and scripts over HTTP and
+a WebSocket, one operation at a time, with a cooperative stop.
+
 ## Installation
 
 Install from the repository using pip:

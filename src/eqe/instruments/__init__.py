@@ -35,10 +35,11 @@ from .roles import (
     ReferenceSource,
     wavelength_position,
 )
-from .session import InstrumentSession
+from .session import InstrumentSession, cleanup_failures
 from .stopping import MeasurementStopped, check_stop, wait_or_stop
 
 __all__ = [
+    "cleanup_failures",
     "MeasurementStopped",
     "check_stop",
     "wait_or_stop",

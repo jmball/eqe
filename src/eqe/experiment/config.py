@@ -119,6 +119,8 @@ UTILITY_FIELDS: Mapping[str, Mapping[str, FieldDescriptor]] = MappingProxyType(
 # Names that become path components: sample names, user names, and experiment
 # IDs. Portable across operating systems, without spaces or hidden names.
 _NAME_PATTERN = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}")
+NAME_PATTERN = _NAME_PATTERN.pattern
+"""Regular expression a whole sample, user, or experiment name must match."""
 
 
 @dataclass(frozen=True)

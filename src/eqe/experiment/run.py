@@ -53,6 +53,7 @@ from .utilities import rest_chopper, rest_wavelength, set_chopper
 
 PointCallback = Callable[[Mapping[str, object], Path, Path], None]
 WarningCallback = Callable[[str], None]
+StatusCallback = Callable[[str], None]
 
 logger = logging.getLogger(__name__)
 
@@ -415,6 +416,7 @@ def _scan(
     experiment_id: str,
     warn: Warn,
     stop: threading.Event | None = None,
+    status: StatusCallback | None = None,
 ) -> ScanResult:
     """Save one device scan, then restore electrical outputs and the rest state.
 
@@ -450,6 +452,8 @@ def _scan(
         Stop request checked between steps and during lock-in waits. When set,
         the scan ends with MeasurementStopped after cleanup, and its metadata
         records status "interrupted" with stopped true.
+    status : callable or None, optional
+        Receives a short description of each step as it starts.
 
     Returns
     -------
@@ -484,6 +488,8 @@ def _scan(
 
     stem = f"{timestamp()}_{device.identifier}"
     scan_path = experiment_path / stem
+    report = status or (lambda message: None)
+    report(f"Checking save locations for {device.identifier}")
     roots, unavailable, references = _prepare_locations(
         config, wavelengths, experiment_path, scan_path, is_reference, warn
     )
@@ -542,11 +548,13 @@ def _scan(
         raise
     try:
         check_stop(stop)
+        report(f"Selecting slot {device.slot} device {device.device_number}")
         _electrical_off(instruments)
         device_selector = instruments.device_selector
         assert device_selector is not None
         _assign(device_selector, "selection", (device.slot, device.device_number))
 
+        report("Applying instrument settings")
         # Fixed installation settings, in configured order. Outputs are off, and
         # the chopper is stopped first because its blade and reference modes
         # change only while stopped.
@@ -576,6 +584,7 @@ def _scan(
             _assign(current_to_voltage_converter, "bias", settings["bias"])
         _optional(current_to_voltage_converter, "bias_enabled", True)
         check_stop(stop)
+        report("Enabling bias and LEDs")
         for name, led in instruments.led_drivers.items():
             _assign(led, "enabled", bool(led_currents[name] > 0))
 
@@ -584,6 +593,8 @@ def _scan(
         )
         for index, wavelength in enumerate(wavelengths):
             check_stop(stop)
+            progress = f"{wavelength:g} nm ({index + 1} of {len(wavelengths)})"
+            report(f"Moving monochromator to {progress}")
             # A move is one instrument command and always completes.
             monochromator.wavelength = wavelength
             actual = monochromator.wavelength
@@ -592,7 +603,9 @@ def _scan(
                     f"Monochromator returned {actual} nm, requested {wavelength} nm"
                 )
             check_stop(stop)
+            report(f"Auto-ranging lock-in at {progress}")
             lock_in_amplifier.auto_range(stop=stop)
+            report(f"Settling and acquiring at {progress}")
             acquisition = lock_in_amplifier.acquire(
                 duration=settings["duration"] or None,
                 settling_time_constants=settling,
@@ -647,6 +660,7 @@ def _scan(
             )
             del acquisition
             rows.append(row)
+            report(f"Saving {progress}")
             confirmed = storage.write(
                 {
                     "metadata.json": metadata_bytes(metadata),
@@ -668,18 +682,24 @@ def _scan(
         metadata["error"] = str(error)
         metadata["stopped"] = isinstance(error, MeasurementStopped)
     finally:
+        report("Switching outputs off and restoring the rest state")
+        # Notes starting "Cleaning up" mark cleanup failures, as in sessions,
+        # so callers can tell them from the scan's own failure.
         try:
             _electrical_off(instruments)
         except BaseException as error:
+            error.add_note("Cleaning up electrical outputs after the scan")
             failures.append(error)
         try:
             monochromator.wavelength = rest_wavelength(config)
         except BaseException as error:
+            error.add_note("Cleaning up: returning the monochromator to rest")
             failures.append(error)
         if instruments.chopper is not None:
             try:
                 _rest_chopper(instruments.chopper, config)
             except BaseException as error:
+                error.add_note("Cleaning up: restoring the chopper rest state")
                 failures.append(error)
         metadata["finished_at"] = datetime.now(UTC).isoformat()
         try:
@@ -707,6 +727,7 @@ def run_experiment(
     on_point: PointCallback | None = None,
     on_warning: WarningCallback | None = None,
     stop: threading.Event | None = None,
+    on_status: StatusCallback | None = None,
 ) -> tuple[ScanResult, ...]:
     """Measure ordered devices, selecting current references before each DUT.
 
@@ -740,6 +761,10 @@ def run_experiment(
         ranging, and record waits promptly. A monochromator move or other single
         instrument command already in progress completes first. Cleanup then
         runs as for any failure, and the remaining devices are skipped.
+    on_status : callable or None, optional
+        Receives a short description of each scan step as it starts, such as
+        "Moving monochromator to 550 nm (3 of 41)". Called from the running
+        thread; exceptions stop the run and trigger cleanup.
 
     Returns
     -------
@@ -806,6 +831,7 @@ def run_experiment(
                 request.experiment_id,
                 warn,
                 stop,
+                on_status,
             )
         )
     return tuple(results)

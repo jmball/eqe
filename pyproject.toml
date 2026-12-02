@@ -18,6 +18,9 @@ classifiers = [
 ]
 dependencies = []
 
+[project.scripts]
+eqe-server = "eqe.server.cli:main"
+
 [project.optional-dependencies]
 # Native instrument drivers. uv.lock pins each to a commit; run
 # `uv lock --upgrade-package <name>` to move a driver to its latest commit.
@@ -30,10 +33,22 @@ hardware = [
     "snaith-mux @ git+https://github.com/jmball/snaith_mux.git",
 ]
 postprocessing = ["numpy", "scipy"]
+# The experiment-control HTTP/WebSocket server (eqe-server).
+server = [
+    "fastapi>=0.165.0",
+    "uvicorn>=0.55.0",
+]
 
 [dependency-groups]
 # Installed by every `uv sync`. Versions are pinned here and locked in uv.lock.
-dev = ["ruff==0.17.3", "ty==0.0.92", "packaging==26.3", "pytest==9.2.0"]
+dev = [
+    "ruff==0.17.3",
+    "ty==0.0.92",
+    "packaging==26.3",
+    "pytest==9.2.0",
+    # The test client for the FastAPI server.
+    "httpx==0.29.0",
+]
 
 [project.urls]
 Homepage = "https://github.com/jmball/eqe"

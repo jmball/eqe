@@ -168,3 +168,37 @@ class InstrumentSession:
                 ([exc] if exc is not None else []) + failures,
             ) from None
         return False
+
+
+CLEANUP_NOTE_PREFIXES = ("Cleaning up", "Disconnecting resource")
+"""Note prefixes that sessions and the experiment add to cleanup failures."""
+
+
+def cleanup_failures(error: BaseException | None) -> list[BaseException]:
+    """Find the cleanup failures within an exception and its groups.
+
+    Sessions and the experiment runner add a note starting with one of
+    CLEANUP_NOTE_PREFIXES to each failure while switching outputs off,
+    restoring state, or disconnecting. Such a failure means an output may still
+    be on, so callers report it more prominently than an ordinary failure.
+
+    Parameters
+    ----------
+    error : BaseException or None
+        Exception raised by an operation, possibly an exception group.
+
+    Returns
+    -------
+    list of BaseException
+        Cleanup failures in traversal order; empty for None or none found.
+    """
+    if error is None:
+        return []
+    notes = getattr(error, "__notes__", ())
+    if any(str(note).startswith(CLEANUP_NOTE_PREFIXES) for note in notes):
+        return [error]
+    if isinstance(error, BaseExceptionGroup):
+        return [
+            failure for inner in error.exceptions for failure in cleanup_failures(inner)
+        ]
+    return []
