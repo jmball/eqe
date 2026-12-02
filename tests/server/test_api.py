@@ -315,6 +315,18 @@ class ApiTests:
         assert response.status_code == 422
         assert operations.requests == []
 
+    def test_check_without_a_device_reports_field_states(self, setup) -> None:
+        """Forms can be checked before a device is chosen, but not started."""
+        client, operations, _ = setup
+        body = form(lock_in_amplifier__auto_settle=False)
+        del body["device"]
+        result = client.post("/scan/check", json=body).json()
+        assert result["ok"] is False and result["errors"]["devices"]
+        field = result["fields"]["lock_in_amplifier.settling_time_constants"]
+        assert field["active"] is True
+        assert client.post("/scan", json=body).status_code == 422
+        assert operations.requests == []
+
     def test_one_operation_at_a_time_and_stop_from_any_client(self, setup) -> None:
         """A second operation is refused while busy; stop ends the first."""
         client, operations, _ = setup

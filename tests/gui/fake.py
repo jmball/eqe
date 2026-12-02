@@ -176,11 +176,17 @@ def check_ok(body: Any) -> tuple[int, Any]:
     paths = [f["path"] for group in CONFIG["settings"] for f in group["fields"]]
     fields = {path: {"active": True, "errors": []} for path in paths}
     fields["lock_in_amplifier.settling_time_constants"]["active"] = not auto
-    reference = body["device"]["sample_name"] == "ref_si"
+    device = body["device"]
+    reference = device is not None and device["sample_name"] == "ref_si"
     return 200, {
-        "ok": True,
+        "ok": device is not None,
         "fields": fields,
-        "errors": {"devices": [], "user_name": [], "experiment_id": [], "request": []},
+        "errors": {
+            "devices": [] if device else ["request must include at least one device"],
+            "user_name": [],
+            "experiment_id": [],
+            "request": [],
+        },
         "points": 3,
         "kind": "reference" if reference else "eqe",
         "references": []

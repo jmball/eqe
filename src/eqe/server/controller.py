@@ -151,15 +151,16 @@ class ScanForm:
     ----------
     user_name, experiment_id : str
         Names choosing the output folder.
-    device : Device
-        The single device to scan.
+    device : Device or None
+        The single device to scan; None when none is chosen yet, which a
+        check reports as a devices error.
     values : mapping
         Changed setting values keyed by setting path.
     """
 
     user_name: str
     experiment_id: str
-    device: Device
+    device: Device | None
     values: Mapping[str, object] = field(default_factory=dict)
 
 
@@ -269,14 +270,14 @@ class Controller:
         """
         result = check_form(
             self.config,
-            devices=[form.device],
+            devices=[] if form.device is None else [form.device],
             user_name=form.user_name,
             experiment_id=form.experiment_id,
             values=form.values,
             record_capacity=self.record_capacity,
         )
         result.update(kind=None, references=[], unreachable={})
-        if not result["ok"]:
+        if not result["ok"] or form.device is None:
             return result
         request, _ = self._request(form)
         resolved = check_request(
@@ -311,7 +312,7 @@ class Controller:
         """
         return form_request(
             self.config,
-            devices=[form.device],
+            devices=[] if form.device is None else [form.device],
             user_name=form.user_name,
             experiment_id=form.experiment_id,
             values=form.values,
@@ -360,7 +361,7 @@ class Controller:
             If another operation is running.
         """
         check = self.check_scan(form)
-        if not check["ok"]:
+        if not check["ok"] or form.device is None:
             raise Invalid(check)
         request, _ = self._request(form)
         resolved = check_request(

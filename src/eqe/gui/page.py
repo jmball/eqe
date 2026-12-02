@@ -385,17 +385,17 @@ class ScanPanel:
 
     # Checking and starting ---------------------------------------------------
 
-    def body(self) -> tuple[dict[str, Any] | None, str | None]:
+    def body(self) -> tuple[dict[str, Any], str | None]:
         """Build the scan request body.
 
         Returns
         -------
         tuple
-            Body and None, or None and why it cannot be built.
+            Body, and why no device is chosen (None when one is). Without a
+            device the body can still be checked, so the server reports which
+            fields are active, but not started.
         """
         device, problem = self.device()
-        if device is None:
-            return None, problem
         return {
             "user_name": self.user.value or "",
             "experiment_id": self.experiment.value or "",
@@ -403,7 +403,7 @@ class ScanPanel:
             "values": {
                 path: item.value for path, item in self.inputs.items() if item.changed
             },
-        }, None
+        }, problem
 
     def changed(self) -> None:
         """Schedule a server check after the form stops changing."""
@@ -430,16 +430,30 @@ class ScanPanel:
         """Ask the server to validate the form and show the result."""
         self._update_hints({})
         body, problem = self.body()
-        if body is None:
-            self.show({"ok": False, "fields": {}, "errors": {"devices": [problem]}})
-            return
         number = self._check_number
         try:
             status, result = await self.page.link.request("POST", "/scan/check", body)
         except BackendUnavailable:
             return
-        if number == self._check_number and status == 200:
-            self.show(result)
+        if number != self._check_number:
+            return
+        if status != 200:
+            # Such as a server of a different version; Start stays disabled.
+            self.show(
+                {
+                    "ok": False,
+                    "errors": {
+                        "request": [
+                            f"The server could not check the form (HTTP {status})"
+                        ]
+                    },
+                }
+            )
+            return
+        if problem is not None:
+            # Say what to do instead of the server's generic message.
+            result["errors"]["devices"] = [problem]
+        self.show(result)
 
     def show(self, result: dict[str, Any]) -> None:
         """Show a check result on the generated inputs.
@@ -500,7 +514,7 @@ class ScanPanel:
     async def start_scan(self) -> None:
         """Start the scan described by the form."""
         body, problem = self.body()
-        if body is None:
+        if problem is not None:
             ui.notify(problem, type="warning")
             return
         status, result = await self.page.post("/scan", body)
@@ -944,9 +958,10 @@ class ControlPage:
         self.scan.set_enabled(editable)
         for panel in self.utilities:
             panel.set_enabled(editable)
-        self.stop_button.set_enabled(
-            connected and busy and not operation.get("stopping")
-        )
+        stoppable = connected and busy and not operation.get("stopping")
+        self.stop_button.set_enabled(stoppable)
+        # A disabled red button still looks active, so grey it out.
+        self.stop_button.props["color"] = "negative" if stoppable else "grey"
 
     def _notify(self) -> None:
         """Pop up warnings and outcomes that arrived since the last refresh."""

@@ -51,8 +51,10 @@ class ScanModel(BaseModel):
     ----------
     user_name, experiment_id : str
         Names choosing the output folder.
-    device : DeviceModel
-        The device to scan.
+    device : DeviceModel or None
+        The device to scan. It may be omitted when only checking a form, so
+        field states can be reported before a device is chosen; starting a
+        scan requires it.
     values : dict
         Changed setting values keyed by setting path, such as
         chopper.frequency; omitted settings use configured defaults.
@@ -60,7 +62,7 @@ class ScanModel(BaseModel):
 
     user_name: str = ""
     experiment_id: str = ""
-    device: DeviceModel
+    device: DeviceModel | None = None
     values: dict[str, Any] = Field(default_factory=dict)
 
     def form(self) -> ScanForm:
@@ -74,7 +76,9 @@ class ScanModel(BaseModel):
         return ScanForm(
             self.user_name,
             self.experiment_id,
-            Device(
+            None
+            if self.device is None
+            else Device(
                 self.device.sample_name, self.device.device_number, self.device.slot
             ),
             self.values,

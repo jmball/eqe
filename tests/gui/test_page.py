@@ -184,6 +184,17 @@ async def test_page_is_generated_from_the_description() -> None:
         assert one(user, "user_name").options == ["alice"]
 
 
+async def test_server_dependencies_apply_before_a_device_is_chosen() -> None:
+    """Inactive fields are disabled from the start, and Start waits for a device."""
+    backend = FakeBackend()
+    async with opened(backend) as (user, _):
+        await settle()
+        assert scan_checks(backend)[-1]["device"] is None
+        assert not one(user, "lock_in_amplifier.settling_time_constants").enabled
+        await user.should_see("Choose a sample")
+        assert not one(user, "start").enabled
+
+
 async def test_reference_sample_fixes_device_and_one_sample_is_chosen() -> None:
     """A reference sample selects its device; choosing another slot clears it."""
     async with opened(FakeBackend()) as (user, _):
@@ -253,6 +264,16 @@ async def test_server_errors_are_shown_and_block_start() -> None:
         await user.should_see("lamp.power is above maximum 5")
         await user.should_see("start_nm must not exceed stop_nm")
         assert one(user, "lamp.power").props.get("error") is True
+        assert not one(user, "start").enabled
+
+
+async def test_failed_checks_are_reported() -> None:
+    """An unexpected check response is shown, and Start stays disabled."""
+    backend = FakeBackend()
+    backend.handlers[("POST", "/scan/check")] = lambda body: (500, None)
+    async with opened(backend) as (user, _):
+        await fill(user)
+        await user.should_see("The server could not check the form (HTTP 500)")
         assert not one(user, "start").enabled
 
 
