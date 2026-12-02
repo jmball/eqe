@@ -355,9 +355,15 @@ and settles for each candidate, and targets 20--80% of full scale. A range
 reversal causes a fresh check at the larger range instead of unbounded cycling.
 Weak signals at the smallest range are accepted. Reference unlock, unresolved
 overload, or a forced RC filter change raises rather than yielding a reading.
-Requested timeouts are checked between operations; custom settling cannot be
-interrupted. Acquisition metadata records the selected mode and actual native
-sensitivity and reserve codes.
+Requested timeouts are checked between operations; a timeout does not cut a
+settling wait short, but a stop request does. Acquisition metadata records the
+selected mode and actual native sensitivity and reserve codes.
+
+The native driver calculates settling delays (`settling_delay()`), and the
+adapter waits them on the host. With a `stop` event, settling, custom ranging,
+and buffer polling end promptly when it is set: buffer storage is paused and
+`MeasurementStopped` is raised. Native Auto Gain and each Auto Reserve are
+single instrument commands, checked for a stop only before they start.
 
 The manufacturer identifies the FA-2448-F set as nominal 320, 590, 665, and
 715 nm filters. These are filter labels, not documented switching boundaries:

@@ -1,10 +1,13 @@
 """Repository-owned lock-in fake shared by role and acquisition tests."""
 
+import threading
+
 from eqe.instruments import (
     LockInAcquisition,
     LockInAmplifier,
     Mode,
     RCFilter,
+    check_stop,
     instrument_attribute,
 )
 
@@ -98,21 +101,30 @@ class FakeLockInAmplifier(LockInAmplifier):
         """
         return (0.0625, 1.0, 16.0, 128.0, 256.0, 512.0)
 
-    def _wait_to_settle(self, time_constants: float | None = None) -> None:
+    def _wait_to_settle(
+        self,
+        time_constants: float | None = None,
+        stop: threading.Event | None = None,
+    ) -> None:
         """Record settling requests without sleeping in the test double.
 
         Parameters
         ----------
         time_constants : float or None, optional
             Requested multiplier, or None for the adapter's internal default.
+        stop : threading.Event or None, optional
+            Stop request; a set event raises MeasurementStopped.
         """
+        check_stop(stop)
         self.settling_requests.append(time_constants)
 
     def initialize(self) -> None:
         """Leave the fake adapter unchanged during initialization."""
         pass
 
-    def auto_range(self, *, timeout: float | None = None) -> None:
+    def auto_range(
+        self, *, timeout: float | None = None, stop: threading.Event | None = None
+    ) -> None:
         """Record one autorange request with immediate synthetic completion.
 
         Parameters
@@ -120,11 +132,17 @@ class FakeLockInAmplifier(LockInAmplifier):
         timeout : float or None, optional
             Completion budget in seconds; ignored because this fake completes
             immediately.
+        stop : threading.Event or None, optional
+            Stop request; a set event raises MeasurementStopped.
         """
+        check_stop(stop)
         self.ranges += 1
 
     def _read_samples(
-        self, sample_count: int, sample_rate: float | None
+        self,
+        sample_count: int,
+        sample_rate: float | None,
+        stop: threading.Event | None = None,
     ) -> LockInAcquisition:
         """Return fake regular samples without performing I/O or sleeping.
 
@@ -134,12 +152,15 @@ class FakeLockInAmplifier(LockInAmplifier):
             Requested pair count.
         sample_rate : float or None
             Recording rate in samples/s, or None for a snapshot.
+        stop : threading.Event or None, optional
+            Stop request; a set event raises MeasurementStopped.
 
         Returns
         -------
         LockInAcquisition
             Owned samples with inferred relative times.
         """
+        check_stop(stop)
         self.acquisitions += 1
         return LockInAcquisition(
             [3.0] * sample_count,

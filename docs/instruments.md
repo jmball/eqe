@@ -352,7 +352,7 @@ sampling configuration.
 
 | Role | Attributes (when supported) | Commands and completion |
 | --- | --- | --- |
-| Lock-in | `low_pass_filter` (RC configuration), `sample_rate` (samples/s), read-only `buffer_capacity`, `input_mode`, `input_coupling`, `input_grounding`, `reference_source`, `harmonic`, optional `synchronous_filter_enabled` / read-only `synchronous_filter_active` | `acquire(duration=None)` returns a snapshot or complete `LockInAcquisition`; `auto_range()` adjusts acquisition ranges once; `acquire(..., settling_time_constants=None)` includes the adapter-recommended wait; zero skips it |
+| Lock-in | `low_pass_filter` (RC configuration), `sample_rate` (samples/s), read-only `buffer_capacity`, `input_mode`, `input_coupling`, `input_grounding`, `reference_source`, `harmonic`, optional `synchronous_filter_enabled` / read-only `synchronous_filter_active` | `acquire(duration=None)` returns a snapshot or complete `LockInAcquisition`; `auto_range()` adjusts acquisition ranges once; `acquire(..., settling_time_constants=None)` includes the adapter-recommended wait; zero skips it; `acquire(..., stop=event)` and `auto_range(stop=event)` end host-side waits with `MeasurementStopped` once the event is set |
 | Monochromator | `wavelength` (nm), `grating`, `filter` | Wavelength assignment selects configured grating/filter and blocks for all movement |
 | current-to-voltage converter | `gain` (V/A), `coupling`, `bias` (V), `bias_enabled`, `remote_sense` | Bias assignment blocks; disabling bias opens the circuit without changing the stored voltage |
 | Chopper | `frequency` (Hz), `enabled` | Driver-specific completion; lock-in reference source remains independent |

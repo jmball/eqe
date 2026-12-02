@@ -1,6 +1,7 @@
 """Explicit EQE sequencing using connected instrument role adapters."""
 
 import logging
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -23,6 +24,7 @@ from ..instruments.settings import (
 from ..instruments.settings import (
     validate_setting as _setting,
 )
+from ..instruments.stopping import MeasurementStopped, check_stop
 from .config import Device, ExperimentConfig, ScanRequest, resolve_request
 from .reference import (
     ReferenceCandidate,
@@ -412,6 +414,7 @@ def _scan(
     user_name: str,
     experiment_id: str,
     warn: Warn,
+    stop: threading.Event | None = None,
 ) -> ScanResult:
     """Save one device scan, then restore electrical outputs and the rest state.
 
@@ -443,6 +446,10 @@ def _scan(
         Validated operator name and experiment identifier recorded in metadata.
     warn : callable
         Receives at most one message per unavailable save location.
+    stop : threading.Event or None, optional
+        Stop request checked between steps and during lock-in waits. When set,
+        the scan ends with MeasurementStopped after cleanup, and its metadata
+        records status "interrupted" with stopped true.
 
     Returns
     -------
@@ -534,6 +541,7 @@ def _scan(
         storage.finish()
         raise
     try:
+        check_stop(stop)
         _electrical_off(instruments)
         device_selector = instruments.device_selector
         assert device_selector is not None
@@ -567,6 +575,7 @@ def _scan(
         if "bias" in current_to_voltage_converter.attributes:
             _assign(current_to_voltage_converter, "bias", settings["bias"])
         _optional(current_to_voltage_converter, "bias_enabled", True)
+        check_stop(stop)
         for name, led in instruments.led_drivers.items():
             _assign(led, "enabled", bool(led_currents[name] > 0))
 
@@ -574,16 +583,20 @@ def _scan(
             None if settings["auto_settle"] else settings["settling_time_constants"]
         )
         for index, wavelength in enumerate(wavelengths):
+            check_stop(stop)
+            # A move is one instrument command and always completes.
             monochromator.wavelength = wavelength
             actual = monochromator.wavelength
             if not isclose(actual, wavelength, rel_tol=0, abs_tol=1e-6):
                 raise RuntimeError(
                     f"Monochromator returned {actual} nm, requested {wavelength} nm"
                 )
-            lock_in_amplifier.auto_range()
+            check_stop(stop)
+            lock_in_amplifier.auto_range(stop=stop)
             acquisition = lock_in_amplifier.acquire(
                 duration=settings["duration"] or None,
                 settling_time_constants=settling,
+                stop=stop,
             )
             gain = current_to_voltage_converter.gain
             if not isfinite(gain) or gain <= 0:
@@ -653,6 +666,7 @@ def _scan(
         failures.append(error)
         metadata["status"] = "interrupted"
         metadata["error"] = str(error)
+        metadata["stopped"] = isinstance(error, MeasurementStopped)
     finally:
         try:
             _electrical_off(instruments)
@@ -692,6 +706,7 @@ def run_experiment(
     *,
     on_point: PointCallback | None = None,
     on_warning: WarningCallback | None = None,
+    stop: threading.Event | None = None,
 ) -> tuple[ScanResult, ...]:
     """Measure ordered devices, selecting current references before each DUT.
 
@@ -719,11 +734,22 @@ def run_experiment(
         Receives a message, at most once per save location per scan, when a
         location is unavailable or fails. Messages are also logged through the
         eqe.experiment.run logger.
+    stop : threading.Event or None, optional
+        Cooperative stop request, normally set from another thread. It is
+        checked before each device and each step, and it ends lock-in settling,
+        ranging, and record waits promptly. A monochromator move or other single
+        instrument command already in progress completes first. Cleanup then
+        runs as for any failure, and the remaining devices are skipped.
 
     Returns
     -------
     tuple of ScanResult
         Saved scan paths and summaries, without full raw buffers in memory.
+
+    Raises
+    ------
+    MeasurementStopped
+        If stop is set; the interrupted scan's data and metadata are kept.
     """
     resolved = resolve_request(config, request)
     _validate_hardware(
@@ -764,6 +790,7 @@ def run_experiment(
         )
     results = []
     for device in resolved.devices:
+        check_stop(stop)
         results.append(
             _scan(
                 instruments,
@@ -778,6 +805,7 @@ def run_experiment(
                 request.user_name,
                 request.experiment_id,
                 warn,
+                stop,
             )
         )
     return tuple(results)

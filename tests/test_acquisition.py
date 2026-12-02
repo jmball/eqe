@@ -229,13 +229,15 @@ class AcquisitionTests:
         class ChangingRateDuringSettling(FakeLockInAmplifier):
             """Fake front-panel rate change while waiting for settling."""
 
-            def _wait_to_settle(self, time_constants=None):
+            def _wait_to_settle(self, time_constants=None, stop=None):
                 """Simulate an external rate change instead of waiting.
 
                 Parameters
                 ----------
                 time_constants : float or None, optional
                     Requested settling override, unused by the fake.
+                stop : threading.Event or None, optional
+                    Stop request; unused by this fake.
                 """
                 self._sample_rate = 128
 
@@ -247,7 +249,7 @@ class AcquisitionTests:
         class ChangingRateDuringRead(FakeLockInAmplifier):
             """Fake external rate change while the record is being collected."""
 
-            def _read_samples(self, sample_count, sample_rate):
+            def _read_samples(self, sample_count, sample_rate, stop=None):
                 """Collect fake samples then change the native rate.
 
                 Parameters
@@ -256,6 +258,8 @@ class AcquisitionTests:
                     Requested pairs.
                 sample_rate : float or None
                     Selected rate or None for a snapshot.
+                stop : threading.Event or None, optional
+                    Stop request; unused by this fake.
 
                 Returns
                 -------
@@ -313,7 +317,7 @@ class AcquisitionTests:
         class IncompleteLockInAmplifier(FakeLockInAmplifier):
             """Fake driver returning only a snapshot for every request."""
 
-            def _read_samples(self, sample_count, sample_rate):
+            def _read_samples(self, sample_count, sample_rate, stop=None):
                 """Ignore requested timing and return one pair.
 
                 Parameters
@@ -322,6 +326,8 @@ class AcquisitionTests:
                     Ignored requested count.
                 sample_rate : float or None
                     Ignored requested rate.
+                stop : threading.Event or None, optional
+                    Stop request; unused by this fake.
 
                 Returns
                 -------
@@ -339,7 +345,7 @@ class AcquisitionTests:
         class ChangingLockInAmplifier(FakeLockInAmplifier):
             """Fake instrument whose filter changes during sample collection."""
 
-            def _read_samples(self, sample_count, sample_rate):
+            def _read_samples(self, sample_count, sample_rate, stop=None):
                 """Return samples after simulating an unexpected filter change.
 
                 Parameters
@@ -348,6 +354,8 @@ class AcquisitionTests:
                     Requested pair count.
                 sample_rate : float or None
                     Requested rate in samples/s.
+                stop : threading.Event or None, optional
+                    Stop request; unused by this fake.
 
                 Returns
                 -------
@@ -464,7 +472,7 @@ class AcquisitionTests:
         class NativeDetectionLockInAmplifier(HarmonicLockInAmplifier):
             """Fake supplying an explicit native demodulation frequency."""
 
-            def _read_samples(self, sample_count, sample_rate):
+            def _read_samples(self, sample_count, sample_rate, stop=None):
                 """Add the native detection frequency to the fake samples.
 
                 Parameters
@@ -473,6 +481,8 @@ class AcquisitionTests:
                     Requested number of pairs.
                 sample_rate : float or None
                     Actual samples/s or None for a snapshot.
+                stop : threading.Event or None, optional
+                    Stop request; unused by this fake.
 
                 Returns
                 -------

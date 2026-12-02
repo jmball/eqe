@@ -36,8 +36,12 @@ from .roles import (
     wavelength_position,
 )
 from .session import InstrumentSession
+from .stopping import MeasurementStopped, check_stop, wait_or_stop
 
 __all__ = [
+    "MeasurementStopped",
+    "check_stop",
+    "wait_or_stop",
     "AttributeInfo",
     "Instrument",
     "Resource",

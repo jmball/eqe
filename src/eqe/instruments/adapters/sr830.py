@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping
 from math import hypot, isclose, isfinite
 from time import monotonic, sleep
@@ -18,11 +19,33 @@ from ..roles import (
     LockInAmplifier,
     ReferenceSource,
 )
+from ..stopping import check_stop, wait_or_stop
 from .common import DriverResource
 
 if TYPE_CHECKING:
     from sr830 import SR830
     from virtual_sr830 import VirtualSR830
+
+
+def _pause(seconds: float, stop: threading.Event | None) -> None:
+    """Wait on the host, ending early when a stop is requested.
+
+    Parameters
+    ----------
+    seconds : float
+        Nonnegative delay in seconds.
+    stop : threading.Event or None
+        Stop request; None sleeps the full delay.
+
+    Raises
+    ------
+    MeasurementStopped
+        If stop is set before or during the wait.
+    """
+    if stop is None:
+        sleep(seconds)
+    else:
+        wait_or_stop(seconds, stop)
 
 
 def _settings() -> Any:
@@ -482,7 +505,9 @@ class SR830LockInAmplifier(LockInAmplifier):
         self.resource.driver
         self._auto_range_mode = value
 
-    def auto_range(self, *, timeout: float | None = None) -> None:
+    def auto_range(
+        self, *, timeout: float | None = None, stop: threading.Event | None = None
+    ) -> None:
         """Select a range using the configured native or custom algorithm.
 
         Custom ranging starts at the largest full scale and runs Auto Reserve
@@ -499,7 +524,12 @@ class SR830LockInAmplifier(LockInAmplifier):
             remaining time to Auto Reserve. Settling and transport operations
             cannot be interrupted; an expired budget is reported on return.
             None uses native command defaults with a bounded number of steps.
+        stop : threading.Event or None, optional
+            Stop request. Custom mode checks it before each candidate range and
+            during each settling wait. Native Auto Gain is one instrument
+            command, so the request is checked only before it starts.
         """
+        check_stop(stop)
         driver = self.resource.driver
         if self.auto_range_mode == "native":
             if timeout is None:
@@ -507,15 +537,19 @@ class SR830LockInAmplifier(LockInAmplifier):
             else:
                 driver.auto_gain(timeout=timeout)
             return
-        self._custom_auto_range(timeout)
+        self._custom_auto_range(timeout, stop)
 
-    def _custom_auto_range(self, timeout: float | None) -> None:
+    def _custom_auto_range(
+        self, timeout: float | None, stop: threading.Event | None = None
+    ) -> None:
         """Search driver-declared voltage ranges with reserve-aware settling.
 
         Parameters
         ----------
         timeout : float or None
             Optional overall search budget in seconds.
+        stop : threading.Event or None, optional
+            Stop request checked before each candidate and while settling.
         """
         deadline = (
             None
@@ -532,6 +566,7 @@ class SR830LockInAmplifier(LockInAmplifier):
         final_check = False
         flags = settings.LiaStatusFlag
         for _ in range(len(ranges) + 1):
+            check_stop(stop)
             self._range_budget(deadline)
             visited.add(index)
             driver.sensitivity = ranges[index]
@@ -546,7 +581,7 @@ class SR830LockInAmplifier(LockInAmplifier):
                     "SR830 changed the requested RC filter while ranging"
                 )
             self._discard_measurement_status()
-            self._wait_to_settle()
+            self._wait_to_settle(stop=stop)
             self._range_budget(deadline)
             if self.low_pass_filter != requested_filter:
                 raise RuntimeError(
@@ -640,26 +675,39 @@ class SR830LockInAmplifier(LockInAmplifier):
         """Read and consume LIAS events predating the next measurement."""
         _ = self.resource.driver.lia_status
 
-    def _wait_to_settle(self, time_constants: float | None = None) -> None:
+    def _wait_to_settle(
+        self,
+        time_constants: float | None = None,
+        stop: threading.Event | None = None,
+    ) -> None:
         """Wait native RC recommendations plus one period for active sync filtering.
+
+        The native driver calculates the delay (settling_delay); this adapter
+        waits it, so a stop request ends the wait at once.
 
         Parameters
         ----------
         time_constants : float or None, optional
             RC time-constant multiplier; None uses the native slope recommendation.
+        stop : threading.Event or None, optional
+            Stop request; when set, raise MeasurementStopped without waiting.
         """
         driver = self.resource.driver
-        driver.wait_for_settling(time_constants=time_constants)
+        delay = driver.settling_delay(time_constants=time_constants)
         if self.synchronous_filter_active:
             frequency = driver.reference_frequency * self.harmonic
             if not isfinite(frequency) or frequency <= 0:
                 raise RuntimeError(
                     "SR830 reference frequency is unavailable or unlocked"
                 )
-            sleep(1 / frequency)
+            delay += 1 / frequency
+        _pause(delay, stop)
 
     def _read_samples(
-        self, sample_count: int, sample_rate: float | None
+        self,
+        sample_count: int,
+        sample_rate: float | None,
+        stop: threading.Event | None = None,
     ) -> LockInAcquisition:
         """Collect a snapshot or complete fresh X/Y storage record.
 
@@ -669,6 +717,9 @@ class SR830LockInAmplifier(LockInAmplifier):
             Required number of X/Y pairs.
         sample_rate : float or None
             Periodic rate, or None for a coherent snapshot.
+        stop : threading.Event or None, optional
+            Stop request checked while the record fills. When set, storage is
+            paused and MeasurementStopped is raised.
 
         Returns
         -------
@@ -704,7 +755,7 @@ class SR830LockInAmplifier(LockInAmplifier):
                         raise TimeoutError(
                             "SR830 storage stopped progressing before the requested record completed"
                         )
-                    sleep(min(0.05, 1 / sample_rate))
+                    _pause(min(0.05, 1 / sample_rate), stop)
                 driver.pause()
                 xs = driver.get_ascii_buffer_data(1, 0, count)
                 ys = driver.get_ascii_buffer_data(2, 0, count)

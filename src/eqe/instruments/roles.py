@@ -4,6 +4,7 @@ Optional attributes must not be declared by an adapter that cannot provide them.
 See docs/instruments.md for the attribute names, units, and command semantics.
 """
 
+import threading
 from abc import abstractmethod
 from collections.abc import Mapping
 from dataclasses import replace
@@ -18,6 +19,7 @@ from .attributes import instrument_attribute
 from .base import Instrument, Resource
 from .config import Mode
 from .filters import RCFilter, positive_number
+from .stopping import check_stop
 
 
 class Coupling(str, Enum):
@@ -355,6 +357,7 @@ class LockInAmplifier(Instrument):
         duration: float | None = None,
         *,
         settling_time_constants: float | None = None,
+        stop: threading.Event | None = None,
     ) -> LockInAcquisition:
         """Settle, then record one pair or a regular record without changing settings.
 
@@ -378,6 +381,10 @@ class LockInAmplifier(Instrument):
             the nominal low-pass time constant; the adapter also accounts for
             additional active filter stages. Every call waits afresh, without
             tracking earlier changes or elapsed time.
+        stop : threading.Event or None, optional
+            Stop request. When set, settling and record waits end promptly and
+            MeasurementStopped is raised; an instrument command already in
+            progress completes first. None waits without interruption.
 
         Returns
         -------
@@ -395,7 +402,10 @@ class LockInAmplifier(Instrument):
         RuntimeError
             If capabilities are invalid, or data count/rate/settings do not match.
             Adapters also raise for loss, overflow, overload, or incomplete records.
+        MeasurementStopped
+            If stop is set before or during settling or recording.
         """
+        check_stop(stop)
         if settling_time_constants is not None:
             if isinstance(settling_time_constants, bool) or not isinstance(
                 settling_time_constants, Real
@@ -430,7 +440,8 @@ class LockInAmplifier(Instrument):
                 "Synchronous filter enablement requires readable active state"
             )
         if settling_time_constants != 0:
-            self._wait_to_settle(settling_time_constants)
+            self._wait_to_settle(settling_time_constants, stop=stop)
+        check_stop(stop)
         if rate is not None and self.sample_rate != rate:
             raise RuntimeError("Sample rate changed while settling")
         low_pass = self.low_pass_filter
@@ -455,7 +466,7 @@ class LockInAmplifier(Instrument):
                     value.value if isinstance(value, Enum) else value
                 )
         started_at = time()
-        result = self._read_samples(count, rate)
+        result = self._read_samples(count, rate, stop=stop)
         if len(result.x) != count or result.sample_rate != rate:
             raise RuntimeError(
                 "Adapter returned an incomplete record or a different rate"
@@ -489,7 +500,10 @@ class LockInAmplifier(Instrument):
 
     @abstractmethod
     def _read_samples(
-        self, sample_count: int, sample_rate: float | None
+        self,
+        sample_count: int,
+        sample_rate: float | None,
+        stop: threading.Event | None = None,
     ) -> LockInAcquisition:
         """Collect fresh, instrument-timed samples and stop recording on all exits.
 
@@ -513,6 +527,9 @@ class LockInAmplifier(Instrument):
             Exact number of fresh pairs required, or one for a snapshot.
         sample_rate : float or None
             Supported rate in samples/s, or None for a single filtered reading.
+        stop : threading.Event or None, optional
+            Stop request checked while waiting for a record. When set, stop
+            recording and raise MeasurementStopped (see wait_or_stop).
 
         Returns
         -------
@@ -527,7 +544,9 @@ class LockInAmplifier(Instrument):
         ...
 
     @abstractmethod
-    def auto_range(self, *, timeout: float | None = None) -> None:
+    def auto_range(
+        self, *, timeout: float | None = None, stop: threading.Event | None = None
+    ) -> None:
         """Select suitable acquisition ranges once and wait for adjustment to finish.
 
         Concrete adapters use native commands or a software algorithm to select
@@ -548,6 +567,10 @@ class LockInAmplifier(Instrument):
             native driver's default budget in effect. A timeout does not
             necessarily stop the instrument's auto-ranging operation. This wait
             is separate from acquisition settling.
+        stop : threading.Event or None, optional
+            Stop request checked between ranging steps and during host-side
+            settling waits. When set, raise MeasurementStopped; a native ranging
+            command already in progress completes first.
 
         Raises
         ------
@@ -557,10 +580,16 @@ class LockInAmplifier(Instrument):
         TimeoutError
             If the native completion wait exceeds its budget. The instrument may
             continue auto-ranging after this exception.
+        MeasurementStopped
+            If stop is set.
         """
 
     @abstractmethod
-    def _wait_to_settle(self, time_constants: float | None = None) -> None:
+    def _wait_to_settle(
+        self,
+        time_constants: float | None = None,
+        stop: threading.Event | None = None,
+    ) -> None:
         """Wait for the complete active filter chain before sample collection.
 
         Called by acquire() for None or a positive, finite time_constants value.
@@ -576,11 +605,16 @@ class LockInAmplifier(Instrument):
             Nonnegative multiplier for the active filter's nominal time constant.
             None selects the instrument's recommendation for its current filter
             configuration.
+        stop : threading.Event or None, optional
+            Stop request. Wait with wait_or_stop so a set event ends the wait at
+            once with MeasurementStopped.
 
         Raises
         ------
         ValueError
             If the multiplier, time constant, or resulting delay is invalid.
+        MeasurementStopped
+            If stop is set before or during the wait.
         """
         ...
 

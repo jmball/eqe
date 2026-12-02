@@ -184,6 +184,21 @@ The caller owns connections. An optional `on_point` callback receives
 exceptions stop the run and trigger cleanup. Don't use the instruments from the
 callback.
 
+### Stopping a run
+
+Pass a `threading.Event` as `run_experiment(..., stop=event)` and call
+`event.set()` from another thread to stop. The run checks it before each device
+and each step, and lock-in settling, ranging, and record waits end as soon as it
+is set. A single instrument command already in progress, such as a
+monochromator move or a native auto-ranging command, completes first, so the
+worst-case delay is the remainder of that command. The run then cleans up as
+for any failure (outputs off, rest state restored), skips the remaining
+devices, and raises `eqe.instruments.MeasurementStopped`. The stopped scan keeps
+its saved points; its metadata has status `interrupted` and `stopped: true`, so
+a stopped reference is never used. Processes are never killed to stop faster,
+because that would skip cleanup and leave outputs on. On the command line,
+Ctrl-C interrupts the run and also triggers cleanup.
+
 ## Scan sequence and cleanup
 
 Before enabling any output, the experiment validates every requested setting

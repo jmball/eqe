@@ -58,20 +58,22 @@ class SynchronousLockInAmplifier(FakeLockInAmplifier):
         """
         return self._sync_enabled and self.eligible
 
-    def _wait_to_settle(self, time_constants: float | None = None) -> None:
+    def _wait_to_settle(self, time_constants: float | None = None, stop=None) -> None:
         """Observe active filtering during settling, optionally failing the wait.
 
         Parameters
         ----------
         time_constants : float or None, optional
             Override supplied by acquire, or None for adapter recommendation.
+        stop : threading.Event or None, optional
+            Stop request; unused by this fake.
         """
         self.events.append(("settle", time_constants, self.synchronous_filter_active))
         if self.fail_settling:
             raise RuntimeError("settling failed")
         super()._wait_to_settle(time_constants)
 
-    def _read_samples(self, sample_count, sample_rate) -> LockInAcquisition:
+    def _read_samples(self, sample_count, sample_rate, stop=None) -> LockInAcquisition:
         """Record sampling and optionally simulate activity changing mid-record.
 
         Parameters
@@ -80,6 +82,8 @@ class SynchronousLockInAmplifier(FakeLockInAmplifier):
             Requested sample count.
         sample_rate : float or None
             Actual rate in samples/s, or None for a snapshot.
+        stop : threading.Event or None, optional
+            Stop request; unused by this fake.
 
         Returns
         -------

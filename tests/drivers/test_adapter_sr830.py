@@ -5,6 +5,7 @@ time. A simulated clock makes waits instantaneous while keeping that model
 consistent, so settling and buffered records behave as on the instrument.
 """
 
+import threading
 import time
 from math import hypot
 from unittest.mock import PropertyMock, patch
@@ -16,6 +17,7 @@ import eqe.instruments.adapters.sr830 as sr830_adapter
 from eqe.instruments.adapters.sr830 import SR830LockInAmplifier, VirtualSR830Resource
 from eqe.instruments.config import Mode
 from eqe.instruments.filters import RCFilter
+from eqe.instruments.stopping import MeasurementStopped
 from tests.support.drivers import spy_calls, spy_writes
 
 RANGES = sorted(settings.Sensitivity, key=lambda item: item.multiplier)
@@ -360,7 +362,7 @@ def test_custom_range_steps_down_declared_ranges_and_settles_long_filters(
     lockin.auto_range_mode = "custom"
     driver.amplitude = 0.05
     history = spy_writes(driver, ["sensitivity"])
-    spy_calls(driver, ["auto_reserve", "wait_for_settling"], history)
+    spy_calls(driver, ["auto_reserve", "settling_delay"], history)
     lockin.auto_range()
     ranges = sensitivity_writes(history)
     expected = [item.multiplier for item in reversed(RANGES)][: len(ranges)]
@@ -369,8 +371,8 @@ def test_custom_range_steps_down_declared_ranges_and_settles_long_filters(
     assert [entry for entry in history if entry[0] == "auto_reserve"] == [
         ("auto_reserve",)
     ] * len(ranges)
-    assert [entry for entry in history if entry[0] == "wait_for_settling"] == [
-        ("wait_for_settling", {"time_constants": None})
+    assert [entry for entry in history if entry[0] == "settling_delay"] == [
+        ("settling_delay", {"time_constants": None})
     ] * len(ranges)
     assert lockin.low_pass_filter == RCFilter(3.0, 1)
 
@@ -501,3 +503,68 @@ def test_ranging_reading_uses_xy_magnitude(lockin, driver):
     lockin.auto_range()
     final = sensitivity_writes(history)[-1]
     assert 0.2 * final <= hypot(0.0, 0.05) <= 0.8 * final
+
+
+def stop_after(seconds: float) -> threading.Event:
+    """Return a stop event that another thread sets after a real delay.
+
+    Parameters
+    ----------
+    seconds : float
+        Real time before the event is set.
+
+    Returns
+    -------
+    threading.Event
+        Event set from a timer thread.
+    """
+    event = threading.Event()
+    timer = threading.Timer(seconds, event.set)
+    timer.daemon = True
+    timer.start()
+    return event
+
+
+def test_stop_before_acquisition_reads_nothing(lockin, driver):
+    """A stop requested beforehand ends acquisition before settling or recording."""
+    history = spy_calls(driver, ["settling_delay", "start"])
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(MeasurementStopped):
+        lockin.acquire(1.0, stop=stop)
+    assert history == []
+
+
+def test_stop_ends_a_long_settling_wait_promptly(lockin, driver):
+    """A stop during a 150 s settling wait ends it without reading samples."""
+    lockin.low_pass_filter = RCFilter(30.0, 1)
+    history = spy_calls(driver, ["start", "measure_multiple"])
+    started = time.perf_counter()
+    with pytest.raises(MeasurementStopped):
+        lockin.acquire(stop=stop_after(0.1))
+    assert time.perf_counter() - started < 5.0
+    assert history == []
+
+
+def test_stop_ends_buffer_recording_and_pauses_storage(lockin, driver):
+    """A stop while the buffer fills pauses storage and returns no record."""
+    lockin.sample_rate = 1.0
+    history = spy_calls(driver, ["start", "pause"])
+    started = time.perf_counter()
+    with pytest.raises(MeasurementStopped):
+        lockin.acquire(1000.0, settling_time_constants=0, stop=stop_after(0.1))
+    assert time.perf_counter() - started < 5.0
+    assert ("start",) in history
+    assert history[-1] == ("pause",)
+
+
+def test_stop_ends_custom_auto_range_during_settling(lockin, driver):
+    """A stop during custom ranging ends the candidate settling wait."""
+    lockin.low_pass_filter = RCFilter(30.0, 1)
+    lockin.auto_range_mode = "custom"
+    history = spy_calls(driver, ["settling_delay"])
+    started = time.perf_counter()
+    with pytest.raises(MeasurementStopped):
+        lockin.auto_range(stop=stop_after(0.1))
+    assert time.perf_counter() - started < 5.0
+    assert len(history) == 1

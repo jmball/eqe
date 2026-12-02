@@ -164,6 +164,11 @@ lock-in amplifier, monochromator, power supply, and source-measure unit (SMU).
   streaming requires the latter. The effective capacity is their minimum and read-only.
   Acquire includes private adapter settling: settling_time_constants=None uses
   the recommendation, positive values override it, and zero skips the wait.
+  Stopping is cooperative: acquire/auto_range and run_experiment take an
+  optional stop threading.Event; host-side waits use wait_or_stop and raise
+  MeasurementStopped (eqe.instruments.stopping), while a single in-progress
+  instrument command completes. Never kill a process to stop, which skips
+  cleanup. Adapters wait driver-calculated delays (SR830 settling_delay).
   Optional synchronous-filter enable/activity states are recorded when supported;
   configuration is explicit, and active state is read-only.
   The SR830 concrete auto_range_mode property chooses native or bounded custom

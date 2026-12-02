@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from eqe.instruments import (
     DeviceSelector,
     Instruments,
     LEDDriver,
+    MeasurementStopped,
     Mode,
     Monochromator,
     instrument_attribute,
@@ -935,6 +937,97 @@ class ExperimentRunnerTests:
                     settings={"start_nm": 500, "stop_nm": 500, "step_nm": 1},
                 ),
             )
+
+    def test_stop_before_start_touches_nothing(self) -> None:
+        """A stop requested before the run neither writes files nor uses outputs."""
+        stop = threading.Event()
+        stop.set()
+        with pytest.raises(MeasurementStopped):
+            run_experiment(
+                self.instruments,
+                self.config,
+                self.request(Device("reference_sample", 1, "A")),
+                stop=stop,
+            )
+        assert self.events == []
+        assert not self.config.output_directories[0].exists()
+
+    def test_stop_mid_scan_cleans_up_and_skips_remaining_devices(self) -> None:
+        """Stopping keeps saved points, restores outputs, and skips later devices."""
+        stop = threading.Event()
+        points: list[Mapping[str, object]] = []
+
+        def request_stop(
+            row: Mapping[str, object], directory: Path, samples: Path
+        ) -> None:
+            """Request a stop after the first saved point, as a GUI would.
+
+            Parameters
+            ----------
+            row : mapping
+                Saved summary row.
+            directory, samples : pathlib.Path
+                Scan directory and raw sample file.
+            """
+            points.append(row)
+            stop.set()
+
+        with pytest.raises(MeasurementStopped):
+            run_experiment(
+                self.instruments,
+                self.config,
+                self.request(
+                    Device("reference_sample", 1, "A"),
+                    Device("device", 1, "B"),
+                    settings={"start_nm": 500, "stop_nm": 502, "step_nm": 1},
+                    led_currents={"lamp": 0.01},
+                ),
+                on_point=request_stop,
+                stop=stop,
+            )
+        assert len(points) == 1
+        (metadata_path,) = self.config.output_directories[0].rglob("metadata.json")
+        metadata = json.loads(metadata_path.read_text())
+        assert metadata["status"] == "interrupted"
+        assert metadata["stopped"] is True
+        assert len(metadata["points"]) == 1
+        assert self.lockin.acquisitions == 1
+        assert not self.led.enabled
+        assert not self.converter.bias_enabled
+        assert self.mono.wavelength == 550.0
+
+    def test_stop_during_lock_in_wait_ends_the_scan(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A stop set while the lock-in settles ends the scan before recording."""
+        stop = threading.Event()
+        original = self.lockin._wait_to_settle
+
+        def settle(time_constants=None, stop=None) -> None:
+            """Simulate a stop pressed during settling.
+
+            Parameters
+            ----------
+            time_constants : float or None, optional
+                Requested multiplier.
+            stop : threading.Event or None, optional
+                Stop request passed by acquire.
+            """
+            assert stop is not None
+            stop.set()
+            original(time_constants, stop=stop)
+
+        monkeypatch.setattr(self.lockin, "_wait_to_settle", settle)
+        with pytest.raises(MeasurementStopped):
+            run_experiment(
+                self.instruments,
+                self.config,
+                self.request(Device("reference_sample", 1, "A")),
+                stop=stop,
+            )
+        assert self.lockin.acquisitions == 0
+        (metadata_path,) = self.config.output_directories[0].rglob("metadata.json")
+        assert json.loads(metadata_path.read_text())["stopped"] is True
 
     def test_unmapped_device_fails_before_storage(self) -> None:
         """Reject devices outside the configured mapping before any switching."""
